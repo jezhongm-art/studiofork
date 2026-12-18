@@ -1,0 +1,202 @@
+.drawer {
+  display: flex;
+  flex-direction: column;
+  background-color: var(--bg-panel);
+  border-left: 1px solid var(--border-default);
+  flex-shrink: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.desktopOpen {
+  width: var(--drawer-width-desktop);
+}
+
+.desktopClosed {
+  width: 40px;
+}
+
+.collapsedRail {
+  display: none;
+}
+
+.desktopClosed .collapsedRail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) 0;
+  height: 100%;
+  background-color: var(--bg-ruler);
+}
+
+.desktopClosed .expandedContent {
+  display: none;
+}
+
+.railBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-surface);
+  color: var(--text-secondary);
+  transition: background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+
+.railBtn:hover {
+  background-color: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.expandedContent {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 38px;
+  padding: 4px var(--space-2);
+  background-color: var(--bg-ruler);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.tabList {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.tabBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out);
+}
+
+.tabBtn:hover {
+  background-color: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.tabBtnActive {
+  background-color: var(--accent-primary-soft);
+  border-color: var(--accent-primary-border);
+  color: var(--text-primary);
+}
+
+.desktopCollapseBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-surface);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+  transition: background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+
+.desktopCollapseBtn:hover {
+  background-color: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.mobileCloseBtn {
+  display: none;
+}
+
+.body {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+@media (max-width: 767px) {
+  .drawer {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: calc(var(--mobile-action-bar-height) + env(safe-area-inset-bottom, 0px));
+    z-index: var(--z-sheet);
+    width: 100%;
+    max-height: 58dvh;
+    border-left: none;
+    border-top: 1px solid var(--border-strong);
+    box-shadow: 0 -12px 32px rgba(0, 0, 0, 0.55);
+  }
+
+  .mobileClosed {
+    display: none;
+  }
+
+  .mobileOpen {
+    display: flex;
+  }
+
+  .desktopClosed .collapsedRail {
+    display: none;
+  }
+
+  .desktopClosed .expandedContent {
+    display: flex;
+  }
+
+  .header {
+    min-height: 48px;
+    padding: 4px var(--space-2);
+  }
+
+  .tabBtn {
+    min-height: 44px;
+    padding: 0 12px;
+  }
+
+  .desktopCollapseBtn {
+    display: none;
+  }
+
+  .mobileCloseBtn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    background-color: var(--bg-surface);
+    color: var(--text-primary);
+    flex-shrink: 0;
+  }
+}

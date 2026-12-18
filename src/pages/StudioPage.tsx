@@ -8,11 +8,16 @@ import {
 } from 'lucide-react'
 import { useEffect } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
+import { ExportShareModal } from '../components/modals/ExportShareModal.tsx'
+import { NewTrackModal } from '../components/modals/NewTrackModal.tsx'
+import { BottomDock, TrackDetailSheet } from '../components/studio/BottomDock.tsx'
+import { RightDrawer } from '../components/studio/RightDrawer.tsx'
 import { TimelineGrid } from '../components/studio/TimelineGrid.tsx'
 import { TransportBar } from '../components/studio/TransportBar.tsx'
 import { useProjects } from '../state/projectsContext.ts'
 import { StudioSessionProvider } from '../state/StudioSessionProvider.tsx'
 import { useStudioSession } from '../state/studioSessionContext.ts'
+import type { TrackKind } from '../types/studio.ts'
 import styles from './StudioPage.module.css'
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -27,11 +32,15 @@ function isEditableElement(target: EventTarget | null): boolean {
 }
 
 function StudioWorkspace() {
+  const { addTrack } = useProjects()
   const {
+    project,
     ui,
     togglePlay,
+    selectTrack,
     setMobileOverlay,
     openModal,
+    closeModal,
     setNotice,
     collapseDesktopPanelsForMobile,
   } = useStudioSession()
@@ -89,6 +98,13 @@ function StudioWorkspace() {
     setMobileOverlay(ui.mobileOverlay === sheet ? 'none' : sheet)
   }
 
+  const handleCreateTrack = (kind: TrackKind, name: string) => {
+    const created = addTrack(project.id, kind, name || undefined)
+    if (created) {
+      selectTrack(created.id)
+    }
+  }
+
   return (
     <div className={styles.studioShell}>
       <TransportBar />
@@ -111,8 +127,14 @@ function StudioWorkspace() {
       )}
 
       <main className={styles.workspace}>
-        <TimelineGrid />
+        <div className={styles.mainArea}>
+          <TimelineGrid />
+          <RightDrawer />
+        </div>
+        <BottomDock />
       </main>
+
+      <TrackDetailSheet />
 
       <div className={styles.mobileActionBar} role="toolbar" aria-label="スタジオ操作バー">
         <button
@@ -161,6 +183,21 @@ function StudioWorkspace() {
           <span>Export</span>
         </button>
       </div>
+
+      <NewTrackModal
+        open={ui.activeModal === 'newTrack'}
+        initialTab="track"
+        onClose={closeModal}
+        onCreateTrack={handleCreateTrack}
+      />
+
+      <ExportShareModal
+        open={ui.activeModal === 'exportShare'}
+        projectTitle={project.title}
+        bpm={project.bpm}
+        trackCount={project.tracks.length}
+        onClose={closeModal}
+      />
     </div>
   )
 }

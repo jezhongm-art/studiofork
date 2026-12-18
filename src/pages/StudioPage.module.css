@@ -52,8 +52,17 @@
 }
 
 .workspace {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.mainArea {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) auto;
   grid-template-rows: minmax(0, 1fr);
   flex: 1 1 auto;
   min-height: 0;
@@ -142,6 +151,10 @@
 }
 
 @media (max-width: 767px) {
+  .mainArea {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .mobileActionBar {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));

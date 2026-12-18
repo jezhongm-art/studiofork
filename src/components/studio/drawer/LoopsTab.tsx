@@ -1,0 +1,126 @@
+import { AudioWaveform, Plus } from 'lucide-react'
+import { useState } from 'react'
+import {
+  createEmptyTrack,
+  MOCK_LOOPS,
+  type MockLoopItem,
+} from '../../../domain/seedProjects.ts'
+import { snapTicks, TICKS_PER_BAR } from '../../../domain/timebase.ts'
+import { createId } from '../../../domain/uuid.ts'
+import { useProjects } from '../../../state/projectsContext.ts'
+import { useStudioSession } from '../../../state/studioSessionContext.ts'
+import { DEFAULT_SNAP_TICKS, type Clip } from '../../../types/studio.ts'
+import styles from './LoopsTab.module.css'
+
+type CategoryFilter = 'All' | MockLoopItem['category']
+
+const CATEGORIES: readonly { readonly id: CategoryFilter; readonly label: string }[] = [
+  { id: 'All', label: 'すべて' },
+  { id: 'Drums', label: 'Drums' },
+  { id: 'Bass', label: 'Bass' },
+  { id: 'Synth', label: 'Synth' },
+  { id: 'Guitar', label: 'Guitar' },
+]
+
+export function LoopsTab() {
+  const { addClip } = useProjects()
+  const { project, transport, ui, selectTrack } = useStudioSession()
+
+  const [category, setCategory] = useState<CategoryFilter>('All')
+  const [lastAdded, setLastAdded] = useState<string | null>(null)
+
+  const filteredLoops =
+    category === 'All'
+      ? MOCK_LOOPS
+      : MOCK_LOOPS.filter((loop) => loop.category === category)
+
+  const handleAddLoop = (loop: MockLoopItem) => {
+    const startTick = snapTicks(transport.getCurrentTick(), DEFAULT_SNAP_TICKS)
+    const clip: Clip = {
+      id: createId(),
+      kind: 'audio',
+      name: loop.name,
+      startTick,
+      durationTicks: loop.durationTicks,
+      assetId: loop.assetId,
+    }
+
+    const selectedTrack = project.tracks.find((track) => track.id === ui.selectedTrackId)
+    if (selectedTrack && selectedTrack.kind === 'audio') {
+      addClip(project.id, selectedTrack.id, clip)
+      setLastAdded(`「${loop.name}」を ${selectedTrack.name} へ追加しました`)
+      return
+    }
+
+    const newTrackId = createId()
+    const newTrack = createEmptyTrack(
+      newTrackId,
+      'audio',
+      `Audio ${project.tracks.length + 1}`,
+    )
+    addClip(project.id, newTrackId, clip, newTrack)
+    selectTrack(newTrackId)
+    setLastAdded(`「${loop.name}」を新規トラック ${newTrack.name} へ追加しました`)
+  }
+
+  return (
+    <div className={styles.panel}>
+      <div className={styles.filterBar} role="tablist" aria-label="ループカテゴリ絞り込み">
+        {CATEGORIES.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            role="tab"
+            aria-selected={category === item.id}
+            className={`${styles.filterBtn} ${
+              category === item.id ? styles.filterBtnActive : ''
+            }`}
+            onClick={() => setCategory(item.id)}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+
+      <p className={styles.helperText}>
+        選択中の Audio トラックの現在位置（1 拍スナップ）へ追加します。非 Audio トラック選択時は新規 Audio トラックを自動作成します。
+      </p>
+
+      {lastAdded && (
+        <p className={styles.feedback} role="status" aria-live="polite">
+          {lastAdded}
+        </p>
+      )}
+
+      <ul className={styles.loopList}>
+        {filteredLoops.map((loop) => {
+          const bars = Math.max(1, Math.round(loop.durationTicks / TICKS_PER_BAR))
+          return (
+            <li key={loop.id} className={styles.loopItem}>
+              <div className={styles.loopMain}>
+                <div className={styles.loopTitleRow}>
+                  <AudioWaveform size={14} aria-hidden="true" className={styles.loopIcon} />
+                  <span className={styles.loopName}>{loop.name}</span>
+                </div>
+                <div className={`${styles.loopMeta} tabular-nums`}>
+                  <span>{loop.category}</span>
+                  <span>{loop.bpm} BPM</span>
+                  <span>{bars} bars</span>
+                </div>
+              </div>
+              <button
+                type="button"
+                className={styles.addBtn}
+                onClick={() => handleAddLoop(loop)}
+                aria-label={`${loop.name} をタイムラインに追加`}
+              >
+                <Plus size={14} aria-hidden="true" />
+                <span>追加</span>
+              </button>
+            </li>
+          )
+        })}
+      </ul>
+    </div>
+  )
+}
