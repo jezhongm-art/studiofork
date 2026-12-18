@@ -1,0 +1,451 @@
+.scrollContainer {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  background-color: var(--bg-canvas);
+  touch-action: pan-x pan-y;
+  position: relative;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: var(--track-header-width-desktop) var(--timeline-width);
+  grid-auto-rows: var(--track-row-height);
+  grid-template-rows: var(--ruler-height);
+  min-width: calc(var(--track-header-width-desktop) + var(--timeline-width));
+  position: relative;
+}
+
+.rowFragment {
+  display: contents;
+}
+
+.cornerCell {
+  grid-column: 1;
+  grid-row: 1;
+  position: sticky;
+  top: 0;
+  left: 0;
+  z-index: var(--z-sticky-corner);
+  display: flex;
+  align-items: center;
+  padding: 0 var(--space-2);
+  background-color: var(--bg-ruler);
+  border-right: 1px solid var(--border-default);
+  border-bottom: 1px solid var(--border-default);
+}
+
+.addTrackBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background-color: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  transition: background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out);
+}
+
+.addTrackBtn:hover {
+  background-color: var(--bg-hover);
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.rulerCell {
+  grid-column: 2;
+  grid-row: 1;
+  position: sticky;
+  top: 0;
+  z-index: var(--z-sticky-ruler);
+  background-color: var(--bg-ruler);
+  border-bottom: 1px solid var(--border-default);
+  cursor: pointer;
+  user-select: none;
+  overflow: hidden;
+}
+
+.loopRange {
+  position: absolute;
+  top: 0;
+  height: 4px;
+  background-color: var(--accent-primary);
+  pointer-events: none;
+}
+
+.rulerTicks {
+  display: flex;
+  height: 100%;
+  background-image: repeating-linear-gradient(
+    to right,
+    transparent 0,
+    transparent calc(var(--beat-width) - 1px),
+    rgba(255, 255, 255, 0.06) calc(var(--beat-width) - 1px),
+    rgba(255, 255, 255, 0.06) var(--beat-width)
+  );
+}
+
+.rulerBar {
+  flex-shrink: 0;
+  height: 100%;
+  padding: 7px 0 0 6px;
+  border-left: 1px solid var(--border-default);
+}
+
+.barNumber {
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.trackHeader {
+  grid-column: 1;
+  position: sticky;
+  left: 0;
+  z-index: var(--z-sticky-header);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  padding: 4px 8px 4px 10px;
+  background-color: var(--bg-panel);
+  border-right: 1px solid var(--border-default);
+  border-bottom: 1px solid var(--border-subtle);
+  transition: background-color var(--duration-fast) var(--ease-out);
+}
+
+.trackHeaderSelected {
+  background-color: var(--bg-surface);
+}
+
+.trackHeaderMuted {
+  opacity: 0.62;
+}
+
+.trackColorBar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 3px;
+  background-color: var(--track-color, var(--accent-primary));
+}
+
+.trackMetaRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.trackSelectBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  text-align: left;
+  color: var(--text-primary);
+}
+
+.trackKindIcon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--track-color, var(--text-secondary));
+  flex-shrink: 0;
+}
+
+.trackName {
+  font-size: var(--text-sm);
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.trackButtons {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.controlToggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--border-default);
+  border-radius: 3px;
+  background-color: var(--bg-canvas);
+  color: var(--text-muted);
+  font-size: 0.6875rem;
+  font-weight: 700;
+  transition: background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out);
+}
+
+.controlToggle:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.muteActive {
+  background-color: var(--status-mute-soft);
+  border-color: rgba(245, 158, 11, 0.55);
+  color: var(--status-mute);
+}
+
+.soloActive {
+  background-color: var(--status-solo-soft);
+  border-color: rgba(56, 189, 248, 0.6);
+  color: var(--status-solo);
+}
+
+.armActive {
+  background-color: var(--status-rec-soft);
+  border-color: rgba(239, 68, 68, 0.6);
+  color: var(--status-rec);
+}
+
+.volumeRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.volumeSlider {
+  flex: 1 1 auto;
+  height: 4px;
+  margin: 0;
+  accent-color: var(--track-color, var(--accent-primary));
+  cursor: pointer;
+}
+
+.volumeValue {
+  width: 24px;
+  font-size: 0.6875rem;
+  color: var(--text-muted);
+  text-align: right;
+}
+
+.trackLane {
+  grid-column: 2;
+  position: relative;
+  border-bottom: 1px solid var(--border-subtle);
+  background-color: var(--bg-canvas);
+  background-image:
+    repeating-linear-gradient(
+      to right,
+      rgba(255, 255, 255, 0.08) 0,
+      rgba(255, 255, 255, 0.08) 1px,
+      transparent 1px,
+      transparent var(--bar-width)
+    ),
+    repeating-linear-gradient(
+      to right,
+      rgba(255, 255, 255, 0.03) 0,
+      rgba(255, 255, 255, 0.03) 1px,
+      transparent 1px,
+      transparent var(--beat-width)
+    );
+}
+
+.trackLaneAlt {
+  background-color: var(--bg-lane-alt);
+}
+
+.trackLaneSelected {
+  background-color: rgba(56, 189, 248, 0.04);
+}
+
+.trackLaneMuted {
+  opacity: 0.42;
+}
+
+.clip {
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  z-index: var(--z-clip);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-elevated);
+  border: 1px solid color-mix(in srgb, var(--clip-color, #38bdf8) 55%, transparent);
+  border-top: 2px solid var(--clip-color, #38bdf8);
+  pointer-events: auto;
+}
+
+.clipHeader {
+  display: flex;
+  align-items: center;
+  padding: 2px 6px;
+  background-color: color-mix(in srgb, var(--clip-color, #38bdf8) 16%, transparent);
+}
+
+.clipName {
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.waveformBars {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-evenly;
+  gap: 2px;
+  padding: 4px 6px;
+}
+
+.waveformBar {
+  width: 2px;
+  border-radius: 1px;
+  opacity: 0.75;
+}
+
+.patternMiniGrid {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-evenly;
+  padding: 3px 5px;
+  gap: 2px;
+}
+
+.patternMiniRow {
+  display: grid;
+  grid-template-columns: repeat(16, 1fr);
+  gap: 1px;
+  height: 4px;
+}
+
+.patternMiniCell {
+  border-radius: 1px;
+}
+
+.midiNotes {
+  position: relative;
+  flex: 1 1 auto;
+}
+
+.midiNote {
+  position: absolute;
+  height: 4px;
+  border-radius: 2px;
+  opacity: 0.85;
+}
+
+.playheadOverlay {
+  grid-column: 2;
+  grid-row: 1 / -1;
+  position: relative;
+  pointer-events: none;
+  z-index: var(--z-playhead);
+  overflow: hidden;
+}
+
+.playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 2px;
+  background-color: var(--accent-primary);
+  will-change: transform;
+  transform: translate3d(0px, 0, 0);
+}
+
+.playheadHead {
+  position: absolute;
+  top: 0;
+  left: -5px;
+  width: 12px;
+  height: 10px;
+  background-color: var(--accent-primary);
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+}
+
+@media (max-width: 767px) {
+  .grid {
+    grid-template-columns: var(--track-header-width-mobile) var(--timeline-width);
+    grid-auto-rows: 72px;
+    min-width: calc(var(--track-header-width-mobile) + var(--timeline-width));
+  }
+
+  .cornerCell {
+    padding: 0 4px;
+    justify-content: center;
+  }
+
+  .addTrackBtn {
+    width: 100%;
+    justify-content: center;
+    padding: 0;
+  }
+
+  .addTrackLabel,
+  .volumeRow,
+  .armBtn {
+    display: none;
+  }
+
+  .trackHeader {
+    padding: 0;
+    gap: 0;
+    justify-content: space-between;
+  }
+
+  .trackMetaRow {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+    height: 100%;
+  }
+
+  .trackSelectBtn {
+    flex: 1 1 auto;
+    padding: 2px 4px 2px 7px;
+    min-height: 28px;
+  }
+
+  .trackName {
+    font-size: 0.7rem;
+  }
+
+  .trackButtons {
+    display: grid;
+    grid-template-columns: repeat(2, 44px);
+    gap: 0;
+    width: 88px;
+  }
+
+  .controlToggle {
+    width: 44px;
+    height: 44px;
+    border-radius: 0;
+    border: none;
+    border-top: 1px solid var(--border-subtle);
+    border-right: 1px solid var(--border-subtle);
+    font-size: var(--text-xs);
+  }
+}
