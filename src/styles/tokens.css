@@ -15,8 +15,8 @@
 
   /* Ink & Contrast (WCAG AA >= 4.5:1 on studio surfaces) */
   --text-primary: #eef1f6;
-  --text-secondary: #bcc4d3;
-  --text-muted: #939db0;
+  --text-secondary: #c4ccdb;
+  --text-muted: #a1abc0;
   --text-inverse: #0e1015;
 
   /* Studio Accent & Semantic Status */

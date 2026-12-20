@@ -6,22 +6,63 @@ import { useProjects } from '../state/projectsContext.ts'
 import type { Project, TrackKind } from '../types/studio.ts'
 import styles from './HomePage.module.css'
 
+const MAX_PREVIEW_TRACKS = 4
+
 function TrackPreviewBars({ project }: { readonly project: Project }) {
+  const maxClipEndTick = project.tracks.reduce(
+    (projectMax, track) =>
+      track.clips.reduce(
+        (trackMax, clip) => Math.max(trackMax, clip.startTick + clip.durationTicks),
+        projectMax,
+      ),
+    0,
+  )
+  const totalTicks = Math.max(project.loop.endTick, maxClipEndTick, 1)
+  const visibleTracks = project.tracks.slice(0, MAX_PREVIEW_TRACKS)
+  const overflowCount = Math.max(0, project.tracks.length - MAX_PREVIEW_TRACKS)
+
   return (
-    <div className={styles.trackPreview} aria-hidden="true">
-      {project.tracks.slice(0, 4).map((track) => (
-        <div key={track.id} className={styles.previewLane}>
+    <ul className={styles.trackPreview} aria-label={`${project.title} のトラック構成`}>
+      {visibleTracks.map((track) => (
+        <li key={track.id} className={styles.previewLane}>
           <span
             className={styles.previewAccent}
             style={{ backgroundColor: track.color }}
+            aria-hidden="true"
           />
           <span className={styles.previewName}>{track.name}</span>
-          <span className={`${styles.previewClips} tabular-nums`}>
-            {track.clips.length} clips
+          <span className={styles.previewTimeline} aria-hidden="true">
+            {track.clips.map((clip) => {
+              const leftPct = Math.min(96, (clip.startTick / totalTicks) * 100)
+              const widthPct = Math.min(
+                100 - leftPct,
+                Math.max(4, (clip.durationTicks / totalTicks) * 100),
+              )
+              return (
+                <span
+                  key={clip.id}
+                  className={styles.previewClipBlock}
+                  style={{
+                    left: `${leftPct}%`,
+                    width: `${widthPct}%`,
+                    ['--clip-color' as string]: track.color,
+                  }}
+                  title={clip.name}
+                />
+              )
+            })}
           </span>
-        </div>
+          <span className={`${styles.previewClips} tabular-nums`}>
+            {track.clips.length} クリップ
+          </span>
+        </li>
       ))}
-    </div>
+      {overflowCount > 0 && (
+        <li className={`${styles.previewOverflow} tabular-nums`}>
+          +{overflowCount} トラック
+        </li>
+      )}
+    </ul>
   )
 }
 
@@ -65,7 +106,7 @@ export function HomePage() {
 
   return (
     <main className={styles.page}>
-      <header className={styles.header}>
+      <div className={styles.header}>
         <div className={styles.headerCopy}>
           <h1 className={styles.heading}>デモ楽曲を Fork して制作を始める</h1>
           <p className={styles.subtitle}>
@@ -77,32 +118,26 @@ export function HomePage() {
           <VolumeX size={15} aria-hidden="true" className={styles.silentIcon} />
           <span>無音プレビュー（M0 / 音声エンジン未接続）</span>
         </div>
-      </header>
-
-      <section className={styles.quickBar} aria-label="AI Songstarter クイック起動">
-        <div className={styles.quickCopy}>
-          <h2 className={styles.quickTitle}>AI Songstarter から下書きを始める</h2>
-          <p className={styles.quickDesc}>
-            ジャンル・ムード・テンポの条件設定プレビュー、または指定トラックからの新規プロジェクト作成を開きます。
-          </p>
-        </div>
-        <button
-          type="button"
-          className={styles.quickBtn}
-          onClick={() => setAiModalOpen(true)}
-        >
-          <Sparkles size={15} aria-hidden="true" />
-          <span>AI Songstarter を開く</span>
-        </button>
-      </section>
+      </div>
 
       <section className={styles.feedSection} aria-label="初期デモ楽曲一覧">
         <div className={styles.sectionHeader}>
-          <h2 className={styles.sectionTitle}>スターターデモ</h2>
+          <div className={styles.sectionHeadingGroup}>
+            <h2 className={styles.sectionTitle}>スターターデモ</h2>
+            <p className={styles.sectionNote}>
+              Fork すると元デモを残したまま自分用に複製されます。
+            </p>
+          </div>
           <span className={`${styles.sectionCount} tabular-nums`}>
             {demos.length} プロジェクト
           </span>
         </div>
+
+        {isReadOnly && (
+          <p className={styles.readOnlyNotice} role="status">
+            読み取り専用モードのため、複製（Fork）・新規作成・初期デモ復元は無効になっています。
+          </p>
+        )}
 
         {!hydrated ? (
           <p className={styles.loadingText}>デモプロジェクトを読み込んでいます...</p>
@@ -137,22 +172,42 @@ export function HomePage() {
                     className={styles.primaryBtn}
                     onClick={() => handleForkDemo(demo.id)}
                     disabled={isReadOnly}
+                    aria-label={`${demo.title} を複製して編集（Fork）`}
                   >
                     <GitFork size={15} aria-hidden="true" />
-                    <span>Fork して編集</span>
+                    <span>複製して編集（Fork）</span>
                   </button>
                   <Link
                     to={`/studio/${demo.id}`}
                     className={styles.secondaryLink}
+                    aria-label={`${demo.title} の原本を開く`}
                   >
                     <Sliders size={15} aria-hidden="true" />
-                    <span>そのまま開く</span>
+                    <span>原本を開く</span>
                   </Link>
                 </div>
               </article>
             ))}
           </div>
         )}
+      </section>
+
+      <section className={styles.quickBar} aria-label="AI Songstarter クイック起動">
+        <div className={styles.quickCopy}>
+          <h2 className={styles.quickTitle}>AI Songstarter から下書きを始める</h2>
+          <p className={styles.quickDesc}>
+            ジャンル・ムード・テンポの条件設定プレビュー、または指定トラックからの新規プロジェクト作成を開きます。
+          </p>
+        </div>
+        <button
+          type="button"
+          className={styles.quickBtn}
+          onClick={() => setAiModalOpen(true)}
+          disabled={isReadOnly}
+        >
+          <Sparkles size={15} aria-hidden="true" />
+          <span>AI Songstarter を開く</span>
+        </button>
       </section>
 
       <NewTrackModal

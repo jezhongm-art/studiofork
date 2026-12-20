@@ -214,6 +214,8 @@ export function TransportBar() {
             <Circle size={14} aria-hidden="true" fill="currentColor" />
           </button>
 
+          <span className={styles.controlDivider} aria-hidden="true" />
+
           <button
             type="button"
             className={`${styles.transportBtn} ${styles.secondaryToggle} ${

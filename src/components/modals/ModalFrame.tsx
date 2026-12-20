@@ -37,29 +37,32 @@ export function ModalFrame({ open, title, onClose, children }: ModalFrameProps) 
     <dialog
       ref={dialogRef}
       className={styles.dialog}
-      aria-labelledby={titleId}
+      aria-modal="true"
+      aria-labelledby={open ? titleId : undefined}
       onCancel={(event) => {
         event.preventDefault()
         onClose()
       }}
       onClick={handleBackdropClick}
     >
-      <div className={styles.surface}>
-        <header className={styles.header}>
-          <h2 id={titleId} className={styles.title}>
-            {title}
-          </h2>
-          <button
-            type="button"
-            className={styles.closeBtn}
-            onClick={onClose}
-            aria-label="モーダルを閉じる"
-          >
-            <X size={18} aria-hidden="true" />
-          </button>
-        </header>
-        <div className={styles.body}>{children}</div>
-      </div>
+      {open && (
+        <div className={styles.surface}>
+          <div className={styles.header}>
+            <h2 id={titleId} className={styles.title}>
+              {title}
+            </h2>
+            <button
+              type="button"
+              className={styles.closeBtn}
+              onClick={onClose}
+              aria-label="モーダルを閉じる"
+            >
+              <X size={18} aria-hidden="true" />
+            </button>
+          </div>
+          <div className={styles.body}>{children}</div>
+        </div>
+      )}
     </dialog>
   )
 }

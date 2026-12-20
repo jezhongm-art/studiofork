@@ -1,5 +1,5 @@
 import { AudioWaveform, Drum, Music2, Plus, Sparkles, Wand2 } from 'lucide-react'
-import { useState, type FormEvent } from 'react'
+import { useId, useState, type FormEvent } from 'react'
 import { clampBpm, MAX_BPM, MIN_BPM } from '../../domain/timebase.ts'
 import type { TrackKind } from '../../types/studio.ts'
 import { ModalFrame } from './ModalFrame.tsx'
@@ -34,6 +34,7 @@ function NewTrackModalContent({
   readonly onCreateTrack: (kind: TrackKind, name: string) => void
 }) {
   const [tab, setTab] = useState<NewTrackModalTab>(initialTab)
+  const tabPrefix = useId()
   const [trackKind, setTrackKind] = useState<TrackKind>('audio')
   const [trackName, setTrackName] = useState('')
 
@@ -60,9 +61,11 @@ function NewTrackModalContent({
     <div className={styles.content}>
       <div className={styles.tabList} role="tablist" aria-label="作成モード切替">
         <button
+          id={`${tabPrefix}-tab-track`}
           type="button"
           role="tab"
           aria-selected={tab === 'track'}
+          aria-controls={`${tabPrefix}-panel`}
           className={`${styles.tabBtn} ${tab === 'track' ? styles.tabBtnActive : ''}`}
           onClick={() => setTab('track')}
         >
@@ -70,9 +73,11 @@ function NewTrackModalContent({
           <span>トラック追加</span>
         </button>
         <button
+          id={`${tabPrefix}-tab-ai`}
           type="button"
           role="tab"
           aria-selected={tab === 'ai'}
+          aria-controls={`${tabPrefix}-panel`}
           className={`${styles.tabBtn} ${tab === 'ai' ? styles.tabBtnActive : ''}`}
           onClick={() => setTab('ai')}
         >
@@ -82,7 +87,13 @@ function NewTrackModalContent({
       </div>
 
       {tab === 'track' ? (
-        <form className={styles.form} onSubmit={handleTrackSubmit}>
+        <form
+          id={`${tabPrefix}-panel`}
+          role="tabpanel"
+          aria-labelledby={`${tabPrefix}-tab-track`}
+          className={styles.form}
+          onSubmit={handleTrackSubmit}
+        >
           <fieldset className={styles.fieldset}>
             <legend className={styles.legend}>トラック種別</legend>
             <div className={styles.kindGrid}>
@@ -139,7 +150,13 @@ function NewTrackModalContent({
           </div>
         </form>
       ) : (
-        <form className={styles.form} onSubmit={handleAiPreview}>
+        <form
+          id={`${tabPrefix}-panel`}
+          role="tabpanel"
+          aria-labelledby={`${tabPrefix}-tab-ai`}
+          className={styles.form}
+          onSubmit={handleAiPreview}
+        >
           <p className={styles.note}>
             ジャンル・ムード・テンポを指定してアイデアの下書きを生成する枠です（M4 で AI 推論 API と連携予定）。
           </p>

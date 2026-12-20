@@ -1,5 +1,5 @@
 import { SlidersHorizontal, Sparkles, Wand2 } from 'lucide-react'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { useProjects } from '../../../state/projectsContext.ts'
 import { useStudioSession } from '../../../state/studioSessionContext.ts'
 import styles from './Tier2PreviewPanel.module.css'
@@ -21,6 +21,7 @@ export function Tier2PreviewPanel({ mode }: Tier2PreviewPanelProps) {
   const { project, ui } = useStudioSession()
 
   const [aiTool, setAiTool] = useState<AiToolKind>('songstarter')
+  const aiTabsId = useId()
   const [genre, setGenre] = useState('Lo-Fi Hip Hop')
   const [mood, setMood] = useState('Chill')
   const [stemTarget, setStemTarget] = useState('4 Stems (Vocal / Drum / Bass / Other)')
@@ -131,9 +132,11 @@ export function Tier2PreviewPanel({ mode }: Tier2PreviewPanelProps) {
           {(['songstarter', 'splitter', 'mastering'] as const).map((tool) => (
             <button
               key={tool}
+              id={`${aiTabsId}-tab-${tool}`}
               type="button"
               role="tab"
               aria-selected={aiTool === tool}
+              aria-controls={`${aiTabsId}-panel`}
               className={`${styles.aiTabBtn} ${aiTool === tool ? styles.aiTabActive : ''}`}
               onClick={() => {
                 setAiTool(tool)
@@ -145,7 +148,12 @@ export function Tier2PreviewPanel({ mode }: Tier2PreviewPanelProps) {
           ))}
         </div>
 
-        <div className={styles.aiFormRow}>
+        <div
+          id={`${aiTabsId}-panel`}
+          role="tabpanel"
+          aria-labelledby={`${aiTabsId}-tab-${aiTool}`}
+          className={styles.aiFormRow}
+        >
           {aiTool === 'songstarter' && (
             <>
               <label className={styles.field}>

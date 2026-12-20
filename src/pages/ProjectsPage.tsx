@@ -51,7 +51,7 @@ export function ProjectsPage() {
 
   return (
     <main className={styles.page}>
-      <header className={styles.header}>
+      <div className={styles.header}>
         <div className={styles.titleBlock}>
           <h1 className={styles.heading}>マイプロジェクト</h1>
           <p className={styles.storageMeta}>
@@ -81,7 +81,7 @@ export function ProjectsPage() {
             <span>新規作成</span>
           </button>
         </div>
-      </header>
+      </div>
 
       {resetMessage && (
         <p className={styles.statusBanner} role="status" aria-live="polite">

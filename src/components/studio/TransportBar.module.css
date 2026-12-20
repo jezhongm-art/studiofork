@@ -45,10 +45,17 @@
   color: var(--text-primary);
 }
 
+.backLink:active {
+  background-color: var(--bg-surface);
+}
+
 .projectTitle {
   margin: 0;
+  padding-left: var(--space-2);
+  border-left: 1px solid var(--border-subtle);
   font-size: var(--text-base);
   font-weight: 600;
+  letter-spacing: -0.01em;
   color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
@@ -59,20 +66,30 @@
 .transportControls {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 3px;
+  gap: 3px;
+  height: 36px;
+  padding: 2px 3px;
   border-radius: var(--radius-md);
   background-color: var(--bg-canvas);
   border: 1px solid var(--border-subtle);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.32);
   order: 2;
+}
+
+.controlDivider {
+  width: 1px;
+  height: 18px;
+  margin: 0 3px;
+  background-color: var(--border-subtle);
+  flex-shrink: 0;
 }
 
 .transportBtn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  height: 34px;
+  width: 30px;
+  height: 30px;
   padding: 0;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
@@ -80,12 +97,17 @@
   color: var(--text-secondary);
   transition: background-color var(--duration-fast) var(--ease-out),
     color var(--duration-fast) var(--ease-out),
-    border-color var(--duration-fast) var(--ease-out);
+    border-color var(--duration-fast) var(--ease-out),
+    transform var(--duration-fast) var(--ease-out);
 }
 
 .transportBtn:hover {
   background-color: var(--bg-hover);
   color: var(--text-primary);
+}
+
+.transportBtn:active {
+  transform: translateY(0.5px);
 }
 
 .transportBtnActive {
@@ -100,8 +122,19 @@
 
 .recBtnActive {
   background-color: var(--status-rec-soft);
-  border-color: rgba(239, 68, 68, 0.55);
-  color: var(--status-rec);
+  border-color: rgba(239, 68, 68, 0.62);
+  color: #fca5a5;
+  animation: recPulse 1.6s ease-in-out infinite;
+}
+
+@keyframes recPulse {
+  0%,
+  100% {
+    background-color: var(--status-rec-soft);
+  }
+  50% {
+    background-color: rgba(239, 68, 68, 0.28);
+  }
 }
 
 .loopBtnActive {
@@ -121,15 +154,19 @@
   display: inline-flex;
   align-items: baseline;
   gap: 8px;
-  padding: 5px 10px;
-  border-radius: var(--radius-sm);
+  height: 36px;
+  padding: 0 10px;
+  border-radius: var(--radius-md);
   background-color: var(--bg-canvas);
   border: 1px solid var(--border-subtle);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.32);
+  line-height: 34px;
 }
 
 .barBeatValue {
   font-size: var(--text-base);
   font-weight: 600;
+  letter-spacing: 0.02em;
   color: var(--text-primary);
   min-width: 48px;
   text-align: right;
@@ -137,6 +174,7 @@
 
 .timecodeValue {
   font-size: var(--text-xs);
+  letter-spacing: 0.02em;
   color: var(--text-muted);
   min-width: 38px;
   text-align: right;
@@ -146,10 +184,12 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 3px 8px;
-  border-radius: var(--radius-sm);
+  height: 36px;
+  padding: 0 8px 0 4px;
+  border-radius: var(--radius-md);
   background-color: var(--bg-canvas);
   border: 1px solid var(--border-subtle);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.32);
 }
 
 .bpmField {
@@ -161,19 +201,33 @@
 .bpmInput {
   width: 46px;
   height: 26px;
-  padding: 0 4px;
+  padding: 0 5px;
   border: 1px solid transparent;
-  border-radius: 3px;
+  border-radius: 4px;
   background-color: var(--bg-surface);
   color: var(--text-primary);
   font-size: var(--text-sm);
   font-weight: 600;
   text-align: right;
+  appearance: textfield;
+  -moz-appearance: textfield;
+  transition: border-color var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out);
+}
+
+.bpmInput::-webkit-inner-spin-button,
+.bpmInput::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.bpmInput:hover {
+  background-color: var(--bg-elevated);
 }
 
 .bpmInput:focus {
   border-color: var(--accent-primary);
-  outline: none;
+  background-color: var(--bg-elevated);
 }
 
 .bpmUnit {
@@ -320,6 +374,8 @@
   }
 
   .projectTitle {
+    padding-left: 0;
+    border-left: none;
     max-width: 100%;
     font-size: var(--text-sm);
   }
@@ -352,10 +408,16 @@
 
   .transportControls {
     order: 0;
+    height: auto;
     gap: 2px;
     padding: 0;
     border: none;
     background: transparent;
+    box-shadow: none;
+  }
+
+  .controlDivider {
+    display: none;
   }
 
   .transportBtn {
@@ -376,9 +438,11 @@
   }
 
   .timeReadout {
+    height: auto;
     padding: 6px 8px;
     min-height: 44px;
     align-items: center;
+    line-height: 1.2;
   }
 
   .barBeatValue {
@@ -393,12 +457,18 @@
   }
 
   .tempoGroup {
-    padding: 4px;
+    height: auto;
+    padding: 0;
     min-height: 44px;
+    border: none;
+    background: transparent;
+    box-shadow: none;
   }
 
   .bpmInput {
     width: 48px;
-    height: 34px;
+    height: 44px;
+    border: 1px solid var(--border-subtle);
+    text-align: center;
   }
 }
