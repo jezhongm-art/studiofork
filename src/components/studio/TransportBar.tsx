@@ -1,5 +1,6 @@
 import {
   Activity,
+  AlertTriangle,
   ChevronLeft,
   Circle,
   Pause,
@@ -8,6 +9,7 @@ import {
   Share2,
   SkipBack,
   Square,
+  Volume2,
   VolumeX,
   ZoomIn,
   ZoomOut,
@@ -39,6 +41,8 @@ export function TransportBar() {
     stop,
     rewind,
     toggleRecord,
+    toggleMetronome,
+    resumeAudio,
     setPxPerBeat,
     openModal,
   } = useStudioSession()
@@ -49,13 +53,42 @@ export function TransportBar() {
     transport.getSnapshot,
   )
 
-  const [metronomeEnabled, setMetronomeEnabled] = useState(false)
   const [bpmDraft, setBpmDraft] = useState<string | null>(null)
 
   const barBeatRef = useRef<HTMLSpanElement>(null)
   const timecodeRef = useRef<HTMLSpanElement>(null)
 
   const displayedBpm = bpmDraft ?? String(project.bpm)
+  const isInputLocked =
+    snapshot.phase === 'preparingMic' ||
+    snapshot.phase === 'countIn' ||
+    snapshot.phase === 'recording' ||
+    snapshot.phase === 'committing'
+
+  const audioStatusLabel =
+    snapshot.audioStatus === 'running'
+      ? 'Web Audio 稼働中'
+      : snapshot.audioStatus === 'suspended'
+        ? '音声停止中（タップで再開）'
+        : snapshot.audioStatus === 'interrupted'
+          ? '音声割り込み（タップで再開）'
+          : snapshot.audioStatus === 'fallback'
+            ? '無音フォールバック'
+            : snapshot.audioStatus === 'error'
+              ? '音声エラー'
+              : '音声待機中'
+
+  const isResumeButton =
+    snapshot.audioStatus === 'suspended' || snapshot.audioStatus === 'interrupted'
+
+  const statusBadgeClass =
+    snapshot.audioStatus === 'running'
+      ? styles.audioStatusRunning
+      : snapshot.audioStatus === 'error'
+        ? styles.audioStatusError
+        : snapshot.audioStatus === 'idle'
+          ? styles.audioStatusIdle
+          : styles.silentBadge
 
   // Direct DOM ref updates for high-frequency timecode (0 React re-renders during playback)
   useEffect(() => {
@@ -123,14 +156,34 @@ export function TransportBar() {
           </h1>
         </div>
 
-        <div
-          className={styles.silentBadge}
-          role="status"
-          aria-label="無音プレビュー（M0 / 音声エンジン未接続）"
-        >
-          <VolumeX size={14} aria-hidden="true" className={styles.silentIcon} />
-          <span>無音プレビュー（M0 / 音声エンジン未接続）</span>
-        </div>
+        {isResumeButton ? (
+          <button
+            type="button"
+            className={`${statusBadgeClass} ${styles.statusActionBtn}`}
+            data-audio-status={snapshot.audioStatus}
+            onClick={() => void resumeAudio()}
+            aria-label={audioStatusLabel}
+          >
+            <AlertTriangle size={14} aria-hidden="true" className={styles.silentIcon} />
+            <span>{audioStatusLabel}</span>
+          </button>
+        ) : (
+          <div
+            className={statusBadgeClass}
+            role="status"
+            data-audio-status={snapshot.audioStatus}
+            aria-label={audioStatusLabel}
+          >
+            {snapshot.audioStatus === 'running' || snapshot.audioStatus === 'idle' ? (
+              <Volume2 size={14} aria-hidden="true" className={styles.silentIcon} />
+            ) : snapshot.audioStatus === 'error' ? (
+              <AlertTriangle size={14} aria-hidden="true" className={styles.silentIcon} />
+            ) : (
+              <VolumeX size={14} aria-hidden="true" className={styles.silentIcon} />
+            )}
+            <span>{audioStatusLabel}</span>
+          </div>
+        )}
 
         <div className={styles.rightActions}>
           <div className={styles.zoomGroup}>
@@ -222,6 +275,7 @@ export function TransportBar() {
               project.loop.enabled ? styles.loopBtnActive : ''
             }`}
             onClick={handleToggleLoop}
+            disabled={isInputLocked}
             aria-label="ループ再生を切替"
             aria-pressed={project.loop.enabled}
           >
@@ -231,11 +285,11 @@ export function TransportBar() {
           <button
             type="button"
             className={`${styles.transportBtn} ${styles.secondaryToggle} ${
-              metronomeEnabled ? styles.loopBtnActive : ''
+              snapshot.metronomeEnabled ? styles.loopBtnActive : ''
             }`}
-            onClick={() => setMetronomeEnabled((prev) => !prev)}
+            onClick={toggleMetronome}
             aria-label="メトロノームを切替"
-            aria-pressed={metronomeEnabled}
+            aria-pressed={snapshot.metronomeEnabled}
           >
             <Activity size={15} aria-hidden="true" />
           </button>
@@ -267,6 +321,7 @@ export function TransportBar() {
                 min={MIN_BPM}
                 max={MAX_BPM}
                 value={displayedBpm}
+                disabled={isInputLocked}
                 onChange={(e) => {
                   const val = e.target.value
                   setBpmDraft(val)

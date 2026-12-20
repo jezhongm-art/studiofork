@@ -33,6 +33,13 @@ export interface StepPattern {
   readonly rows: readonly StepRow[]
 }
 
+export interface MidiNote {
+  readonly startTick: Tick // クリップ先頭からの相対 tick
+  readonly durationTicks: Tick
+  readonly pitch: number // MIDI ノート番号 (0..127)
+  readonly velocity?: number // 0.0..1.0 (既定 0.8)
+}
+
 /**
  * タイムライン上のクリップ。audio は外部バイナリ参照キー assetId を持ち（変更時は新 ID 発行）、
  * インライン JSON 完結の pattern / midi は assetId: null 固定とする。
@@ -45,6 +52,10 @@ export interface Clip {
   readonly durationTicks: Tick
   readonly assetId: string | null
   readonly pattern?: StepPattern // kind === 'pattern' 時のみ使用
+  readonly notes?: readonly MidiNote[] // kind === 'midi' 用の最小ノート列 (M1)
+  readonly durationSec?: number // マイク録音の実秒数 (playbackRate = 1.0 正本)
+  readonly recordedBpm?: number // マイク録音時の BPM (乖離表示用)
+  readonly sourceBpm?: number // デモ audio / MOCK_LOOPS の原曲 BPM (playbackRate 追従用)
 }
 
 /** Tier 2 FX / AutoPitch 用の最小トグル状態（詳細 DSP パラメータ群は M2+ へ送る） */
@@ -88,12 +99,41 @@ export interface StorageEnvelopeV1 {
   readonly projects: Record<string, Project>
 }
 
+export type TransportPhase =
+  | 'idle'
+  | 'preparingMic'
+  | 'countIn'
+  | 'playing'
+  | 'recording'
+  | 'committing'
+
+export type AudioEngineStatus =
+  | 'idle'
+  | 'running'
+  | 'suspended'
+  | 'interrupted'
+  | 'fallback'
+  | 'error'
+
 /** useSyncExternalStore 用のキャッシュ済み離散スナップショット（currentTick を含めない） */
 export interface TransportSnapshot {
   readonly isPlaying: boolean
   readonly isRecording: boolean
   readonly bpm: number
   readonly loop: LoopRange
+  readonly phase?: TransportPhase
+  readonly audioStatus?: AudioEngineStatus
+  readonly metronomeEnabled?: boolean
+  readonly countInEnabled?: boolean
+  readonly countInBeat?: number | null
+}
+
+export interface StudioTransportSnapshot extends TransportSnapshot {
+  readonly phase: TransportPhase
+  readonly audioStatus: AudioEngineStatus
+  readonly metronomeEnabled: boolean
+  readonly countInEnabled: boolean
+  readonly countInBeat: number | null
 }
 
 export interface TransportPort {
@@ -108,7 +148,81 @@ export interface TransportPort {
   setBpm(bpm: number): void
   setLoop(loop: LoopRange): void
   setRecording(active: boolean): void
+  setMetronomeEnabled?(enabled: boolean): void
+  setCountInEnabled?(enabled: boolean): void
+  resumeAudio?(): Promise<AudioEngineStatus>
+  setPhase?(phase: TransportPhase, countInBeat?: number | null): void
   dispose(): void
+}
+
+export interface AudioTransportPort extends TransportPort {
+  getSnapshot(): StudioTransportSnapshot
+  setMetronomeEnabled(enabled: boolean): void
+  setCountInEnabled(enabled: boolean): void
+  resumeAudio(): Promise<AudioEngineStatus>
+  setPhase(phase: TransportPhase, countInBeat?: number | null): void
+}
+
+export interface RecordingAssetRecord {
+  readonly assetId: string
+  readonly wavBlob: Blob
+  readonly peaks: readonly number[] // 正規化 0..1 ピーク配列 (既定 512..1024 点)
+  readonly durationSec: number
+  readonly sampleRate: number
+  readonly byteLength: number
+  readonly createdAt: number
+}
+
+export interface RecordingAssetMeta {
+  readonly assetId: string
+  readonly durationSec: number
+  readonly sampleRate: number
+  readonly byteLength: number
+  readonly createdAt: number
+}
+
+export type AssetPeaksStatus = 'loading' | 'ready' | 'missing'
+
+export interface AssetPeaksResult {
+  readonly status: AssetPeaksStatus
+  readonly peaks: readonly number[] | null
+}
+
+export interface AudioEnginePort {
+  syncProject(project: Project): void
+  getAudioContext(): AudioContext | null
+  resumeAudio(): Promise<AudioEngineStatus>
+  triggerKeyNoteOn(noteId: string, pitch: number, velocity?: number): void
+  triggerKeyNoteOff(noteId: string): void
+  triggerPad(padIndex: number, velocity?: number): void
+  playCountInClick(isAccent: boolean): void
+  dispose(): void
+}
+
+export interface MicRecordingResult {
+  readonly wavBlob: Blob
+  readonly peaks: readonly number[]
+  readonly durationSec: number
+  readonly sampleRate: number
+  readonly byteLength: number
+}
+
+export interface MicRecorderPort {
+  prepare(): Promise<void>
+  start(): void
+  stop(): Promise<MicRecordingResult | null>
+  abort(): void
+  subscribeLevel(listener: (level: number) => void): () => void
+}
+
+export interface AssetStorePort {
+  getPeaks(assetId: string): Promise<AssetPeaksResult>
+  getAudioBuffer(assetId: string, ctx: BaseAudioContext): Promise<AudioBuffer | null>
+  releaseInactiveBuffers(activeAssetIds: ReadonlySet<string>): void
+  putRecording?(record: RecordingAssetRecord): Promise<void>
+  deleteRecording?(assetId: string): Promise<void>
+  listRecordingMeta?(): Promise<readonly RecordingAssetMeta[]>
+  runStartupGc?(referencedIds: ReadonlySet<string>, now?: number): Promise<number>
 }
 
 export type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
@@ -133,6 +247,7 @@ export type ActiveModal = 'none' | 'newTrack' | 'exportShare'
 
 export interface StudioUiState {
   readonly selectedTrackId: string | null
+  readonly selectedClipId: string | null
   readonly pxPerBeat: number
   readonly dockOpen: boolean
   readonly activeDockTab: DockTab

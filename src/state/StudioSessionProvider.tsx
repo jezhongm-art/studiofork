@@ -7,11 +7,13 @@ import {
   useState,
   type ReactNode,
 } from 'react'
+import { getBuiltinSynthCache } from '../audio/builtinSynthCache.ts'
+import { createWebAudioEngine } from '../audio/webAudioEngine.ts'
 import { createId } from '../domain/uuid.ts'
-import { createMockTransportClock } from '../transport/mockTransportClock.ts'
 import {
   MIN_CLIP_TICKS,
   type ActiveModal,
+  type AssetPeaksResult,
   type Clip,
   type DockTab,
   type DrawerTab,
@@ -19,7 +21,6 @@ import {
   type Project,
   type StudioUiState,
   type Tick,
-  type TransportPort,
 } from '../types/studio.ts'
 import { useProjects } from './projectsContext.ts'
 import {
@@ -39,9 +40,14 @@ interface StudioSessionProviderProps {
 export function StudioSessionProvider({ project, children }: StudioSessionProviderProps) {
   const { commitRecording } = useProjects()
 
-  const [transport] = useState<TransportPort>(() =>
-    createMockTransportClock(project.bpm, project.loop),
+  const [assetStore] = useState(() => getBuiltinSynthCache())
+  const [engine] = useState(() =>
+    createWebAudioEngine({
+      initialProject: project,
+      assetStore,
+    }),
   )
+  const { transport, audioEngine } = engine
 
   const projectRef = useRef<Project>(project)
   useLayoutEffect(() => {
@@ -51,8 +57,11 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
   const recordStartTickRef = useRef<Tick | null>(null)
   const wasPlayingRef = useRef(false)
 
+  const [peaksMap, setPeaksMap] = useState<Readonly<Record<string, AssetPeaksResult>>>({})
+
   const [ui, setUi] = useState<StudioUiState>(() => ({
     selectedTrackId: project.tracks[0]?.id ?? null,
+    selectedClipId: null,
     pxPerBeat: DEFAULT_PX_PER_BEAT,
     dockOpen: false,
     activeDockTab: 'sequencer',
@@ -78,7 +87,11 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
     }
   }, [ui, project.tracks])
 
-  // Sync project BPM and loop range to external transport store
+  // Sync project BPM, loop range, and track mixer graph to Web Audio engine
+  useEffect(() => {
+    audioEngine.syncProject(project)
+  }, [audioEngine, project])
+
   useEffect(() => {
     transport.setBpm(project.bpm)
   }, [transport, project.bpm])
@@ -86,6 +99,49 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
   useEffect(() => {
     transport.setLoop(project.loop)
   }, [transport, project.loop])
+
+  // Lazy-fetch waveform peaks for audio clips in this project (StrictMode-safe)
+  useEffect(() => {
+    let active = true
+    const assetIds = new Set<string>()
+    for (const track of project.tracks) {
+      for (const clip of track.clips) {
+        if (clip.kind === 'audio' && clip.assetId) {
+          assetIds.add(clip.assetId)
+        }
+      }
+    }
+    if (assetIds.size === 0) {
+      return undefined
+    }
+    for (const assetId of assetIds) {
+      void assetStore
+        .getPeaks(assetId)
+        .then((result) => {
+          if (!active) return
+          setPeaksMap((prev) => {
+            const current = prev[assetId]
+            if (current && current.status === result.status && current.peaks === result.peaks) {
+              return prev
+            }
+            return { ...prev, [assetId]: result }
+          })
+        })
+        .catch(() => {
+          if (!active) return
+          setPeaksMap((prev) => {
+            const current = prev[assetId]
+            if (current && current.status === 'missing') {
+              return prev
+            }
+            return { ...prev, [assetId]: { status: 'missing', peaks: null } }
+          })
+        })
+    }
+    return () => {
+      active = false
+    }
+  }, [assetStore, project.tracks])
 
   const commitActiveRecording = useCallback(() => {
     const startTick = recordStartTickRef.current
@@ -133,9 +189,10 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
   useEffect(() => {
     return () => {
       commitActiveRecording()
-      transport.dispose()
+      assetStore.releaseInactiveBuffers(new Set())
+      audioEngine.dispose()
     }
-  }, [transport, commitActiveRecording])
+  }, [assetStore, audioEngine, commitActiveRecording])
 
   const togglePlay = useCallback(() => {
     const snap = transport.getSnapshot()
@@ -185,6 +242,77 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
     transport.play()
   }, [transport, commitActiveRecording])
 
+  const toggleMetronome = useCallback(() => {
+    const next = !transport.getSnapshot().metronomeEnabled
+    transport.setMetronomeEnabled(next)
+  }, [transport])
+
+  const resumeAudio = useCallback(async () => {
+    try {
+      const status = await audioEngine.resumeAudio()
+      if (status === 'error') {
+        setUi((prev) => ({
+          ...prev,
+          notice: '音声エンジンを再開できませんでした。ブラウザの音声設定を確認してください。',
+        }))
+      }
+    } catch {
+      setUi((prev) => ({
+        ...prev,
+        notice: '音声エンジンを再開できませんでした。',
+      }))
+    }
+  }, [audioEngine])
+
+  const triggerKeyNoteOn = useCallback(
+    (noteId: string, pitch: number, velocity = 0.8) => {
+      try {
+        audioEngine.triggerKeyNoteOn(noteId, pitch, velocity)
+      } catch {
+        setUi((prev) => ({
+          ...prev,
+          notice: '試聴音の発音に失敗しました。',
+        }))
+      }
+    },
+    [audioEngine],
+  )
+
+  const triggerKeyNoteOff = useCallback(
+    (noteId: string) => {
+      try {
+        audioEngine.triggerKeyNoteOff(noteId)
+      } catch {
+        // ignore release error
+      }
+    },
+    [audioEngine],
+  )
+
+  const triggerPad = useCallback(
+    (padIndex: number, velocity = 0.9) => {
+      try {
+        audioEngine.triggerPad(padIndex, velocity)
+      } catch {
+        setUi((prev) => ({
+          ...prev,
+          notice: 'ドラムパッドの発音に失敗しました。',
+        }))
+      }
+    },
+    [audioEngine],
+  )
+
+  const getAssetPeaks = useCallback(
+    (assetId: string | null): AssetPeaksResult => {
+      if (!assetId) {
+        return { status: 'missing', peaks: null }
+      }
+      return peaksMap[assetId] ?? { status: 'loading', peaks: null }
+    },
+    [peaksMap],
+  )
+
   const seek = useCallback(
     (tick: Tick) => {
       if (transport.getSnapshot().isRecording) {
@@ -196,7 +324,11 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
   )
 
   const selectTrack = useCallback((trackId: string | null) => {
-    setUi((prev) => (prev.selectedTrackId === trackId ? prev : { ...prev, selectedTrackId: trackId }))
+    setUi((prev) =>
+      prev.selectedTrackId === trackId && prev.selectedClipId === null
+        ? prev
+        : { ...prev, selectedTrackId: trackId, selectedClipId: null },
+    )
   }, [])
 
   const setPxPerBeat = useCallback((nextPx: number) => {
@@ -284,6 +416,12 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       stop,
       rewind,
       toggleRecord,
+      toggleMetronome,
+      resumeAudio,
+      triggerKeyNoteOn,
+      triggerKeyNoteOff,
+      triggerPad,
+      getAssetPeaks,
       seek,
       selectTrack,
       setPxPerBeat,
@@ -305,6 +443,12 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       stop,
       rewind,
       toggleRecord,
+      toggleMetronome,
+      resumeAudio,
+      triggerKeyNoteOn,
+      triggerKeyNoteOff,
+      triggerPad,
+      getAssetPeaks,
       seek,
       selectTrack,
       setPxPerBeat,

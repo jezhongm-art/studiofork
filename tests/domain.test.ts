@@ -6,11 +6,14 @@ import { initialProjectsState, projectReducer } from '../src/domain/projectReduc
 import {
   createBlankProject,
   createSeedProjects,
+  DEFAULT_SEED_MIDI_NOTES,
   SEED_DEMO_IDS,
 } from '../src/domain/seedProjects.ts'
 import {
   assertValidTick,
+  getEffectiveClipDurationTicks,
   rebaseAnchor,
+  rebaseAudioAnchor,
   ticksToBarBeatTick,
   wrapLoopTick,
 } from '../src/domain/timebase.ts'
@@ -20,7 +23,10 @@ import {
   STORE_KEY,
 } from '../src/storage/projectStore.ts'
 import {
+  MIN_CLIP_TICKS,
   PPQ,
+  STORAGE_SCHEMA_VERSION,
+  type Clip,
   type LoopRange,
   type StorageLike,
   type Track,
@@ -100,6 +106,62 @@ describe('timebase', () => {
     assert.throws(() => assertValidTick(12.5), RangeError)
     assert.throws(() => assertValidTick(Number.NaN), RangeError)
   })
+
+  it('computes effective clip duration ticks for recorded vs tempo-synced clips', () => {
+    const recordedClip: Clip = {
+      id: 'rec-1',
+      kind: 'audio',
+      name: 'Take 1',
+      startTick: 0,
+      durationTicks: 1920,
+      assetId: 'asset:rec:1',
+      durationSec: 2.0,
+      recordedBpm: 120,
+    }
+    // 2s at 120 BPM = 4 beats = 1920 ticks; at 60 BPM = 2 beats = 960 ticks; at 180 BPM = 6 beats = 2880 ticks
+    assert.equal(getEffectiveClipDurationTicks(recordedClip, 120), 4 * PPQ)
+    assert.equal(getEffectiveClipDurationTicks(recordedClip, 60), 2 * PPQ)
+    assert.equal(getEffectiveClipDurationTicks(recordedClip, 180), 6 * PPQ)
+
+    const tinyRecorded: Clip = { ...recordedClip, durationSec: 0.01 }
+    assert.equal(getEffectiveClipDurationTicks(tinyRecorded, 120), MIN_CLIP_TICKS)
+
+    const demoLoopClip: Clip = {
+      id: 'loop-1',
+      kind: 'audio',
+      name: 'Loop',
+      startTick: 0,
+      durationTicks: 8 * PPQ,
+      assetId: 'asset:loop:bass-sub-v1',
+      durationSec: 4.0,
+      sourceBpm: 120,
+    }
+    // sourceBpm present -> keeps fixed musical durationTicks regardless of BPM
+    assert.equal(getEffectiveClipDurationTicks(demoLoopClip, 90), 8 * PPQ)
+    assert.equal(getEffectiveClipDurationTicks(demoLoopClip, 160), 8 * PPQ)
+
+    const midiClip: Clip = {
+      id: 'midi-1',
+      kind: 'midi',
+      name: 'Bass',
+      startTick: 0,
+      durationTicks: 4 * PPQ,
+      assetId: null,
+    }
+    assert.equal(getEffectiveClipDurationTicks(midiClip, 160), 4 * PPQ)
+  })
+
+  it('rebases audio clock anchor across BPM change without position warp', () => {
+    const rebased = rebaseAudioAnchor(0, 1.0, 2.0, 120)
+    assert.equal(rebased.anchorTick, 2 * PPQ)
+    assert.equal(rebased.anchorAudioSec, 2.0)
+
+    const atSwitch = rebaseAudioAnchor(rebased.anchorTick, rebased.anchorAudioSec, 2.0, 180)
+    assert.equal(atSwitch.anchorTick, 2 * PPQ)
+
+    const afterNextSec = rebaseAudioAnchor(rebased.anchorTick, rebased.anchorAudioSec, 3.0, 180)
+    assert.equal(afterNextSec.anchorTick, 5 * PPQ)
+  })
 })
 
 describe('fork', () => {
@@ -139,6 +201,51 @@ describe('fork', () => {
     assert.ok(forkedPatternClip.pattern && sourcePatternClip.pattern)
     assert.notEqual(forkedPatternClip.pattern, sourcePatternClip.pattern)
     assert.equal(JSON.stringify(source), sourceSnapshot)
+  })
+
+  it('deep-copies MIDI notes and preserves durationSec, recordedBpm, and sourceBpm', () => {
+    const seeds = createSeedProjects(1_700_000_000_000)
+    const base = seeds[SEED_DEMO_IDS[0]]
+    const source = {
+      ...base,
+      tracks: base.tracks.map((track, idx) =>
+        idx === 2
+          ? {
+              ...track,
+              clips: [
+                ...track.clips,
+                {
+                  id: 'rec-clip-1',
+                  kind: 'audio' as const,
+                  name: 'Vocal Take',
+                  startTick: 0,
+                  durationTicks: 1920,
+                  assetId: 'asset:rec:shared-1',
+                  durationSec: 2.5,
+                  recordedBpm: 118,
+                },
+              ],
+            }
+          : track,
+      ),
+    }
+
+    const forked = forkProject(source, 1_700_000_123_000)
+    const srcMidi = source.tracks[1].clips[0]
+    const dstMidi = forked.tracks[1].clips[0]
+    assert.ok(srcMidi.notes && dstMidi.notes)
+    assert.notEqual(dstMidi.notes, srcMidi.notes)
+    assert.notEqual(dstMidi.notes[0], srcMidi.notes[0])
+    assert.deepEqual(dstMidi.notes, srcMidi.notes)
+
+    const dstDemoAudio = forked.tracks[2].clips[0]
+    assert.equal(dstDemoAudio.sourceBpm, 118)
+    assert.equal(dstDemoAudio.assetId, 'asset:demo:mg-vocal-02')
+
+    const dstRecAudio = forked.tracks[2].clips[2]
+    assert.equal(dstRecAudio.assetId, 'asset:rec:shared-1')
+    assert.equal(dstRecAudio.durationSec, 2.5)
+    assert.equal(dstRecAudio.recordedBpm, 118)
   })
 })
 
@@ -232,6 +339,79 @@ describe('storage & demo reset', () => {
     assert.equal(state.projects[SEED_DEMO_IDS[0]].bpm, freshSeeds[SEED_DEMO_IDS[0]].bpm)
     assert.equal(state.projects[userProject.id]?.title, '無題プロジェクト')
     assert.equal(state.projects[forkedProject.id]?.forkedFromId, SEED_DEMO_IDS[0])
+  })
+
+  it('backfills M0 seed MIDI notes, sanitizes optional fields, and normalizes legacy armed flags', async () => {
+    const seeds = createSeedProjects(1_700_000_000_000)
+    const legacySeed = seeds[SEED_DEMO_IDS[0]]
+    // Simulate M0 localStorage payload: no MIDI notes, no sourceBpm, multiple armed tracks including non-audio
+    const legacyProject = {
+      ...legacySeed,
+      tracks: [
+        { ...legacySeed.tracks[0], armed: true }, // drum (must normalize to false)
+        {
+          ...legacySeed.tracks[1],
+          armed: true, // midi (must normalize to false)
+          clips: legacySeed.tracks[1].clips.map((clip) => {
+            const { notes: _n, ...rest } = clip
+            void _n
+            return rest
+          }),
+        },
+        {
+          ...legacySeed.tracks[2],
+          armed: true, // first audio (kept true)
+          clips: legacySeed.tracks[2].clips.map((clip, idx) => {
+            if (idx === 0) {
+              const { sourceBpm: _s, ...rest } = clip
+              void _s
+              return { ...rest, durationSec: -3, recordedBpm: 999 }
+            }
+            return clip
+          }),
+        },
+        {
+          id: 'extra-audio-2',
+          name: 'Audio 2',
+          kind: 'audio',
+          color: '#38bdf8',
+          volume: 0.8,
+          pan: 0,
+          muted: false,
+          solo: false,
+          armed: true, // second audio (must normalize to false)
+          fx: { fxEnabled: false, autoPitchEnabled: false },
+          clips: [],
+        },
+      ],
+    }
+
+    const payload = JSON.stringify({
+      schemaVersion: STORAGE_SCHEMA_VERSION,
+      updatedAt: 1_700_000_000_000,
+      projects: { [legacyProject.id]: legacyProject },
+    })
+    const mem = createMemoryStorage({ [STORE_KEY]: payload })
+    const store = createLocalProjectStore(mem)
+    const loaded = await store.load()
+    assert.equal(loaded.status, 'ok')
+
+    const sanitized = loaded.projects[legacyProject.id]
+    assert.ok(sanitized)
+    // Legacy seed MIDI notes backfilled non-destructively
+    assert.deepEqual(
+      sanitized.tracks[1].clips[0].notes,
+      DEFAULT_SEED_MIDI_NOTES['seed-mg-clip-midi-1'],
+    )
+    // Invalid optional fields removed; built-in demo sourceBpm backfilled
+    assert.equal(sanitized.tracks[2].clips[0].durationSec, undefined)
+    assert.equal(sanitized.tracks[2].clips[0].recordedBpm, undefined)
+    assert.equal(sanitized.tracks[2].clips[0].sourceBpm, 118)
+    // Arm normalization: non-audio false, only first audio true
+    assert.equal(sanitized.tracks[0].armed, false)
+    assert.equal(sanitized.tracks[1].armed, false)
+    assert.equal(sanitized.tracks[2].armed, true)
+    assert.equal(sanitized.tracks[3].armed, false)
   })
 })
 

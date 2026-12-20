@@ -1,5 +1,5 @@
 import { Grid2x2, Piano } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useStudioSession } from '../../../state/studioSessionContext.ts'
 import styles from './InstrumentPanel.module.css'
 
@@ -8,24 +8,25 @@ type InstrumentView = 'keys' | 'pads'
 interface KeySpec {
   readonly id: string
   readonly note: string
+  readonly midiPitch: number
   readonly isBlack: boolean
   readonly blackOffsetIndex?: number
 }
 
 const OCTAVE_KEYS: readonly KeySpec[] = [
-  { id: 'C4', note: 'C4', isBlack: false },
-  { id: 'D4', note: 'D4', isBlack: false },
-  { id: 'E4', note: 'E4', isBlack: false },
-  { id: 'F4', note: 'F4', isBlack: false },
-  { id: 'G4', note: 'G4', isBlack: false },
-  { id: 'A4', note: 'A4', isBlack: false },
-  { id: 'B4', note: 'B4', isBlack: false },
-  { id: 'C5', note: 'C5', isBlack: false },
-  { id: 'Cs4', note: 'C#4', isBlack: true, blackOffsetIndex: 0 },
-  { id: 'Ds4', note: 'D#4', isBlack: true, blackOffsetIndex: 1 },
-  { id: 'Fs4', note: 'F#4', isBlack: true, blackOffsetIndex: 3 },
-  { id: 'Gs4', note: 'G#4', isBlack: true, blackOffsetIndex: 4 },
-  { id: 'As4', note: 'A#4', isBlack: true, blackOffsetIndex: 5 },
+  { id: 'C4', note: 'C4', midiPitch: 60, isBlack: false },
+  { id: 'D4', note: 'D4', midiPitch: 62, isBlack: false },
+  { id: 'E4', note: 'E4', midiPitch: 64, isBlack: false },
+  { id: 'F4', note: 'F4', midiPitch: 65, isBlack: false },
+  { id: 'G4', note: 'G4', midiPitch: 67, isBlack: false },
+  { id: 'A4', note: 'A4', midiPitch: 69, isBlack: false },
+  { id: 'B4', note: 'B4', midiPitch: 71, isBlack: false },
+  { id: 'C5', note: 'C5', midiPitch: 72, isBlack: false },
+  { id: 'Cs4', note: 'C#4', midiPitch: 61, isBlack: true, blackOffsetIndex: 0 },
+  { id: 'Ds4', note: 'D#4', midiPitch: 63, isBlack: true, blackOffsetIndex: 1 },
+  { id: 'Fs4', note: 'F#4', midiPitch: 66, isBlack: true, blackOffsetIndex: 3 },
+  { id: 'Gs4', note: 'G#4', midiPitch: 68, isBlack: true, blackOffsetIndex: 4 },
+  { id: 'As4', note: 'A#4', midiPitch: 70, isBlack: true, blackOffsetIndex: 5 },
 ]
 
 const PAD_LABELS = [
@@ -48,15 +49,58 @@ const PAD_LABELS = [
 ] as const
 
 export function InstrumentPanel() {
-  const { project, ui } = useStudioSession()
+  const { project, ui, triggerKeyNoteOn, triggerKeyNoteOff, triggerPad } = useStudioSession()
   const [view, setView] = useState<InstrumentView>('keys')
   const [activeInputs, setActiveInputs] = useState<ReadonlySet<string>>(() => new Set())
   const [lastTriggered, setLastTriggered] = useState<string | null>(null)
+  const heldKeysRef = useRef<Set<string>>(new Set())
 
   const selectedTrack =
     project.tracks.find((track) => track.id === ui.selectedTrackId) ?? project.tracks[0] ?? null
 
-  const pressInput = (id: string, label: string) => {
+  useEffect(() => {
+    const heldKeys = heldKeysRef.current
+    return () => {
+      for (const noteId of heldKeys) {
+        triggerKeyNoteOff(noteId)
+      }
+      heldKeys.clear()
+    }
+  }, [triggerKeyNoteOff, view])
+
+  const pressKey = (key: KeySpec) => {
+    if (!heldKeysRef.current.has(key.id)) {
+      heldKeysRef.current.add(key.id)
+      triggerKeyNoteOn(key.id, key.midiPitch)
+    }
+    setLastTriggered(key.note)
+    setActiveInputs((prev) => {
+      if (prev.has(key.id)) {
+        return prev
+      }
+      const next = new Set(prev)
+      next.add(key.id)
+      return next
+    })
+  }
+
+  const releaseKey = (id: string) => {
+    if (heldKeysRef.current.has(id)) {
+      heldKeysRef.current.delete(id)
+      triggerKeyNoteOff(id)
+    }
+    setActiveInputs((prev) => {
+      if (!prev.has(id)) {
+        return prev
+      }
+      const next = new Set(prev)
+      next.delete(id)
+      return next
+    })
+  }
+
+  const pressPad = (id: string, padIndex: number, label: string) => {
+    triggerPad(padIndex)
     setLastTriggered(label)
     setActiveInputs((prev) => {
       if (prev.has(id)) {
@@ -68,7 +112,7 @@ export function InstrumentPanel() {
     })
   }
 
-  const releaseInput = (id: string) => {
+  const releasePad = (id: string) => {
     setActiveInputs((prev) => {
       if (!prev.has(id)) {
         return prev
@@ -113,7 +157,7 @@ export function InstrumentPanel() {
             対象: {selectedTrack ? selectedTrack.name : '未選択'}
           </span>
           <span className={styles.previewHint}>
-            {lastTriggered ? `押下: ${lastTriggered}（無音プレビュー）` : '押下ハイライトのみ（M0）'}
+            {lastTriggered ? `発音: ${lastTriggered}（Audition バス）` : '鍵盤・パッドを押してリアルタイム発音'}
           </span>
         </div>
       </div>
@@ -130,18 +174,18 @@ export function InstrumentPanel() {
                   className={`${styles.whiteKey} ${pressed ? styles.whiteKeyPressed : ''}`}
                   aria-label={`鍵盤 ${key.note}`}
                   aria-pressed={pressed}
-                  onPointerDown={() => pressInput(key.id, key.note)}
-                  onPointerUp={() => releaseInput(key.id)}
-                  onPointerLeave={() => releaseInput(key.id)}
-                  onPointerCancel={() => releaseInput(key.id)}
+                  onPointerDown={() => pressKey(key)}
+                  onPointerUp={() => releaseKey(key.id)}
+                  onPointerLeave={() => releaseKey(key.id)}
+                  onPointerCancel={() => releaseKey(key.id)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      pressInput(key.id, key.note)
+                    if (e.key === 'Enter' && !e.repeat) {
+                      pressKey(key)
                     }
                   }}
                   onKeyUp={(e) => {
                     if (e.key === 'Enter') {
-                      releaseInput(key.id)
+                      releaseKey(key.id)
                     }
                   }}
                 >
@@ -163,18 +207,18 @@ export function InstrumentPanel() {
                   style={{ left: `${leftPercent}%` }}
                   aria-label={`黒鍵 ${key.note}`}
                   aria-pressed={pressed}
-                  onPointerDown={() => pressInput(key.id, key.note)}
-                  onPointerUp={() => releaseInput(key.id)}
-                  onPointerLeave={() => releaseInput(key.id)}
-                  onPointerCancel={() => releaseInput(key.id)}
+                  onPointerDown={() => pressKey(key)}
+                  onPointerUp={() => releaseKey(key.id)}
+                  onPointerLeave={() => releaseKey(key.id)}
+                  onPointerCancel={() => releaseKey(key.id)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      pressInput(key.id, key.note)
+                    if (e.key === 'Enter' && !e.repeat) {
+                      pressKey(key)
                     }
                   }}
                   onKeyUp={(e) => {
                     if (e.key === 'Enter') {
-                      releaseInput(key.id)
+                      releaseKey(key.id)
                     }
                   }}
                 >
@@ -196,18 +240,18 @@ export function InstrumentPanel() {
                 className={`${styles.pad} ${pressed ? styles.padPressed : ''}`}
                 aria-label={`パッド ${idx + 1}: ${label}`}
                 aria-pressed={pressed}
-                onPointerDown={() => pressInput(id, label)}
-                onPointerUp={() => releaseInput(id)}
-                onPointerLeave={() => releaseInput(id)}
-                onPointerCancel={() => releaseInput(id)}
+                onPointerDown={() => pressPad(id, idx, label)}
+                onPointerUp={() => releasePad(id)}
+                onPointerLeave={() => releasePad(id)}
+                onPointerCancel={() => releasePad(id)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    pressInput(id, label)
+                  if (e.key === 'Enter' && !e.repeat) {
+                    pressPad(id, idx, label)
                   }
                 }}
                 onKeyUp={(e) => {
                   if (e.key === 'Enter') {
-                    releaseInput(id)
+                    releasePad(id)
                   }
                 }}
               >

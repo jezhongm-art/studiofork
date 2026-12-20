@@ -2,6 +2,7 @@ import { AudioWaveform, Drum, Music2, Plus } from 'lucide-react'
 import { useEffect, useMemo, useRef, type MouseEvent } from 'react'
 import { isTrackAudible } from '../../domain/audible.ts'
 import {
+  getEffectiveClipDurationTicks,
   pxToTicks,
   snapTicks,
   TICKS_PER_BAR,
@@ -12,11 +13,13 @@ import { useStudioSession } from '../../state/studioSessionContext.ts'
 import {
   DEFAULT_SNAP_TICKS,
   MAX_PROJECT_TICKS,
+  type AssetPeaksResult,
   type Clip,
   type Track,
   type TrackKind,
 } from '../../types/studio.ts'
 import styles from './TimelineGrid.module.css'
+import { WaveformCanvas } from './WaveformCanvas.tsx'
 
 const MIN_TIMELINE_BARS = 16
 const TAIL_PADDING_BARS = 4
@@ -31,7 +34,15 @@ function TrackKindIcon({ kind }: { readonly kind: TrackKind }) {
   return <AudioWaveform size={14} aria-hidden="true" />
 }
 
-function ClipVisual({ clip, color }: { readonly clip: Clip; readonly color: string }) {
+function ClipVisual({
+  clip,
+  color,
+  peaksResult,
+}: {
+  readonly clip: Clip
+  readonly color: string
+  readonly peaksResult?: AssetPeaksResult
+}) {
   if (clip.kind === 'pattern' && clip.pattern) {
     return (
       <div className={styles.patternMiniGrid} aria-hidden="true">
@@ -54,15 +65,46 @@ function ClipVisual({ clip, color }: { readonly clip: Clip; readonly color: stri
   }
 
   if (clip.kind === 'audio') {
+    const resolved = peaksResult ?? { status: 'loading' as const, peaks: null }
     return (
-      <div className={styles.waveformBars} aria-hidden="true">
-        {[38, 72, 54, 88, 64, 42, 78, 92, 50, 68, 44, 82].map((height, idx) => (
-          <span
-            key={idx}
-            className={styles.waveformBar}
-            style={{ height: `${height}%`, backgroundColor: color }}
-          />
-        ))}
+      <WaveformCanvas
+        assetId={clip.assetId}
+        peaks={resolved.peaks}
+        status={resolved.status}
+        color={color}
+        clipName={clip.name}
+      />
+    )
+  }
+
+  if (clip.notes && clip.notes.length > 0) {
+    const safeDur = Math.max(1, clip.durationTicks)
+    let minPitch = clip.notes[0].pitch
+    let maxPitch = clip.notes[0].pitch
+    for (const note of clip.notes) {
+      if (note.pitch < minPitch) minPitch = note.pitch
+      if (note.pitch > maxPitch) maxPitch = note.pitch
+    }
+    const pitchSpan = Math.max(12, maxPitch - minPitch)
+    return (
+      <div className={styles.midiNotes} aria-hidden="true">
+        {clip.notes.map((note, idx) => {
+          const leftPct = Math.min(98, (note.startTick / safeDur) * 100)
+          const widthPct = Math.max(1.2, Math.min(100 - leftPct, (note.durationTicks / safeDur) * 100))
+          const topPct = 14 + (1 - (note.pitch - minPitch) / pitchSpan) * 68
+          return (
+            <span
+              key={idx}
+              className={styles.midiNote}
+              style={{
+                left: `${leftPct}%`,
+                top: `${topPct}%`,
+                width: `${widthPct}%`,
+                backgroundColor: color,
+              }}
+            />
+          )
+        })}
       </div>
     )
   }
@@ -83,6 +125,7 @@ export function TimelineGrid() {
     project,
     transport,
     ui,
+    getAssetPeaks,
     seek,
     selectTrack,
     setMobileOverlay,
@@ -95,7 +138,11 @@ export function TimelineGrid() {
     const maxClipEndTick = project.tracks.reduce(
       (projectMax, track) =>
         track.clips.reduce(
-          (trackMax, clip) => Math.max(trackMax, clip.startTick + clip.durationTicks),
+          (trackMax, clip) =>
+            Math.max(
+              trackMax,
+              clip.startTick + getEffectiveClipDurationTicks(clip, project.bpm),
+            ),
           projectMax,
         ),
       0,
@@ -104,7 +151,7 @@ export function TimelineGrid() {
       MAX_PROJECT_TICKS,
       Math.max(MIN_TIMELINE_BARS * TICKS_PER_BAR, maxClipEndTick + TAIL_PADDING_BARS * TICKS_PER_BAR),
     )
-  }, [project.tracks])
+  }, [project.tracks, project.bpm])
 
   const totalBars = Math.ceil(totalTicks / TICKS_PER_BAR)
   const timelineWidthPx = ticksToPx(totalTicks, ui.pxPerBeat)
@@ -307,7 +354,12 @@ export function TimelineGrid() {
               >
                 {track.clips.map((clip) => {
                   const leftPx = ticksToPx(clip.startTick, ui.pxPerBeat)
-                  const widthPx = Math.max(18, ticksToPx(clip.durationTicks, ui.pxPerBeat))
+                  const effectiveDurationTicks = getEffectiveClipDurationTicks(clip, project.bpm)
+                  const widthPx = Math.max(18, ticksToPx(effectiveDurationTicks, ui.pxPerBeat))
+                  const showRecordedBpmBadge =
+                    clip.kind === 'audio' &&
+                    clip.recordedBpm !== undefined &&
+                    clip.recordedBpm !== project.bpm
                   return (
                     <div
                       key={clip.id}
@@ -321,8 +373,17 @@ export function TimelineGrid() {
                     >
                       <div className={styles.clipHeader}>
                         <span className={styles.clipName}>{clip.name}</span>
+                        {showRecordedBpmBadge && (
+                          <span className={`${styles.clipBpmBadge} tabular-nums`}>
+                            {clip.recordedBpm} BPM
+                          </span>
+                        )}
                       </div>
-                      <ClipVisual clip={clip} color={track.color} />
+                      <ClipVisual
+                        clip={clip}
+                        color={track.color}
+                        peaksResult={clip.kind === 'audio' ? getAssetPeaks(clip.assetId) : undefined}
+                      />
                     </div>
                   )
                 })}

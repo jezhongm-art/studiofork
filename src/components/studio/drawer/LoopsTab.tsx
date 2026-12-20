@@ -1,5 +1,5 @@
 import { AudioWaveform, Plus } from 'lucide-react'
-import { useState } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 import {
   createEmptyTrack,
   MOCK_LOOPS,
@@ -23,8 +23,20 @@ const CATEGORIES: readonly { readonly id: CategoryFilter; readonly label: string
 ]
 
 export function LoopsTab() {
-  const { addClip } = useProjects()
+  const { addClip, isReadOnly } = useProjects()
   const { project, transport, ui, selectTrack } = useStudioSession()
+
+  const snapshot = useSyncExternalStore(
+    transport.subscribe,
+    transport.getSnapshot,
+    transport.getSnapshot,
+  )
+  const isInputLocked =
+    snapshot.phase === 'preparingMic' ||
+    snapshot.phase === 'countIn' ||
+    snapshot.phase === 'recording' ||
+    snapshot.phase === 'committing'
+  const addDisabled = isReadOnly || isInputLocked
 
   const [category, setCategory] = useState<CategoryFilter>('All')
   const [lastAdded, setLastAdded] = useState<string | null>(null)
@@ -35,6 +47,9 @@ export function LoopsTab() {
       : MOCK_LOOPS.filter((loop) => loop.category === category)
 
   const handleAddLoop = (loop: MockLoopItem) => {
+    if (addDisabled) {
+      return
+    }
     const startTick = snapTicks(transport.getCurrentTick(), DEFAULT_SNAP_TICKS)
     const clip: Clip = {
       id: createId(),
@@ -43,6 +58,7 @@ export function LoopsTab() {
       startTick,
       durationTicks: loop.durationTicks,
       assetId: loop.assetId,
+      sourceBpm: loop.bpm,
     }
 
     const selectedTrack = project.tracks.find((track) => track.id === ui.selectedTrackId)
@@ -112,6 +128,7 @@ export function LoopsTab() {
                 type="button"
                 className={styles.addBtn}
                 onClick={() => handleAddLoop(loop)}
+                disabled={addDisabled}
                 aria-label={`${loop.name} をタイムラインに追加`}
               >
                 <Plus size={14} aria-hidden="true" />

@@ -1,1 +1,16 @@
-{"0": "DAW Studio Workspace UI", "1": "Project Reducer & Domain Tests", "2": "App Shell, Routing & PWA", "3": "Pages, Modals & Error Boundary", "4": "Package Dependencies & Scripts", "5": "Studio Session & Transport Bar", "6": "Sequencer, Loops & Fork Logic", "7": "Milestone 0 Architecture & Specs", "8": "TypeScript App Configuration", "9": "TypeScript Test Configuration", "10": "Mock Transport rAF Clock", "11": "TypeScript Node Configuration", "12": "Oxlint Linter Configuration", "13": "SVG Favicon Brand Icon", "14": "Apple Touch PWA Icon", "15": "PWA 192px App Icon", "16": "PWA 512px App Icon", "17": "PWA Maskable 512px Icon", "18": "Root TypeScript Project References", "19": "Graphify Agent Instructions"}
+{
+  "0": "DAW Studio Workspace UI",
+  "4": "Package Dependencies & Scripts",
+  "7": "Milestone 0 Architecture & Specs",
+  "8": "TypeScript App Configuration",
+  "9": "TypeScript Test Configuration",
+  "11": "TypeScript Node Configuration",
+  "12": "Oxlint Linter Configuration",
+  "13": "SVG Favicon Brand Icon",
+  "14": "Apple Touch PWA Icon",
+  "15": "PWA 192px App Icon",
+  "16": "PWA 512px App Icon",
+  "17": "PWA Maskable 512px Icon",
+  "18": "Root TypeScript Project References",
+  "19": "Graphify Agent Instructions"
+}

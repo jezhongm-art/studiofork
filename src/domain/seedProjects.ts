@@ -1,5 +1,274 @@
-import type { Project, StepPattern, Track, TrackKind } from '../types/studio.ts'
+import type { MidiNote, Project, StepPattern, Track, TrackKind } from '../types/studio.ts'
 import { PPQ } from '../types/studio.ts'
+
+export type SynthVoiceKind = 'sawtooth' | 'triangle' | 'sine'
+
+export interface BuiltinDrumHit {
+  readonly step: number // 0-based 16th-note index
+  readonly padIndex: number // 0..15 mapped to synthPrimitives drum pads
+  readonly velocity?: number
+}
+
+export interface BuiltinAudioRecipe {
+  readonly bpm: number
+  readonly bars: number
+  readonly voice?: SynthVoiceKind
+  readonly filterHz?: number
+  readonly gain?: number
+  readonly notes?: readonly MidiNote[]
+  readonly drums?: readonly BuiltinDrumHit[]
+}
+
+const Q = PPQ
+const E = PPQ / 2
+const S = PPQ / 4
+const B = 4 * PPQ
+
+export const DEFAULT_SEED_MIDI_NOTES: Readonly<Record<string, readonly MidiNote[]>> = {
+  'seed-mg-clip-midi-1': [
+    // 4-bar C minor sub bass pocket
+    { startTick: 0, durationTicks: E + S, pitch: 36, velocity: 0.9 },
+    { startTick: Q + E, durationTicks: E, pitch: 36, velocity: 0.72 },
+    { startTick: 2 * Q, durationTicks: Q, pitch: 39, velocity: 0.82 },
+    { startTick: 3 * Q + E, durationTicks: E, pitch: 34, velocity: 0.78 },
+    { startTick: B, durationTicks: E + S, pitch: 36, velocity: 0.88 },
+    { startTick: B + Q + E, durationTicks: E, pitch: 43, velocity: 0.74 },
+    { startTick: B + 2 * Q, durationTicks: Q, pitch: 41, velocity: 0.82 },
+    { startTick: B + 3 * Q, durationTicks: Q - S, pitch: 39, velocity: 0.75 },
+    { startTick: 2 * B, durationTicks: E + S, pitch: 32, velocity: 0.9 },
+    { startTick: 2 * B + Q + E, durationTicks: E, pitch: 32, velocity: 0.72 },
+    { startTick: 2 * B + 2 * Q, durationTicks: Q, pitch: 34, velocity: 0.82 },
+    { startTick: 2 * B + 3 * Q + E, durationTicks: E, pitch: 36, velocity: 0.78 },
+    { startTick: 3 * B, durationTicks: Q, pitch: 31, velocity: 0.88 },
+    { startTick: 3 * B + Q, durationTicks: Q, pitch: 34, velocity: 0.8 },
+    { startTick: 3 * B + 2 * Q, durationTicks: E, pitch: 36, velocity: 0.85 },
+    { startTick: 3 * B + 2 * Q + E, durationTicks: E, pitch: 39, velocity: 0.76 },
+    { startTick: 3 * B + 3 * Q, durationTicks: Q - S, pitch: 43, velocity: 0.72 },
+  ],
+  'seed-ah-clip-midi-1': [
+    // 4-bar poly synth chord progression (Am7 -> Fmaj7 -> Cmaj7 -> G6)
+    { startTick: 0, durationTicks: 3 * Q + E, pitch: 57, velocity: 0.55 },
+    { startTick: 0, durationTicks: 3 * Q + E, pitch: 60, velocity: 0.5 },
+    { startTick: 0, durationTicks: 3 * Q + E, pitch: 64, velocity: 0.5 },
+    { startTick: 0, durationTicks: 3 * Q + E, pitch: 67, velocity: 0.48 },
+    { startTick: B, durationTicks: 3 * Q + E, pitch: 53, velocity: 0.55 },
+    { startTick: B, durationTicks: 3 * Q + E, pitch: 57, velocity: 0.5 },
+    { startTick: B, durationTicks: 3 * Q + E, pitch: 60, velocity: 0.5 },
+    { startTick: B, durationTicks: 3 * Q + E, pitch: 64, velocity: 0.48 },
+    { startTick: 2 * B, durationTicks: 3 * Q + E, pitch: 60, velocity: 0.55 },
+    { startTick: 2 * B, durationTicks: 3 * Q + E, pitch: 64, velocity: 0.5 },
+    { startTick: 2 * B, durationTicks: 3 * Q + E, pitch: 67, velocity: 0.5 },
+    { startTick: 2 * B, durationTicks: 3 * Q + E, pitch: 71, velocity: 0.48 },
+    { startTick: 3 * B, durationTicks: 3 * Q + E, pitch: 55, velocity: 0.55 },
+    { startTick: 3 * B, durationTicks: 3 * Q + E, pitch: 59, velocity: 0.5 },
+    { startTick: 3 * B, durationTicks: 3 * Q + E, pitch: 62, velocity: 0.5 },
+    { startTick: 3 * B, durationTicks: 3 * Q + E, pitch: 64, velocity: 0.48 },
+  ],
+}
+
+function makePatternHits(padIndex: number, steps: readonly number[], velocity = 0.85): BuiltinDrumHit[] {
+  return steps.map((step) => ({ step, padIndex, velocity }))
+}
+
+function cloneMidiNotes(notes: readonly MidiNote[]): MidiNote[] {
+  return notes.map((note) => ({ ...note }))
+}
+
+export const BUILTIN_AUDIO_RECIPES: Readonly<Record<string, BuiltinAudioRecipe>> = {
+  // Demo audio clips (4)
+  'asset:demo:mg-vocal-02': {
+    bpm: 118,
+    bars: 2,
+    voice: 'triangle',
+    filterHz: 2400,
+    gain: 0.42,
+    notes: [
+      { startTick: 0, durationTicks: E, pitch: 67, velocity: 0.72 },
+      { startTick: E, durationTicks: S, pitch: 70, velocity: 0.65 },
+      { startTick: Q + E, durationTicks: Q, pitch: 72, velocity: 0.8 },
+      { startTick: 3 * Q, durationTicks: E, pitch: 70, velocity: 0.68 },
+      { startTick: B, durationTicks: E, pitch: 67, velocity: 0.72 },
+      { startTick: B + Q, durationTicks: E, pitch: 63, velocity: 0.66 },
+      { startTick: B + 2 * Q, durationTicks: Q + E, pitch: 65, velocity: 0.76 },
+      { startTick: B + 3 * Q + E, durationTicks: E, pitch: 67, velocity: 0.7 },
+    ],
+  },
+  'asset:demo:mg-pad-01': {
+    bpm: 118,
+    bars: 2,
+    voice: 'sine',
+    filterHz: 1100,
+    gain: 0.34,
+    notes: [
+      { startTick: 0, durationTicks: B - S, pitch: 48, velocity: 0.55 },
+      { startTick: 0, durationTicks: B - S, pitch: 55, velocity: 0.45 },
+      { startTick: 0, durationTicks: B - S, pitch: 63, velocity: 0.42 },
+      { startTick: 0, durationTicks: B - S, pitch: 70, velocity: 0.4 },
+      { startTick: B, durationTicks: B - S, pitch: 46, velocity: 0.55 },
+      { startTick: B, durationTicks: B - S, pitch: 53, velocity: 0.45 },
+      { startTick: B, durationTicks: B - S, pitch: 62, velocity: 0.42 },
+      { startTick: B, durationTicks: B - S, pitch: 67, velocity: 0.4 },
+    ],
+  },
+  'asset:demo:ah-guitar-01': {
+    bpm: 126,
+    bars: 2,
+    voice: 'triangle',
+    filterHz: 2600,
+    gain: 0.4,
+    notes: [
+      { startTick: 0, durationTicks: E, pitch: 64, velocity: 0.68 },
+      { startTick: E, durationTicks: E, pitch: 69, velocity: 0.62 },
+      { startTick: Q, durationTicks: E, pitch: 72, velocity: 0.7 },
+      { startTick: Q + E, durationTicks: E, pitch: 69, velocity: 0.58 },
+      { startTick: 2 * Q, durationTicks: E, pitch: 67, velocity: 0.68 },
+      { startTick: 2 * Q + E, durationTicks: E, pitch: 71, velocity: 0.6 },
+      { startTick: 3 * Q, durationTicks: Q, pitch: 64, velocity: 0.64 },
+      { startTick: B, durationTicks: E, pitch: 60, velocity: 0.68 },
+      { startTick: B + E, durationTicks: E, pitch: 64, velocity: 0.6 },
+      { startTick: B + Q, durationTicks: E, pitch: 67, velocity: 0.7 },
+      { startTick: B + Q + E, durationTicks: E, pitch: 64, velocity: 0.58 },
+      { startTick: B + 2 * Q, durationTicks: E, pitch: 62, velocity: 0.68 },
+      { startTick: B + 2 * Q + E, durationTicks: E, pitch: 67, velocity: 0.6 },
+      { startTick: B + 3 * Q, durationTicks: Q, pitch: 69, velocity: 0.66 },
+    ],
+  },
+  'asset:demo:ts-rhodes-01': {
+    bpm: 92,
+    bars: 4,
+    voice: 'sine',
+    filterHz: 1500,
+    gain: 0.36,
+    notes: [
+      { startTick: 0, durationTicks: 3 * Q + E, pitch: 53, velocity: 0.55 },
+      { startTick: 0, durationTicks: 3 * Q + E, pitch: 57, velocity: 0.45 },
+      { startTick: 0, durationTicks: 3 * Q + E, pitch: 60, velocity: 0.45 },
+      { startTick: 0, durationTicks: 3 * Q + E, pitch: 64, velocity: 0.42 },
+      { startTick: B, durationTicks: 3 * Q + E, pitch: 50, velocity: 0.55 },
+      { startTick: B, durationTicks: 3 * Q + E, pitch: 53, velocity: 0.45 },
+      { startTick: B, durationTicks: 3 * Q + E, pitch: 57, velocity: 0.45 },
+      { startTick: B, durationTicks: 3 * Q + E, pitch: 60, velocity: 0.42 },
+      { startTick: 2 * B, durationTicks: 3 * Q + E, pitch: 48, velocity: 0.55 },
+      { startTick: 2 * B, durationTicks: 3 * Q + E, pitch: 52, velocity: 0.45 },
+      { startTick: 2 * B, durationTicks: 3 * Q + E, pitch: 55, velocity: 0.45 },
+      { startTick: 2 * B, durationTicks: 3 * Q + E, pitch: 59, velocity: 0.42 },
+      { startTick: 3 * B, durationTicks: 3 * Q + E, pitch: 43, velocity: 0.55 },
+      { startTick: 3 * B, durationTicks: 3 * Q + E, pitch: 50, velocity: 0.45 },
+      { startTick: 3 * B, durationTicks: 3 * Q + E, pitch: 55, velocity: 0.45 },
+      { startTick: 3 * B, durationTicks: 3 * Q + E, pitch: 59, velocity: 0.42 },
+    ],
+  },
+  // MOCK_LOOPS (7)
+  'asset:loop:drums-909-v1': {
+    bpm: 120,
+    bars: 1,
+    gain: 0.65,
+    drums: [
+      ...makePatternHits(0, [0, 4, 8, 12], 0.92),
+      ...makePatternHits(2, [4, 12], 0.8),
+      ...makePatternHits(5, [0, 2, 4, 6, 8, 10, 12, 14], 0.55),
+      ...makePatternHits(4, [12], 0.65),
+    ],
+  },
+  'asset:loop:drums-break-v1': {
+    bpm: 110,
+    bars: 2,
+    gain: 0.62,
+    drums: [
+      ...makePatternHits(0, [0, 7, 10, 16, 23, 26, 28], 0.9),
+      ...makePatternHits(2, [4, 12, 15, 20, 28, 30], 0.78),
+      ...makePatternHits(5, [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30], 0.5),
+    ],
+  },
+  'asset:loop:bass-sub-v1': {
+    bpm: 120,
+    bars: 2,
+    voice: 'sine',
+    filterHz: 520,
+    gain: 0.6,
+    notes: [
+      { startTick: 0, durationTicks: Q + E, pitch: 36, velocity: 0.9 },
+      { startTick: 2 * Q, durationTicks: Q, pitch: 36, velocity: 0.8 },
+      { startTick: 3 * Q, durationTicks: E, pitch: 39, velocity: 0.78 },
+      { startTick: B, durationTicks: Q + E, pitch: 34, velocity: 0.88 },
+      { startTick: B + 2 * Q, durationTicks: Q, pitch: 31, velocity: 0.84 },
+      { startTick: B + 3 * Q, durationTicks: E, pitch: 34, velocity: 0.76 },
+    ],
+  },
+  'asset:loop:bass-funk-v1': {
+    bpm: 116,
+    bars: 2,
+    voice: 'sawtooth',
+    filterHz: 950,
+    gain: 0.38,
+    notes: [
+      { startTick: 0, durationTicks: S, pitch: 40, velocity: 0.88 },
+      { startTick: E, durationTicks: S, pitch: 52, velocity: 0.72 },
+      { startTick: Q, durationTicks: E, pitch: 40, velocity: 0.82 },
+      { startTick: 2 * Q - S, durationTicks: S, pitch: 43, velocity: 0.74 },
+      { startTick: 2 * Q, durationTicks: S, pitch: 45, velocity: 0.85 },
+      { startTick: 3 * Q, durationTicks: E, pitch: 47, velocity: 0.8 },
+      { startTick: B, durationTicks: S, pitch: 40, velocity: 0.88 },
+      { startTick: B + Q, durationTicks: E, pitch: 43, velocity: 0.82 },
+      { startTick: B + 2 * Q, durationTicks: E, pitch: 45, velocity: 0.84 },
+      { startTick: B + 3 * Q, durationTicks: S, pitch: 50, velocity: 0.76 },
+      { startTick: B + 3 * Q + E, durationTicks: S, pitch: 47, velocity: 0.78 },
+    ],
+  },
+  'asset:loop:synth-pad-v1': {
+    bpm: 120,
+    bars: 4,
+    voice: 'triangle',
+    filterHz: 1400,
+    gain: 0.32,
+    notes: [
+      { startTick: 0, durationTicks: B - S, pitch: 57, velocity: 0.5 },
+      { startTick: 0, durationTicks: B - S, pitch: 60, velocity: 0.45 },
+      { startTick: 0, durationTicks: B - S, pitch: 64, velocity: 0.45 },
+      { startTick: B, durationTicks: B - S, pitch: 53, velocity: 0.5 },
+      { startTick: B, durationTicks: B - S, pitch: 57, velocity: 0.45 },
+      { startTick: B, durationTicks: B - S, pitch: 60, velocity: 0.45 },
+      { startTick: 2 * B, durationTicks: B - S, pitch: 60, velocity: 0.5 },
+      { startTick: 2 * B, durationTicks: B - S, pitch: 64, velocity: 0.45 },
+      { startTick: 2 * B, durationTicks: B - S, pitch: 67, velocity: 0.45 },
+      { startTick: 3 * B, durationTicks: B - S, pitch: 55, velocity: 0.5 },
+      { startTick: 3 * B, durationTicks: B - S, pitch: 59, velocity: 0.45 },
+      { startTick: 3 * B, durationTicks: B - S, pitch: 62, velocity: 0.45 },
+    ],
+  },
+  'asset:loop:synth-arp-v1': {
+    bpm: 124,
+    bars: 2,
+    voice: 'sawtooth',
+    filterHz: 2200,
+    gain: 0.28,
+    notes: [60, 64, 67, 72, 67, 64, 60, 67, 57, 60, 64, 69, 64, 60, 57, 64].map((pitch, idx) => ({
+      startTick: idx * E,
+      durationTicks: S + 20,
+      pitch,
+      velocity: idx % 4 === 0 ? 0.78 : 0.62,
+    })),
+  },
+  'asset:loop:guitar-clean-v1': {
+    bpm: 118,
+    bars: 2,
+    voice: 'triangle',
+    filterHz: 2000,
+    gain: 0.36,
+    notes: [
+      { startTick: 0, durationTicks: S, pitch: 64, velocity: 0.72 },
+      { startTick: E, durationTicks: S, pitch: 64, velocity: 0.6 },
+      { startTick: Q + S, durationTicks: S, pitch: 67, velocity: 0.72 },
+      { startTick: 2 * Q, durationTicks: S, pitch: 69, velocity: 0.76 },
+      { startTick: 3 * Q + E, durationTicks: S, pitch: 67, velocity: 0.64 },
+      { startTick: B, durationTicks: S, pitch: 62, velocity: 0.72 },
+      { startTick: B + E, durationTicks: S, pitch: 62, velocity: 0.6 },
+      { startTick: B + Q + E, durationTicks: S, pitch: 64, velocity: 0.72 },
+      { startTick: B + 2 * Q, durationTicks: E, pitch: 60, velocity: 0.76 },
+      { startTick: B + 3 * Q, durationTicks: S, pitch: 62, velocity: 0.64 },
+    ],
+  },
+}
 
 export const SEED_DEMO_IDS = [
   'demo-midnight-groove',
@@ -213,6 +482,7 @@ export function createSeedProjects(now: number): Record<string, Project> {
             startTick: 0,
             durationTicks: 4 * bar,
             assetId: null,
+            notes: cloneMidiNotes(DEFAULT_SEED_MIDI_NOTES['seed-mg-clip-midi-1'] ?? []),
           },
         ],
       },
@@ -235,6 +505,7 @@ export function createSeedProjects(now: number): Record<string, Project> {
             startTick: bar,
             durationTicks: 2 * bar,
             assetId: 'asset:demo:mg-vocal-02',
+            sourceBpm: 118,
           },
           {
             id: 'seed-mg-clip-audio-2',
@@ -243,6 +514,7 @@ export function createSeedProjects(now: number): Record<string, Project> {
             startTick: 4 * bar,
             durationTicks: 2 * bar,
             assetId: 'asset:demo:mg-pad-01',
+            sourceBpm: 118,
           },
         ],
       },
@@ -281,6 +553,7 @@ export function createSeedProjects(now: number): Record<string, Project> {
             startTick: 0,
             durationTicks: 4 * bar,
             assetId: null,
+            notes: cloneMidiNotes(DEFAULT_SEED_MIDI_NOTES['seed-ah-clip-midi-1'] ?? []),
           },
         ],
       },
@@ -326,6 +599,7 @@ export function createSeedProjects(now: number): Record<string, Project> {
             startTick: 2 * bar,
             durationTicks: 2 * bar,
             assetId: 'asset:demo:ah-guitar-01',
+            sourceBpm: 126,
           },
         ],
       },
@@ -395,6 +669,7 @@ export function createSeedProjects(now: number): Record<string, Project> {
             startTick: 0,
             durationTicks: 4 * bar,
             assetId: 'asset:demo:ts-rhodes-01',
+            sourceBpm: 92,
           },
         ],
       },

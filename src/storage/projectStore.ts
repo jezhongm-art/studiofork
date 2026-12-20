@@ -1,19 +1,120 @@
 import {
   STORAGE_SCHEMA_VERSION,
+  type Clip,
+  type MidiNote,
   type Project,
   type ProjectStoreLoadResult,
   type ProjectStorePort,
   type StorageEnvelopeV1,
   type StorageLike,
+  type Track,
 } from '../types/studio.ts'
-import { createSeedProjects } from '../domain/seedProjects.ts'
-import { clampBpm } from '../domain/timebase.ts'
+import {
+  BUILTIN_AUDIO_RECIPES,
+  createSeedProjects,
+  DEFAULT_SEED_MIDI_NOTES,
+} from '../domain/seedProjects.ts'
+import { clampBpm, MAX_BPM, MIN_BPM } from '../domain/timebase.ts'
 
 export const STORE_KEY = 'studiofork:v1:store'
 export const CORRUPT_BACKUP_KEY = 'studiofork:v1:corrupt_backup'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function sanitizeMidiNotes(rawNotes: unknown): MidiNote[] | undefined {
+  if (!Array.isArray(rawNotes)) {
+    return undefined
+  }
+  const result: MidiNote[] = []
+  for (const entry of rawNotes) {
+    if (!isRecord(entry)) continue
+    const { startTick, durationTicks, pitch, velocity } = entry
+    if (
+      typeof startTick !== 'number' ||
+      !Number.isFinite(startTick) ||
+      !Number.isInteger(startTick) ||
+      startTick < 0
+    ) {
+      continue
+    }
+    if (
+      typeof durationTicks !== 'number' ||
+      !Number.isFinite(durationTicks) ||
+      !Number.isInteger(durationTicks) ||
+      durationTicks <= 0
+    ) {
+      continue
+    }
+    if (typeof pitch !== 'number' || !Number.isFinite(pitch)) {
+      continue
+    }
+    const clampedPitch = Math.min(127, Math.max(0, Math.round(pitch)))
+    const safeVelocity =
+      typeof velocity === 'number' && Number.isFinite(velocity) && velocity >= 0 && velocity <= 1
+        ? velocity
+        : undefined
+    result.push({
+      startTick,
+      durationTicks,
+      pitch: clampedPitch,
+      ...(safeVelocity !== undefined ? { velocity: safeVelocity } : {}),
+    })
+  }
+  return result
+}
+
+function isValidOptionalBpm(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= MIN_BPM && value <= MAX_BPM
+}
+
+function sanitizeClip(rawClip: Record<string, unknown>, isSeedDemo: boolean): Clip {
+  const base = rawClip as unknown as Clip
+  const { notes: _rawNotes, durationSec: _rawDurSec, recordedBpm: _rawRecBpm, sourceBpm: _rawSrcBpm, ...rest } =
+    rawClip
+  void _rawNotes
+  void _rawDurSec
+  void _rawRecBpm
+  void _rawSrcBpm
+
+  let notes = sanitizeMidiNotes(rawClip.notes)
+  if (
+    isSeedDemo &&
+    base.kind === 'midi' &&
+    notes === undefined &&
+    typeof base.id === 'string' &&
+    Object.prototype.hasOwnProperty.call(DEFAULT_SEED_MIDI_NOTES, base.id)
+  ) {
+    notes = DEFAULT_SEED_MIDI_NOTES[base.id].map((n) => ({ ...n }))
+  }
+
+  const durationSec =
+    typeof rawClip.durationSec === 'number' &&
+    Number.isFinite(rawClip.durationSec) &&
+    rawClip.durationSec > 0
+      ? rawClip.durationSec
+      : undefined
+
+  const recordedBpm = isValidOptionalBpm(rawClip.recordedBpm) ? rawClip.recordedBpm : undefined
+  let sourceBpm = isValidOptionalBpm(rawClip.sourceBpm) ? rawClip.sourceBpm : undefined
+  if (
+    base.kind === 'audio' &&
+    sourceBpm === undefined &&
+    durationSec === undefined &&
+    typeof base.assetId === 'string' &&
+    Object.prototype.hasOwnProperty.call(BUILTIN_AUDIO_RECIPES, base.assetId)
+  ) {
+    sourceBpm = BUILTIN_AUDIO_RECIPES[base.assetId].bpm
+  }
+
+  return {
+    ...(rest as unknown as Clip),
+    ...(notes !== undefined ? { notes } : {}),
+    ...(durationSec !== undefined ? { durationSec } : {}),
+    ...(recordedBpm !== undefined ? { recordedBpm } : {}),
+    ...(sourceBpm !== undefined ? { sourceBpm } : {}),
+  }
 }
 
 function sanitizeProject(raw: unknown): Project | null {
@@ -35,15 +136,39 @@ function sanitizeProject(raw: unknown): Project | null {
     return null
   }
 
-  for (const track of raw.tracks) {
-    if (!isRecord(track)) return null
-    if (typeof track.id !== 'string' || typeof track.name !== 'string') return null
-    if (!Array.isArray(track.clips)) return null
+  const isSeedDemo = raw.isSeedDemo === true
+  let foundArmedAudio = false
+  const tracks: Track[] = []
+
+  for (const rawTrack of raw.tracks) {
+    if (!isRecord(rawTrack)) return null
+    if (typeof rawTrack.id !== 'string' || typeof rawTrack.name !== 'string') return null
+    if (!Array.isArray(rawTrack.clips)) return null
+
+    const clips: Clip[] = []
+    for (const rawClip of rawTrack.clips) {
+      if (!isRecord(rawClip)) return null
+      clips.push(sanitizeClip(rawClip, isSeedDemo))
+    }
+
+    const baseTrack = rawTrack as unknown as Track
+    let armed = false
+    if (baseTrack.kind === 'audio' && baseTrack.armed === true && !foundArmedAudio) {
+      armed = true
+      foundArmedAudio = true
+    }
+
+    tracks.push({
+      ...baseTrack,
+      armed,
+      clips,
+    })
   }
 
   return {
     ...(raw as unknown as Project),
     bpm: clampBpm(raw.bpm),
+    tracks,
   }
 }
 

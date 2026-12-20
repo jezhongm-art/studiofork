@@ -1,6 +1,8 @@
 import {
   MAX_PROJECT_TICKS,
+  MIN_CLIP_TICKS,
   PPQ,
+  type Clip,
   type LoopRange,
   type Tick,
 } from '../types/studio.ts'
@@ -105,5 +107,38 @@ export function rebaseAnchor(
   return {
     anchorTick: nextTick,
     anchorPerfMs: nowMs,
+  }
+}
+
+/**
+ * 録音クリップ (durationSec 保持かつ sourceBpm 未指定 = playbackRate 1.0 固定) は
+ * 現在 BPM に応じて実秒数から描画・再生 tick 尺へ換算し、その他は durationTicks をそのまま返す。
+ */
+export function getEffectiveClipDurationTicks(clip: Clip, currentBpm: number): Tick {
+  if (
+    clip.kind === 'audio' &&
+    typeof clip.durationSec === 'number' &&
+    Number.isFinite(clip.durationSec) &&
+    clip.durationSec > 0 &&
+    clip.sourceBpm === undefined
+  ) {
+    return Math.max(MIN_CLIP_TICKS, secondsToTicks(clip.durationSec, currentBpm))
+  }
+  return clip.durationTicks
+}
+
+export function rebaseAudioAnchor(
+  anchorTick: Tick,
+  anchorAudioSec: number,
+  nowAudioSec: number,
+  currentBpm: number,
+): { readonly anchorTick: Tick; readonly anchorAudioSec: number } {
+  const safeBpm = clampBpm(currentBpm)
+  const elapsedSeconds = Math.max(0, nowAudioSec - anchorAudioSec)
+  const deltaTicks = Math.floor(elapsedSeconds * (safeBpm / 60) * PPQ)
+  const nextTick = clampTick(Math.max(0, anchorTick) + deltaTicks)
+  return {
+    anchorTick: nextTick,
+    anchorAudioSec: nowAudioSec,
   }
 }

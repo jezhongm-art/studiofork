@@ -1,5 +1,14 @@
-import type { Clip, Project, StepPattern, Track } from '../types/studio.ts'
+import type { Clip, MidiNote, Project, StepPattern, Track } from '../types/studio.ts'
 import { createId } from './uuid.ts'
+
+function cloneNotes(notes: readonly MidiNote[]): readonly MidiNote[] {
+  return notes.map((note) => ({
+    startTick: note.startTick,
+    durationTicks: note.durationTicks,
+    pitch: note.pitch,
+    ...(note.velocity !== undefined ? { velocity: note.velocity } : {}),
+  }))
+}
 
 function clonePattern(pattern: StepPattern): StepPattern {
   return {
@@ -21,6 +30,10 @@ function cloneClip(clip: Clip): Clip {
     durationTicks: clip.durationTicks,
     assetId: clip.assetId,
     ...(clip.pattern ? { pattern: clonePattern(clip.pattern) } : {}),
+    ...(clip.notes ? { notes: cloneNotes(clip.notes) } : {}),
+    ...(clip.durationSec !== undefined ? { durationSec: clip.durationSec } : {}),
+    ...(clip.recordedBpm !== undefined ? { recordedBpm: clip.recordedBpm } : {}),
+    ...(clip.sourceBpm !== undefined ? { sourceBpm: clip.sourceBpm } : {}),
   }
 }
 

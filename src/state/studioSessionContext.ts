@@ -1,23 +1,30 @@
 import { createContext, useContext } from 'react'
 import type {
   ActiveModal,
+  AssetPeaksResult,
+  AudioTransportPort,
   DockTab,
   DrawerTab,
   MobileOverlay,
   Project,
   StudioUiState,
   Tick,
-  TransportPort,
 } from '../types/studio.ts'
 
 export interface StudioSessionContextValue {
   readonly project: Project
-  readonly transport: TransportPort
+  readonly transport: AudioTransportPort
   readonly ui: StudioUiState
   readonly togglePlay: () => void
   readonly stop: () => void
   readonly rewind: () => void
   readonly toggleRecord: () => void
+  readonly toggleMetronome: () => void
+  readonly resumeAudio: () => Promise<void>
+  readonly triggerKeyNoteOn: (noteId: string, pitch: number, velocity?: number) => void
+  readonly triggerKeyNoteOff: (noteId: string) => void
+  readonly triggerPad: (padIndex: number, velocity?: number) => void
+  readonly getAssetPeaks: (assetId: string | null) => AssetPeaksResult
   readonly seek: (tick: Tick) => void
   readonly selectTrack: (trackId: string | null) => void
   readonly setPxPerBeat: (pxPerBeat: number) => void

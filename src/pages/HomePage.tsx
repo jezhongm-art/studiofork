@@ -1,7 +1,8 @@
-import { GitFork, Sliders, Sparkles, VolumeX } from 'lucide-react'
+import { GitFork, Sliders, Sparkles, Volume2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { NewTrackModal } from '../components/modals/NewTrackModal.tsx'
+import { getEffectiveClipDurationTicks } from '../domain/timebase.ts'
 import { useProjects } from '../state/projectsContext.ts'
 import type { Project, TrackKind } from '../types/studio.ts'
 import styles from './HomePage.module.css'
@@ -12,7 +13,8 @@ function TrackPreviewBars({ project }: { readonly project: Project }) {
   const maxClipEndTick = project.tracks.reduce(
     (projectMax, track) =>
       track.clips.reduce(
-        (trackMax, clip) => Math.max(trackMax, clip.startTick + clip.durationTicks),
+        (trackMax, clip) =>
+          Math.max(trackMax, clip.startTick + getEffectiveClipDurationTicks(clip, project.bpm)),
         projectMax,
       ),
     0,
@@ -34,9 +36,10 @@ function TrackPreviewBars({ project }: { readonly project: Project }) {
           <span className={styles.previewTimeline} aria-hidden="true">
             {track.clips.map((clip) => {
               const leftPct = Math.min(96, (clip.startTick / totalTicks) * 100)
+              const clipDuration = getEffectiveClipDurationTicks(clip, project.bpm)
               const widthPct = Math.min(
                 100 - leftPct,
-                Math.max(4, (clip.durationTicks / totalTicks) * 100),
+                Math.max(4, (clipDuration / totalTicks) * 100),
               )
               return (
                 <span
@@ -115,8 +118,8 @@ export function HomePage() {
         </div>
 
         <div className={styles.silentNotice} role="status">
-          <VolumeX size={15} aria-hidden="true" className={styles.silentIcon} />
-          <span>無音プレビュー（M0 / 音声エンジン未接続）</span>
+          <Volume2 size={15} aria-hidden="true" className={styles.silentIcon} />
+          <span>Web Audio 実音対応（ローカル保存）</span>
         </div>
       </div>
 
@@ -160,7 +163,7 @@ export function HomePage() {
                 <div className={styles.cardTop}>
                   <h3 className={styles.cardTitle}>{demo.title}</h3>
                   <p className={`${styles.cardMeta} tabular-nums`}>
-                    {demo.bpm} BPM · {demo.tracks.length} トラック · 無音プレビュー
+                    {demo.bpm} BPM · {demo.tracks.length} トラック · 実音再生
                   </p>
                 </div>
 

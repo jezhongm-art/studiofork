@@ -15,6 +15,7 @@ export default defineConfig({
         'pwa-512x512.png',
         'pwa-maskable-512x512.png',
         'apple-touch-icon.png',
+        'worklets/recorder-processor.js',
       ],
       manifest: {
         name: 'StudioFork',
@@ -48,7 +49,7 @@ export default defineConfig({
       },
       workbox: {
         navigateFallback: '/index.html',
-        navigateFallbackDenylist: [/^\/api\//],
+        navigateFallbackDenylist: [/^\/api\//, /^\/worklets\//],
         cleanupOutdatedCaches: true,
         globPatterns: ['**/*.{js,css,html}'],
       },

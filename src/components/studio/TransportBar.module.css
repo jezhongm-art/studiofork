@@ -243,19 +243,51 @@
   color: var(--text-secondary);
 }
 
-.silentBadge {
+.silentBadge,
+.audioStatusRunning,
+.audioStatusIdle,
+.audioStatusError {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   padding: 4px 10px;
   border-radius: var(--radius-sm);
-  background-color: var(--status-warn-soft);
-  border: 1px solid rgba(245, 158, 11, 0.32);
-  color: #fbbf24;
   font-size: var(--text-xs);
   font-weight: 500;
   white-space: nowrap;
   order: 4;
+}
+
+.silentBadge {
+  background-color: var(--status-warn-soft);
+  border: 1px solid rgba(245, 158, 11, 0.32);
+  color: #fbbf24;
+}
+
+.audioStatusRunning {
+  background-color: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(16, 185, 129, 0.38);
+  color: #6ee7b7;
+}
+
+.audioStatusIdle {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  color: var(--text-secondary);
+}
+
+.audioStatusError {
+  background-color: var(--status-rec-soft);
+  border: 1px solid rgba(239, 68, 68, 0.48);
+  color: #fca5a5;
+}
+
+.statusActionBtn {
+  cursor: pointer;
+}
+
+.statusActionBtn:hover {
+  filter: brightness(1.1);
 }
 
 .silentIcon {
@@ -396,7 +428,10 @@
     justify-content: center;
   }
 
-  .silentBadge {
+  .silentBadge,
+  .audioStatusRunning,
+  .audioStatusIdle,
+  .audioStatusError {
     order: 2;
     flex: 1 0 100%;
     justify-content: center;
@@ -404,6 +439,10 @@
     font-size: 0.72rem;
     white-space: normal;
     text-align: center;
+  }
+
+  .statusActionBtn {
+    min-height: 44px;
   }
 
   .transportControls {
