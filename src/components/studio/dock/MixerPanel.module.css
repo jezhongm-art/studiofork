@@ -138,9 +138,14 @@
     color var(--duration-fast) var(--ease-out);
 }
 
-.toggleBtn:hover {
+.toggleBtn:hover:not(:disabled) {
   color: var(--text-primary);
   border-color: var(--border-strong);
+}
+
+.toggleBtn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 
 .muteActive {

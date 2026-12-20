@@ -4,11 +4,13 @@ import {
   PanelRight,
   Plus,
   Share2,
+  Trash2,
   X,
 } from 'lucide-react'
-import { useEffect } from 'react'
+import { useEffect, useSyncExternalStore } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { ExportShareModal } from '../components/modals/ExportShareModal.tsx'
+import { ModalFrame } from '../components/modals/ModalFrame.tsx'
 import { NewTrackModal } from '../components/modals/NewTrackModal.tsx'
 import { BottomDock, TrackDetailSheet } from '../components/studio/BottomDock.tsx'
 import { RightDrawer } from '../components/studio/RightDrawer.tsx'
@@ -32,12 +34,16 @@ function isEditableElement(target: EventTarget | null): boolean {
 }
 
 function StudioWorkspace() {
-  const { addTrack } = useProjects()
+  const { addTrack, isReadOnly } = useProjects()
   const {
     project,
+    transport,
     ui,
     togglePlay,
+    cancelCountIn,
     selectTrack,
+    selectClip,
+    deleteSelectedClip,
     setMobileOverlay,
     openModal,
     closeModal,
@@ -45,16 +51,61 @@ function StudioWorkspace() {
     collapseDesktopPanelsForMobile,
   } = useStudioSession()
 
-  // Global keyboard shortcuts: Space toggles play/pause (suppressed in inputs & open <dialog>), Escape closes mobile sheet
+  const snapshot = useSyncExternalStore(
+    transport.subscribe,
+    transport.getSnapshot,
+    transport.getSnapshot,
+  )
+  const isInputLocked = snapshot.isInputLocked
+
+  let selectedClipEntry: { readonly track: (typeof project.tracks)[number]; readonly clip: (typeof project.tracks)[number]['clips'][number] } | null = null
+  if (ui.selectedClipId) {
+    for (const track of project.tracks) {
+      const clip = track.clips.find((item) => item.id === ui.selectedClipId)
+      if (clip) {
+        selectedClipEntry = { track, clip }
+        break
+      }
+    }
+  }
+
+  const canDeleteSelectedClip = selectedClipEntry !== null && !isReadOnly && !isInputLocked
+
+  // Global keyboard shortcuts: Space toggles play/pause, Escape cancels count-in or closes mobile sheet, Delete/Backspace opens clip delete confirmation
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const hasOpenDialog = document.querySelector('dialog[open]') !== null
 
       if (event.key === 'Escape') {
-        if (!hasOpenDialog && ui.mobileOverlay !== 'none') {
-          event.preventDefault()
-          setMobileOverlay('none')
+        if (!hasOpenDialog) {
+          const phase = transport.getSnapshot().phase
+          if (phase === 'preparingMic' || phase === 'countIn') {
+            event.preventDefault()
+            cancelCountIn()
+            return
+          }
+          if (ui.mobileOverlay !== 'none') {
+            event.preventDefault()
+            setMobileOverlay('none')
+          }
         }
+        return
+      }
+
+      if (event.key === 'Delete' || event.key === 'Backspace') {
+        if (
+          event.repeat ||
+          event.metaKey ||
+          event.ctrlKey ||
+          event.altKey ||
+          hasOpenDialog ||
+          isEditableElement(event.target) ||
+          !canDeleteSelectedClip
+        ) {
+          return
+        }
+        event.preventDefault()
+        openModal('deleteClip')
         return
       }
 
@@ -78,7 +129,15 @@ function StudioWorkspace() {
     return () => {
       window.removeEventListener('keydown', onKeyDown)
     }
-  }, [togglePlay, ui.mobileOverlay, setMobileOverlay])
+  }, [
+    transport,
+    cancelCountIn,
+    togglePlay,
+    ui.mobileOverlay,
+    setMobileOverlay,
+    canDeleteSelectedClip,
+    openModal,
+  ])
 
   // Collapse simultaneous desktop dock + drawer down to a single mobile overlay when shrinking below 768px
   useEffect(() => {
@@ -123,6 +182,40 @@ function StudioWorkspace() {
           >
             <X size={15} aria-hidden="true" />
           </button>
+        </div>
+      )}
+
+      {canDeleteSelectedClip && selectedClipEntry && (
+        <div
+          className={styles.clipActionBar}
+          role="toolbar"
+          aria-label="選択クリップ操作バー"
+          data-testid="selected-clip-toolbar"
+        >
+          <div className={styles.clipActionMeta}>
+            <span className={styles.clipActionTrack}>{selectedClipEntry.track.name}</span>
+            <span className={styles.clipActionSep} aria-hidden="true">/</span>
+            <span className={styles.clipActionName}>{selectedClipEntry.clip.name}</span>
+          </div>
+          <div className={styles.clipActionButtons}>
+            <button
+              type="button"
+              className={styles.clipClearBtn}
+              onClick={() => selectClip(selectedClipEntry.track.id, null)}
+              aria-label="クリップ選択を解除"
+            >
+              解除
+            </button>
+            <button
+              type="button"
+              className={styles.clipDeleteBtn}
+              onClick={() => openModal('deleteClip')}
+              aria-label="選択クリップを削除"
+            >
+              <Trash2 size={15} aria-hidden="true" />
+              <span>クリップ削除</span>
+            </button>
+          </div>
         </div>
       )}
 
@@ -198,6 +291,43 @@ function StudioWorkspace() {
         trackCount={project.tracks.length}
         onClose={closeModal}
       />
+
+      <ModalFrame
+        open={ui.activeModal === 'deleteClip' && selectedClipEntry !== null}
+        title="クリップを削除"
+        onClose={closeModal}
+      >
+        {selectedClipEntry && (
+          <div className={styles.deleteDialogBody}>
+            <p className={styles.deleteDialogText}>
+              トラック「<strong>{selectedClipEntry.track.name}</strong>」のクリップ「
+              <strong>{selectedClipEntry.clip.name}</strong>」を削除しますか？
+            </p>
+            {selectedClipEntry.clip.kind === 'audio' && (
+              <p className={styles.deleteDialogHint}>
+                参照中の音声アセットは他プロジェクト（Fork先含む）の保護のため即時破棄せず、次回起動時の安全条件付き GC で整理されます。
+              </p>
+            )}
+            <div className={styles.deleteDialogActions}>
+              <button
+                type="button"
+                className={styles.secondaryBtn}
+                onClick={closeModal}
+              >
+                キャンセル
+              </button>
+              <button
+                type="button"
+                className={styles.dangerBtn}
+                onClick={deleteSelectedClip}
+                data-testid="confirm-delete-clip-btn"
+              >
+                削除する
+              </button>
+            </div>
+          </div>
+        )}
+      </ModalFrame>
     </div>
   )
 }

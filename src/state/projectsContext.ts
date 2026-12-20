@@ -42,6 +42,7 @@ export interface ProjectsContextValue {
     clip: Clip,
     newTrackIfMissing?: Track,
   ) => void
+  readonly deleteClip: (projectId: string, trackId: string, clipId: string) => void
   readonly createPatternClip: (projectId: string, trackId: string, clip: Clip) => void
   readonly toggleStep: (
     projectId: string,
@@ -50,10 +51,13 @@ export interface ProjectsContextValue {
     rowId: string,
     stepIndex: number,
   ) => void
-  readonly commitRecording: (
+  readonly commitRecordingAndFlush: (
     projectId: string,
     entries: readonly { readonly trackId: string; readonly clip: Clip }[],
-  ) => void
+  ) => Promise<{
+    readonly ok: boolean
+    readonly errorCode?: 'quota' | 'security' | 'readonly' | 'unknown'
+  }>
 }
 
 export const ProjectsContext = createContext<ProjectsContextValue | null>(null)

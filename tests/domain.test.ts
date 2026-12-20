@@ -279,6 +279,38 @@ describe('storage & demo reset', () => {
     assert.equal(mem.map.get(STORE_KEY), futurePayload)
   })
 
+  it('peek() is side-effect-free on empty, corrupt, and future-schema storage', async () => {
+    let setItemCalls = 0
+    const onSetItem = () => {
+      setItemCalls += 1
+    }
+
+    // Empty storage: no seed written
+    const emptyMem = createMemoryStorage({}, { onSetItem })
+    const emptyStore = createLocalProjectStore(emptyMem)
+    assert.equal((await emptyStore.peek?.())?.status, 'seeded')
+    assert.equal(setItemCalls, 0)
+    assert.equal(emptyMem.map.has(STORE_KEY), false)
+
+    // Corrupt JSON: no backup/overwrite written
+    const corruptRaw = '{broken'
+    const corruptMem = createMemoryStorage({ [STORE_KEY]: corruptRaw }, { onSetItem })
+    const corruptStore = createLocalProjectStore(corruptMem)
+    assert.equal((await corruptStore.peek?.())?.status, 'recovered-corrupt')
+    assert.equal(setItemCalls, 0)
+    assert.equal(corruptMem.map.get(STORE_KEY), corruptRaw)
+    assert.equal(corruptMem.map.has(CORRUPT_BACKUP_KEY), false)
+
+    // Future schema: no write and does NOT latch readOnlyLatch on the store instance
+    const futureRaw = JSON.stringify({ schemaVersion: 99, updatedAt: 0, projects: {} })
+    const futureMem = createMemoryStorage({ [STORE_KEY]: futureRaw }, { onSetItem })
+    const futureStore = createLocalProjectStore(futureMem)
+    assert.equal((await futureStore.peek?.())?.status, 'future-schema-readonly')
+    assert.equal(setItemCalls, 0)
+    const saveAfterPeek = await futureStore.save(createSeedProjects(1_700_000_000_000))
+    assert.deepEqual(saveAfterPeek, { ok: true })
+  })
+
   it('reports quota and security errors cleanly from save()', async () => {
     const quotaStorage = createMemoryStorage({}, {
       onSetItem() {
@@ -459,5 +491,130 @@ describe('audible', () => {
 
     assert.equal(isTrackAudible(soloAndMuted, tracks), true)
     assert.equal(isTrackAudible(normal, tracks), false)
+  })
+})
+
+describe('projectReducer (Phase 2: Arm exclusivity & DELETE_CLIP)', () => {
+  it('allows TOGGLE_ARM only on audio tracks and enforces single exclusive arm', () => {
+    const now = 1_700_000_000_000
+    const seeds = createSeedProjects(now)
+    const base = seeds[SEED_DEMO_IDS[0]]
+    const extraAudio: Track = {
+      id: 'extra-audio-arm-test',
+      name: 'Audio Extra',
+      kind: 'audio',
+      color: '#38bdf8',
+      volume: 0.8,
+      pan: 0,
+      muted: false,
+      solo: false,
+      armed: false,
+      fx: { fxEnabled: false, autoPitchEnabled: false },
+      clips: [],
+    }
+    const projectWithTwoAudio = {
+      ...base,
+      tracks: [
+        ...base.tracks.map((track) => ({ ...track, armed: false })),
+        extraAudio,
+      ],
+    }
+
+    let state = projectReducer(initialProjectsState, {
+      type: 'HYDRATE_PROJECTS',
+      projects: { [projectWithTwoAudio.id]: projectWithTwoAudio },
+      loadStatus: 'ok',
+    })
+
+    const drumTrack = projectWithTwoAudio.tracks[0]
+    const midiTrack = projectWithTwoAudio.tracks[1]
+    const firstAudioTrack = projectWithTwoAudio.tracks[2]
+    assert.equal(drumTrack.kind, 'drum')
+    assert.equal(midiTrack.kind, 'midi')
+    assert.equal(firstAudioTrack.kind, 'audio')
+
+    // Non-audio tracks must ignore TOGGLE_ARM
+    state = projectReducer(state, {
+      type: 'TOGGLE_ARM',
+      projectId: projectWithTwoAudio.id,
+      trackId: drumTrack.id,
+      now: now + 10,
+    })
+    assert.equal(state.projects[projectWithTwoAudio.id].tracks[0].armed, false)
+
+    state = projectReducer(state, {
+      type: 'TOGGLE_ARM',
+      projectId: projectWithTwoAudio.id,
+      trackId: midiTrack.id,
+      now: now + 20,
+    })
+    assert.equal(state.projects[projectWithTwoAudio.id].tracks[1].armed, false)
+
+    // Arm first audio track
+    state = projectReducer(state, {
+      type: 'TOGGLE_ARM',
+      projectId: projectWithTwoAudio.id,
+      trackId: firstAudioTrack.id,
+      now: now + 30,
+    })
+    assert.equal(state.projects[projectWithTwoAudio.id].tracks[2].armed, true)
+    assert.equal(state.projects[projectWithTwoAudio.id].tracks[3].armed, false)
+
+    // Arm second audio track -> first automatically disarms
+    state = projectReducer(state, {
+      type: 'TOGGLE_ARM',
+      projectId: projectWithTwoAudio.id,
+      trackId: extraAudio.id,
+      now: now + 40,
+    })
+    assert.equal(state.projects[projectWithTwoAudio.id].tracks[2].armed, false)
+    assert.equal(state.projects[projectWithTwoAudio.id].tracks[3].armed, true)
+
+    // Toggle armed track again -> turns off
+    state = projectReducer(state, {
+      type: 'TOGGLE_ARM',
+      projectId: projectWithTwoAudio.id,
+      trackId: extraAudio.id,
+      now: now + 50,
+    })
+    assert.equal(state.projects[projectWithTwoAudio.id].tracks[3].armed, false)
+  })
+
+  it('deletes only the targeted clip via DELETE_CLIP and ignores missing clip IDs', () => {
+    const now = 1_700_000_000_000
+    const seeds = createSeedProjects(now)
+    const base = seeds[SEED_DEMO_IDS[0]]
+    const audioTrack = base.tracks[2]
+    assert.ok(audioTrack.clips.length >= 2)
+    const [targetClip, keptClip] = audioTrack.clips
+
+    const initial = projectReducer(initialProjectsState, {
+      type: 'HYDRATE_PROJECTS',
+      projects: { [base.id]: base },
+      loadStatus: 'ok',
+    })
+
+    const unchanged = projectReducer(initial, {
+      type: 'DELETE_CLIP',
+      projectId: base.id,
+      trackId: audioTrack.id,
+      clipId: 'non-existent-clip',
+      now: now + 10,
+    })
+    assert.equal(unchanged, initial)
+
+    const deleted = projectReducer(initial, {
+      type: 'DELETE_CLIP',
+      projectId: base.id,
+      trackId: audioTrack.id,
+      clipId: targetClip.id,
+      now: now + 20,
+    })
+    const updatedAudioClips = deleted.projects[base.id].tracks[2].clips
+    assert.equal(updatedAudioClips.length, audioTrack.clips.length - 1)
+    assert.equal(updatedAudioClips.some((c) => c.id === targetClip.id), false)
+    assert.equal(updatedAudioClips.some((c) => c.id === keptClip.id), true)
+    // Other tracks untouched
+    assert.equal(deleted.projects[base.id].tracks[0].clips.length, base.tracks[0].clips.length)
   })
 })

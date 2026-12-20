@@ -9,6 +9,7 @@ import {
   Share2,
   SkipBack,
   Square,
+  Timer,
   Volume2,
   VolumeX,
   ZoomIn,
@@ -32,7 +33,7 @@ import { useStudioSession } from '../../state/studioSessionContext.ts'
 import styles from './TransportBar.module.css'
 
 export function TransportBar() {
-  const { setBpm, setLoop } = useProjects()
+  const { setBpm, setLoop, isReadOnly } = useProjects()
   const {
     project,
     transport,
@@ -42,6 +43,8 @@ export function TransportBar() {
     rewind,
     toggleRecord,
     toggleMetronome,
+    toggleCountIn,
+    subscribeMicLevel,
     resumeAudio,
     setPxPerBeat,
     openModal,
@@ -57,13 +60,15 @@ export function TransportBar() {
 
   const barBeatRef = useRef<HTMLSpanElement>(null)
   const timecodeRef = useRef<HTMLSpanElement>(null)
+  const micLevelFillRef = useRef<HTMLDivElement>(null)
 
   const displayedBpm = bpmDraft ?? String(project.bpm)
-  const isInputLocked =
-    snapshot.phase === 'preparingMic' ||
-    snapshot.phase === 'countIn' ||
-    snapshot.phase === 'recording' ||
-    snapshot.phase === 'committing'
+  const isCommitting = snapshot.phase === 'committing'
+  const isPreparingMic = snapshot.phase === 'preparingMic'
+  const isCountIn = snapshot.phase === 'countIn'
+  const isInputLocked = snapshot.isInputLocked
+  const hasArmedAudioTrack = project.tracks.some((track) => track.kind === 'audio' && track.armed)
+  const showRecStrip = hasArmedAudioTrack || isInputLocked
 
   const audioStatusLabel =
     snapshot.audioStatus === 'running'
@@ -111,6 +116,20 @@ export function TransportBar() {
     renderTick(transport.getCurrentTick())
     return transport.subscribeFrame(renderTick)
   }, [transport, project.bpm])
+
+  // Direct DOM ref updates for mic input level bar (0 React re-renders)
+  useEffect(() => {
+    const updateLevel = (level: number) => {
+      if (!micLevelFillRef.current) {
+        return
+      }
+      const clamped = Math.min(1, Math.max(0, level))
+      micLevelFillRef.current.style.transform = `scaleX(${clamped})`
+      micLevelFillRef.current.setAttribute('data-level', clamped.toFixed(3))
+    }
+    updateLevel(0)
+    return subscribeMicLevel(updateLevel)
+  }, [subscribeMicLevel])
 
   const commitBpm = (raw: string) => {
     setBpmDraft(null)
@@ -225,6 +244,7 @@ export function TransportBar() {
             type="button"
             className={styles.transportBtn}
             onClick={rewind}
+            disabled={isInputLocked}
             aria-label="先頭へ戻す"
           >
             <SkipBack size={16} aria-hidden="true" />
@@ -236,6 +256,7 @@ export function TransportBar() {
               snapshot.isPlaying ? styles.transportBtnActive : ''
             }`}
             onClick={togglePlay}
+            disabled={isCommitting}
             aria-label={snapshot.isPlaying ? '一時停止' : '再生'}
             aria-pressed={snapshot.isPlaying}
           >
@@ -250,7 +271,8 @@ export function TransportBar() {
             type="button"
             className={styles.transportBtn}
             onClick={stop}
-            aria-label="停止して先頭へ戻す"
+            disabled={isCommitting}
+            aria-label={isCountIn || isPreparingMic ? '録音準備・カウントインをキャンセル' : '停止して先頭へ戻す'}
           >
             <Square size={14} aria-hidden="true" />
           </button>
@@ -258,11 +280,18 @@ export function TransportBar() {
           <button
             type="button"
             className={`${styles.transportBtn} ${styles.recBtn} ${
-              snapshot.isRecording ? styles.recBtnActive : ''
+              snapshot.isRecording || isCountIn || isPreparingMic ? styles.recBtnActive : ''
             }`}
             onClick={toggleRecord}
-            aria-label={snapshot.isRecording ? '録音を停止' : '録音を開始'}
-            aria-pressed={snapshot.isRecording}
+            disabled={isCommitting || isReadOnly}
+            aria-label={
+              isCountIn || isPreparingMic
+                ? 'カウントインをキャンセル'
+                : snapshot.isRecording
+                  ? '録音を停止'
+                  : '録音を開始'
+            }
+            aria-pressed={snapshot.isRecording || isCountIn || isPreparingMic}
           >
             <Circle size={14} aria-hidden="true" fill="currentColor" />
           </button>
@@ -292,6 +321,20 @@ export function TransportBar() {
             aria-pressed={snapshot.metronomeEnabled}
           >
             <Activity size={15} aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            className={`${styles.transportBtn} ${styles.secondaryToggle} ${
+              snapshot.countInEnabled ? styles.loopBtnActive : ''
+            }`}
+            onClick={toggleCountIn}
+            disabled={isInputLocked}
+            title="録音前1小節カウントイン（4拍）"
+            aria-label="録音前カウントインを切替"
+            aria-pressed={snapshot.countInEnabled}
+          >
+            <Timer size={15} aria-hidden="true" />
           </button>
         </div>
 
@@ -348,6 +391,52 @@ export function TransportBar() {
           </div>
         </div>
       </div>
+
+      {showRecStrip && (
+        <div className={styles.recStrip} aria-label="録音ステータス">
+          <div className={styles.recStripLeft}>
+            {isPreparingMic && (
+              <span className={styles.recStateText} role="status">
+                マイクを準備しています...（Esc / Stop でキャンセル）
+              </span>
+            )}
+            {isCountIn && (
+              <span
+                className={styles.countInBadge}
+                role="status"
+                aria-live="polite"
+                data-testid="count-in-indicator"
+              >
+                カウントイン {snapshot.countInBeat ?? 1} / 4（Esc / Stop でキャンセル）
+              </span>
+            )}
+            {snapshot.phase === 'recording' && (
+              <span className={styles.recStateText} role="status">
+                録音中...（Stop / Space で確定）
+              </span>
+            )}
+            {isCommitting && (
+              <span className={styles.recStateText} role="status">
+                録音データを保存しています...
+              </span>
+            )}
+            <span className={styles.headphoneHint}>
+              モニターOFF固定・ヘッドホン使用を推奨
+            </span>
+          </div>
+
+          <div className={styles.recLevelGroup} aria-label="マイク入力レベル">
+            <span className={styles.recLevelLabel}>IN</span>
+            <div className={styles.recLevelTrack} aria-hidden="true">
+              <div
+                ref={micLevelFillRef}
+                className={styles.recLevelFill}
+                data-testid="mic-level-fill"
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </header>
   )
 }

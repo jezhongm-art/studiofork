@@ -131,6 +131,7 @@ export interface TransportSnapshot {
 export interface StudioTransportSnapshot extends TransportSnapshot {
   readonly phase: TransportPhase
   readonly audioStatus: AudioEngineStatus
+  readonly isInputLocked: boolean
   readonly metronomeEnabled: boolean
   readonly countInEnabled: boolean
   readonly countInBeat: number | null
@@ -199,18 +200,28 @@ export interface AudioEnginePort {
   dispose(): void
 }
 
+export interface StopRecordingOptions {
+  readonly rawStartTick: Tick
+  readonly bpm: number
+  readonly assetId?: string
+}
+
 export interface MicRecordingResult {
   readonly wavBlob: Blob
   readonly peaks: readonly number[]
   readonly durationSec: number
+  readonly durationTicks: Tick
+  readonly startTick: Tick
   readonly sampleRate: number
   readonly byteLength: number
+  readonly trimmedSamples: number
+  readonly limitReached: boolean
 }
 
 export interface MicRecorderPort {
   prepare(): Promise<void>
   start(): void
-  stop(): Promise<MicRecordingResult | null>
+  stop(options?: StopRecordingOptions): Promise<MicRecordingResult | null>
   abort(): void
   subscribeLevel(listener: (level: number) => void): () => void
 }
@@ -219,6 +230,8 @@ export interface AssetStorePort {
   getPeaks(assetId: string): Promise<AssetPeaksResult>
   getAudioBuffer(assetId: string, ctx: BaseAudioContext): Promise<AudioBuffer | null>
   releaseInactiveBuffers(activeAssetIds: ReadonlySet<string>): void
+  markPendingAsset?(assetId: string): void
+  unmarkPendingAsset?(assetId: string): void
   putRecording?(record: RecordingAssetRecord): Promise<void>
   deleteRecording?(assetId: string): Promise<void>
   listRecordingMeta?(): Promise<readonly RecordingAssetMeta[]>
@@ -235,6 +248,7 @@ export interface ProjectStoreLoadResult {
 
 export interface ProjectStorePort {
   load(): Promise<ProjectStoreLoadResult>
+  peek?(): Promise<ProjectStoreLoadResult>
   save(
     projects: Record<string, Project>,
   ): Promise<{ readonly ok: boolean; readonly errorCode?: 'quota' | 'security' | 'readonly' | 'unknown' }>
@@ -243,7 +257,7 @@ export interface ProjectStorePort {
 export type DockTab = 'instrument' | 'sequencer' | 'fx' | 'ai' | 'mixer'
 export type DrawerTab = 'loops' | 'collab'
 export type MobileOverlay = 'none' | 'dock' | 'drawer' | 'trackDetail'
-export type ActiveModal = 'none' | 'newTrack' | 'exportShare'
+export type ActiveModal = 'none' | 'newTrack' | 'exportShare' | 'deleteClip'
 
 export interface StudioUiState {
   readonly selectedTrackId: string | null

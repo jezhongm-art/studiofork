@@ -332,6 +332,47 @@ export function createLocalProjectStore(
       })
     },
 
+    // Side-effect-free read for startup GC: never writes localStorage or sets readOnlyLatch
+    peek(): Promise<ProjectStoreLoadResult> {
+      const storage = getStorage()
+      if (!storage) {
+        return Promise.resolve({ projects: {}, status: 'seeded' })
+      }
+      let raw: string | null = null
+      try {
+        raw = storage.getItem(STORE_KEY)
+      } catch {
+        return Promise.resolve({ projects: {}, status: 'recovered-corrupt' })
+      }
+      if (raw === null) {
+        return Promise.resolve({ projects: {}, status: 'seeded' })
+      }
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(raw)
+      } catch {
+        return Promise.resolve({ projects: {}, status: 'recovered-corrupt' })
+      }
+      if (!isRecord(parsed) || typeof parsed.schemaVersion !== 'number') {
+        return Promise.resolve({ projects: {}, status: 'recovered-corrupt' })
+      }
+      if (parsed.schemaVersion > STORAGE_SCHEMA_VERSION) {
+        return Promise.resolve({ projects: {}, status: 'future-schema-readonly' })
+      }
+      if (parsed.schemaVersion !== STORAGE_SCHEMA_VERSION || !isRecord(parsed.projects)) {
+        return Promise.resolve({ projects: {}, status: 'recovered-corrupt' })
+      }
+      const validated: Record<string, Project> = {}
+      for (const [id, candidate] of Object.entries(parsed.projects)) {
+        const sanitized = sanitizeProject(candidate)
+        if (!sanitized) {
+          return Promise.resolve({ projects: {}, status: 'recovered-corrupt' })
+        }
+        validated[id] = sanitized
+      }
+      return Promise.resolve({ projects: validated, status: 'ok' })
+    },
+
     save(
       projects: Record<string, Project>,
     ): Promise<{

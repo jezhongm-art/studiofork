@@ -1,0 +1,479 @@
+import type {
+  MicRecorderPort,
+  MicRecordingResult,
+  StopRecordingOptions,
+} from '../types/studio.ts'
+import { DEFAULT_PEAK_BINS } from './peaks.ts'
+import {
+  computeLatencyCompensation,
+  computeMaxRecordingSamples,
+  computePeaksFromInt16Chunks,
+  createWavHeader,
+  float32ToInt16,
+  trimInt16Chunks,
+} from './wavCodec.ts'
+
+const WORKLET_URL = '/worklets/recorder-processor.js'
+const WORKLET_PROCESSOR_NAME = 'studiofork-recorder-processor'
+const FLUSH_WAIT_MS = 40
+
+export type MicRecorderErrorCode =
+  | 'insecure-context'
+  | 'not-supported'
+  | 'permission-denied'
+  | 'not-found'
+  | 'not-readable'
+  | 'worklet-failed'
+  | 'aborted'
+  | 'unknown'
+
+export class MicRecorderError extends Error {
+  readonly code: MicRecorderErrorCode
+
+  constructor(code: MicRecorderErrorCode, message: string, cause?: unknown) {
+    super(message, cause !== undefined ? { cause } : undefined)
+    this.name = 'MicRecorderError'
+    this.code = code
+  }
+}
+
+export function formatMicErrorNotice(error: unknown): string {
+  const code = error instanceof MicRecorderError ? error.code : classifyMicError(error)
+  switch (code) {
+    case 'insecure-context':
+      return 'マイク録音には HTTPS または localhost 環境が必要です。'
+    case 'not-supported':
+      return 'このブラウザはマイク録音（AudioWorklet）に対応していません。'
+    case 'permission-denied':
+      return 'マイクの使用権限が拒否されました。ブラウザ設定でマイクを許可してから再度お試しください。'
+    case 'not-found':
+      return '接続されているマイクデバイスが見つかりません。マイクを接続してから再度お試しください。'
+    case 'not-readable':
+      return 'マイクデバイスを読み取れません。他のアプリが使用中でないか確認してください。'
+    case 'worklet-failed':
+      return '録音プロセッサ（AudioWorklet）の読み込みに失敗しました。ページを再読み込みしてください。'
+    case 'aborted':
+      return '録音をキャンセルしました。'
+    default:
+      return 'マイク録音の開始に失敗しました。デバイスとブラウザ設定を確認してください。'
+  }
+}
+
+function classifyMicError(error: unknown): MicRecorderErrorCode {
+  if (error && typeof error === 'object' && 'name' in error) {
+    const name = String((error as { name: unknown }).name)
+    if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
+      return 'permission-denied'
+    }
+    if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+      return 'not-found'
+    }
+    if (name === 'NotReadableError' || name === 'TrackStartError') {
+      return 'not-readable'
+    }
+    if (name === 'AbortError') {
+      return 'aborted'
+    }
+  }
+  return 'unknown'
+}
+
+export interface CreateMicRecorderOptions {
+  readonly getAudioContext: () => AudioContext | null
+  readonly onLimitReached?: () => void
+}
+
+function stopMediaStream(stream: MediaStream | null): void {
+  if (!stream) {
+    return
+  }
+  for (const track of stream.getTracks()) {
+    try {
+      track.stop()
+    } catch {
+      // ignore track stop failure
+    }
+  }
+}
+
+export interface MicRecorderInstance extends MicRecorderPort {
+  setOnLimitReached(handler: (() => void) | null): void
+}
+
+export function createMicRecorder({
+  getAudioContext,
+  onLimitReached,
+}: CreateMicRecorderOptions): MicRecorderInstance {
+  const levelListeners = new Set<(level: number) => void>()
+  // Track loaded contexts weakly so StrictMode remounts creating a new AudioContext reload the worklet cleanly
+  const workletLoadedContexts = new WeakSet<AudioContext>()
+
+  let limitReachedHandler: (() => void) | null = onLimitReached ?? null
+
+  let sessionGen = 0
+  let stream: MediaStream | null = null
+  let sourceNode: MediaStreamAudioSourceNode | null = null
+  let workletNode: AudioWorkletNode | null = null
+  let silentGainNode: GainNode | null = null
+  let activeCtx: AudioContext | null = null
+
+  let chunks: Int16Array<ArrayBuffer>[] = []
+  let totalSamples = 0
+  let maxSamples = 0
+  let sampleRate = 48000
+  let capturing = false
+  let limitReached = false
+  let limitNotified = false
+  let flushResolve: (() => void) | null = null
+
+  function emitLevel(level: number): void {
+    const safeLevel = Number.isFinite(level) ? Math.min(1, Math.max(0, level)) : 0
+    for (const listener of levelListeners) {
+      listener(safeLevel)
+    }
+  }
+
+  function disconnectNodesSync(): void {
+    if (workletNode) {
+      try {
+        workletNode.port.onmessage = null
+      } catch {
+        // ignore
+      }
+      try {
+        workletNode.disconnect()
+      } catch {
+        // ignore
+      }
+      workletNode = null
+    }
+    if (sourceNode) {
+      try {
+        sourceNode.disconnect()
+      } catch {
+        // ignore
+      }
+      sourceNode = null
+    }
+    if (silentGainNode) {
+      try {
+        silentGainNode.disconnect()
+      } catch {
+        // ignore
+      }
+      silentGainNode = null
+    }
+  }
+
+  function releaseHardwareSync(): void {
+    disconnectNodesSync()
+    stopMediaStream(stream)
+    stream = null
+    activeCtx = null
+    capturing = false
+    emitLevel(0)
+  }
+
+  function resetBuffers(): void {
+    chunks = []
+    totalSamples = 0
+    limitReached = false
+    limitNotified = false
+  }
+
+  function handleWorkletMessage(myGen: number, event: MessageEvent<unknown>): void {
+    if (myGen !== sessionGen) {
+      return
+    }
+    const data = event.data as { type?: unknown; samples?: unknown; peak?: unknown } | null
+    if (!data || typeof data !== 'object' || data.type !== 'chunk') {
+      return
+    }
+    const peak = typeof data.peak === 'number' ? data.peak : 0
+    emitLevel(peak)
+
+    if (capturing && data.samples instanceof Float32Array && data.samples.length > 0) {
+      const remainingAllowance = maxSamples - totalSamples
+      if (remainingAllowance <= 0) {
+        capturing = false
+        limitReached = true
+      } else {
+        const slice =
+          data.samples.length > remainingAllowance
+            ? data.samples.subarray(0, remainingAllowance)
+            : data.samples
+        const pcm = float32ToInt16(slice)
+        chunks.push(pcm)
+        totalSamples += pcm.length
+        if (totalSamples >= maxSamples) {
+          capturing = false
+          limitReached = true
+        }
+      }
+
+      if (limitReached && !limitNotified) {
+        limitNotified = true
+        console.info('[recorder]', { event: 'limit-reached', totalSamples, sampleRate })
+        limitReachedHandler?.()
+      }
+    }
+
+    if (flushResolve) {
+      const resolve = flushResolve
+      flushResolve = null
+      resolve()
+    }
+  }
+
+  return {
+    async prepare(): Promise<void> {
+      // Cancel any previous session synchronously before starting a new one
+      const myGen = ++sessionGen
+      releaseHardwareSync()
+      resetBuffers()
+
+      if (typeof globalThis.isSecureContext === 'boolean' && !globalThis.isSecureContext) {
+        console.warn('[recorder]', { event: 'prepare-failed', code: 'insecure-context' })
+        throw new MicRecorderError('insecure-context', 'Insecure context')
+      }
+
+      const mediaDevices = globalThis.navigator?.mediaDevices
+      if (!mediaDevices || typeof mediaDevices.getUserMedia !== 'function') {
+        console.warn('[recorder]', { event: 'prepare-failed', code: 'not-supported' })
+        throw new MicRecorderError('not-supported', 'getUserMedia unavailable')
+      }
+
+      const ctx = getAudioContext()
+      if (!ctx || !ctx.audioWorklet || typeof globalThis.AudioWorkletNode !== 'function') {
+        console.warn('[recorder]', { event: 'prepare-failed', code: 'not-supported' })
+        throw new MicRecorderError('not-supported', 'AudioWorklet unavailable')
+      }
+
+      let acquiredStream: MediaStream
+      try {
+        // Raw recording constraints: no browser voice processing DSP
+        acquiredStream = await mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: false,
+          },
+        })
+      } catch (error) {
+        if (myGen !== sessionGen) {
+          throw new MicRecorderError('aborted', 'Recording prepare aborted')
+        }
+        const code = classifyMicError(error)
+        console.warn('[recorder]', { event: 'getUserMedia-failed', code, error: String(error) })
+        throw new MicRecorderError(code, 'Failed to acquire microphone', error)
+      }
+
+      // Guard against abort/unmount while awaiting getUserMedia
+      if (myGen !== sessionGen) {
+        stopMediaStream(acquiredStream)
+        throw new MicRecorderError('aborted', 'Recording prepare aborted')
+      }
+
+      try {
+        if (!workletLoadedContexts.has(ctx)) {
+          await ctx.audioWorklet.addModule(WORKLET_URL)
+          workletLoadedContexts.add(ctx)
+        }
+      } catch (error) {
+        stopMediaStream(acquiredStream)
+        if (myGen !== sessionGen) {
+          throw new MicRecorderError('aborted', 'Recording prepare aborted')
+        }
+        console.warn('[recorder]', { event: 'worklet-load-failed', error: String(error) })
+        throw new MicRecorderError('worklet-failed', 'Failed to load AudioWorklet module', error)
+      }
+
+      if (myGen !== sessionGen) {
+        stopMediaStream(acquiredStream)
+        throw new MicRecorderError('aborted', 'Recording prepare aborted')
+      }
+
+      try {
+        const nextSource = ctx.createMediaStreamSource(acquiredStream)
+        const nextWorklet = new AudioWorkletNode(ctx, WORKLET_PROCESSOR_NAME, {
+          numberOfInputs: 1,
+          numberOfOutputs: 1,
+          channelCount: 1,
+        })
+        // Monitor OFF fixed: drive AudioWorklet process() through a zero-gain sink
+        const nextSilentGain = ctx.createGain()
+        nextSilentGain.gain.value = 0
+
+        nextWorklet.port.onmessage = (event) => handleWorkletMessage(myGen, event)
+        nextSource.connect(nextWorklet)
+        nextWorklet.connect(nextSilentGain)
+        nextSilentGain.connect(ctx.destination)
+
+        stream = acquiredStream
+        activeCtx = ctx
+        sourceNode = nextSource
+        workletNode = nextWorklet
+        silentGainNode = nextSilentGain
+        sampleRate = ctx.sampleRate || 48000
+        maxSamples = computeMaxRecordingSamples(sampleRate)
+
+        console.info('[recorder]', { event: 'prepared', sampleRate, maxSamples })
+      } catch (error) {
+        stopMediaStream(acquiredStream)
+        releaseHardwareSync()
+        console.warn('[recorder]', { event: 'graph-setup-failed', error: String(error) })
+        throw new MicRecorderError('worklet-failed', 'Failed to initialize recorder graph', error)
+      }
+    },
+
+    start(): void {
+      if (!workletNode || !stream) {
+        return
+      }
+      resetBuffers()
+      capturing = true
+      console.info('[recorder]', { event: 'started', sampleRate })
+    },
+
+    async stop(options?: StopRecordingOptions): Promise<MicRecordingResult | null> {
+      const myGen = sessionGen
+      const currentWorklet = workletNode
+      const currentCtx = activeCtx
+      const currentSampleRate = sampleRate
+      const wasLimitReached = limitReached
+      const assetId = options?.assetId
+
+      if (currentWorklet) {
+        try {
+          await new Promise<void>((resolve) => {
+            let done = false
+            const finish = () => {
+              if (done) return
+              done = true
+              flushResolve = null
+              resolve()
+            }
+            const timer = window.setTimeout(finish, FLUSH_WAIT_MS)
+            flushResolve = () => {
+              window.clearTimeout(timer)
+              finish()
+            }
+            try {
+              currentWorklet.port.postMessage({ type: 'stop' })
+            } catch {
+              window.clearTimeout(timer)
+              finish()
+            }
+          })
+        } catch {
+          // ignore flush timeout/errors
+        }
+      }
+
+      // Aborted or superseded while waiting for flush: do not touch the new session's hardware/buffers
+      if (myGen !== sessionGen) {
+        return null
+      }
+
+      // Synchronously release mic tracks & audio nodes immediately after flush window
+      const rawChunks = chunks
+      const rawTotalSamples = totalSamples
+      chunks = []
+      totalSamples = 0
+      limitReached = false
+      limitNotified = false
+      capturing = false
+      releaseHardwareSync()
+
+      if (rawTotalSamples <= 0 || rawChunks.length === 0) {
+        console.info('[recorder]', { event: 'stopped-empty', assetId })
+        return null
+      }
+
+      const rawLatencySec = currentCtx
+        ? (currentCtx.baseLatency ?? 0) + (currentCtx.outputLatency ?? 0)
+        : 0
+      const bpm = options?.bpm ?? 120
+      const rawStartTick = options?.rawStartTick ?? 0
+
+      const comp = computeLatencyCompensation(
+        rawStartTick,
+        rawLatencySec,
+        bpm,
+        currentSampleRate,
+        rawTotalSamples,
+      )
+
+      if (comp.isTooShort) {
+        console.info('[recorder]', {
+          event: 'stopped-too-short',
+          assetId,
+          rawTotalSamples,
+          trimSamples: comp.trimSamples,
+        })
+        return null
+      }
+
+      const trimmed = trimInt16Chunks(rawChunks, comp.trimSamples)
+      if (trimmed.totalSamples <= 0) {
+        return null
+      }
+
+      const peaks = computePeaksFromInt16Chunks(
+        trimmed.chunks,
+        trimmed.totalSamples,
+        DEFAULT_PEAK_BINS,
+      )
+      const dataByteLength = trimmed.totalSamples * 2
+      const header = createWavHeader(dataByteLength, currentSampleRate, 1)
+      const wavBlob = new Blob([header, ...trimmed.chunks], { type: 'audio/wav' })
+      const byteLength = wavBlob.size
+      const durationSec = trimmed.totalSamples / currentSampleRate
+
+      console.info('[recorder]', {
+        event: 'stopped-ok',
+        assetId,
+        durationSec: Math.round(durationSec * 1000) / 1000,
+        byteLength,
+        trimmedSamples: comp.trimSamples,
+        startTick: comp.adjustedStartTick,
+        limitReached: wasLimitReached,
+      })
+
+      return {
+        wavBlob,
+        peaks,
+        durationSec,
+        durationTicks: comp.durationTicks,
+        startTick: comp.adjustedStartTick,
+        sampleRate: currentSampleRate,
+        byteLength,
+        trimmedSamples: comp.trimSamples,
+        limitReached: wasLimitReached,
+      }
+    },
+
+    abort(): void {
+      sessionGen += 1
+      if (flushResolve) {
+        const resolve = flushResolve
+        flushResolve = null
+        resolve()
+      }
+      resetBuffers()
+      releaseHardwareSync()
+      console.info('[recorder]', { event: 'aborted' })
+    },
+
+    subscribeLevel(listener: (level: number) => void): () => void {
+      levelListeners.add(listener)
+      return () => {
+        levelListeners.delete(listener)
+      }
+    },
+
+    setOnLimitReached(handler: (() => void) | null): void {
+      limitReachedHandler = handler
+    },
+  }
+}

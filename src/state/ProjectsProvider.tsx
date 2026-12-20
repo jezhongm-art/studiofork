@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useReducer,
   useRef,
@@ -15,6 +16,8 @@ import {
   createSeedProjects,
 } from '../domain/seedProjects.ts'
 import { createId } from '../domain/uuid.ts'
+import { collectReferencedAssetIds } from '../storage/assetGc.ts'
+import { getAssetStore } from '../storage/assetStore.ts'
 import { createLocalProjectStore } from '../storage/projectStore.ts'
 import type {
   Clip,
@@ -48,11 +51,14 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
   const projectsRef = useRef<Record<string, Project>>(state.projects)
   const readOnlyRef = useRef(false)
   const hydratedRef = useRef(false)
+  const loadStatusRef = useRef(state.loadStatus)
+  const startupGcStartedRef = useRef(false)
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     projectsRef.current = state.projects
     readOnlyRef.current = state.loadStatus === 'future-schema-readonly'
     hydratedRef.current = state.hydrated
+    loadStatusRef.current = state.loadStatus
   }, [state.projects, state.loadStatus, state.hydrated])
 
   const dirtyRef = useRef(false)
@@ -114,6 +120,41 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
       active = false
     }
   }, [store])
+
+  // Single-phase startup Mark-and-Sweep GC (strictly gated on ok|seeded hydration, StrictMode-safe)
+  useEffect(() => {
+    if (
+      !state.hydrated ||
+      (state.loadStatus !== 'ok' && state.loadStatus !== 'seeded') ||
+      startupGcStartedRef.current
+    ) {
+      return
+    }
+    startupGcStartedRef.current = true
+
+    void (async () => {
+      try {
+        const fresh = await (store.peek ? store.peek() : store.load())
+        if (fresh.status !== 'ok' && fresh.status !== 'seeded') {
+          return
+        }
+        if (loadStatusRef.current !== 'ok' && loadStatusRef.current !== 'seeded') {
+          return
+        }
+        const referencedIds = collectReferencedAssetIds(fresh.projects)
+        for (const id of collectReferencedAssetIds(projectsRef.current)) {
+          referencedIds.add(id)
+        }
+        const assetStore = getAssetStore()
+        await assetStore.runStartupGc?.(referencedIds, Date.now())
+      } catch (error) {
+        console.warn('[asset-store]', {
+          event: 'startup-gc-aborted',
+          error: String(error),
+        })
+      }
+    })()
+  }, [state.hydrated, state.loadStatus, store])
 
   // Debounced persistence (never triggered by playhead ticks)
   useEffect(() => {
@@ -207,6 +248,9 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
 
   const addTrack = useCallback(
     (projectId: string, kind: TrackKind, name?: string): Track | null => {
+      if (readOnlyRef.current) {
+        return null
+      }
       const project = projectsRef.current[projectId]
       if (!project) {
         return null
@@ -226,42 +270,51 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
   )
 
   const toggleMute = useCallback((projectId: string, trackId: string) => {
+    if (readOnlyRef.current) return
     dispatch({ type: 'TOGGLE_MUTE', projectId, trackId, now: Date.now() })
   }, [])
 
   const toggleSolo = useCallback((projectId: string, trackId: string) => {
+    if (readOnlyRef.current) return
     dispatch({ type: 'TOGGLE_SOLO', projectId, trackId, now: Date.now() })
   }, [])
 
   const toggleArm = useCallback((projectId: string, trackId: string) => {
+    if (readOnlyRef.current) return
     dispatch({ type: 'TOGGLE_ARM', projectId, trackId, now: Date.now() })
   }, [])
 
   const setTrackVolume = useCallback((projectId: string, trackId: string, volume: number) => {
+    if (readOnlyRef.current) return
     dispatch({ type: 'SET_TRACK_VOLUME', projectId, trackId, volume, now: Date.now() })
   }, [])
 
   const setTrackPan = useCallback((projectId: string, trackId: string, pan: number) => {
+    if (readOnlyRef.current) return
     dispatch({ type: 'SET_TRACK_PAN', projectId, trackId, pan, now: Date.now() })
   }, [])
 
   const toggleTrackFx = useCallback(
     (projectId: string, trackId: string, key: 'fxEnabled' | 'autoPitchEnabled') => {
+      if (readOnlyRef.current) return
       dispatch({ type: 'TOGGLE_TRACK_FX', projectId, trackId, key, now: Date.now() })
     },
     [],
   )
 
   const setBpm = useCallback((projectId: string, bpm: number) => {
+    if (readOnlyRef.current) return
     dispatch({ type: 'SET_BPM', projectId, bpm, now: Date.now() })
   }, [])
 
   const setLoop = useCallback((projectId: string, loop: LoopRange) => {
+    if (readOnlyRef.current) return
     dispatch({ type: 'SET_LOOP', projectId, loop, now: Date.now() })
   }, [])
 
   const addClip = useCallback(
     (projectId: string, trackId: string, clip: Clip, newTrackIfMissing?: Track) => {
+      if (readOnlyRef.current) return
       dispatch({
         type: 'ADD_CLIP',
         projectId,
@@ -274,7 +327,19 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
     [],
   )
 
+  const deleteClip = useCallback((projectId: string, trackId: string, clipId: string) => {
+    if (readOnlyRef.current) return
+    dispatch({
+      type: 'DELETE_CLIP',
+      projectId,
+      trackId,
+      clipId,
+      now: Date.now(),
+    })
+  }, [])
+
   const createPatternClip = useCallback((projectId: string, trackId: string, clip: Clip) => {
+    if (readOnlyRef.current) return
     dispatch({ type: 'CREATE_PATTERN_CLIP', projectId, trackId, clip, now: Date.now() })
   }, [])
 
@@ -286,6 +351,7 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
       rowId: string,
       stepIndex: number,
     ) => {
+      if (readOnlyRef.current) return
       dispatch({
         type: 'TOGGLE_STEP',
         projectId,
@@ -299,11 +365,47 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
     [],
   )
 
-  const commitRecording = useCallback(
-    (projectId: string, entries: readonly { readonly trackId: string; readonly clip: Clip }[]) => {
-      dispatch({ type: 'COMMIT_RECORDING', projectId, entries, now: Date.now() })
+  const commitRecordingAndFlush = useCallback(
+    async (
+      projectId: string,
+      entries: readonly { readonly trackId: string; readonly clip: Clip }[],
+    ): Promise<{
+      readonly ok: boolean
+      readonly errorCode?: 'quota' | 'security' | 'readonly' | 'unknown'
+    }> => {
+      if (readOnlyRef.current) {
+        return { ok: false, errorCode: 'readonly' }
+      }
+      const action = {
+        type: 'COMMIT_RECORDING' as const,
+        projectId,
+        entries,
+        now: Date.now(),
+      }
+      const nextState = projectReducer(
+        {
+          projects: projectsRef.current,
+          loadStatus: loadStatusRef.current,
+          hydrated: hydratedRef.current,
+        },
+        action,
+      )
+      if (nextState.projects === projectsRef.current) {
+        return { ok: false, errorCode: 'unknown' }
+      }
+      // Bypass 300ms debounce and flush synchronously inside store.save()
+      const saveResult = await store.save(nextState.projects)
+      if (!saveResult.ok) {
+        handleSaveResult(saveResult)
+        return saveResult
+      }
+      projectsRef.current = nextState.projects
+      dirtyRef.current = false
+      skipNextPersistRef.current = true
+      dispatch(action)
+      return { ok: true }
     },
-    [],
+    [store, handleSaveResult],
   )
 
   const value = useMemo<ProjectsContextValue>(
@@ -327,9 +429,10 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
       setBpm,
       setLoop,
       addClip,
+      deleteClip,
       createPatternClip,
       toggleStep,
-      commitRecording,
+      commitRecordingAndFlush,
     }),
     [
       state.projects,
@@ -350,9 +453,10 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
       setBpm,
       setLoop,
       addClip,
+      deleteClip,
       createPatternClip,
       toggleStep,
-      commitRecording,
+      commitRecordingAndFlush,
     ],
   )
 

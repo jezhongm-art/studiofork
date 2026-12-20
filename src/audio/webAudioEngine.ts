@@ -114,6 +114,7 @@ export function createWebAudioEngine({
     audioStatus,
     isPlaying: false,
     isRecording: false,
+    isInputLocked: false,
     bpm,
     loop,
     metronomeEnabled,
@@ -125,6 +126,15 @@ export function createWebAudioEngine({
     return phase === 'playing' || phase === 'recording'
   }
 
+  function isInputLockedState(): boolean {
+    return (
+      phase === 'preparingMic' ||
+      phase === 'countIn' ||
+      phase === 'recording' ||
+      phase === 'committing'
+    )
+  }
+
   function emitSnapshot(): void {
     const nextIsPlaying = isPlayingState()
     const nextIsRecording = phase === 'recording' || isRecording
@@ -133,6 +143,7 @@ export function createWebAudioEngine({
       audioStatus,
       isPlaying: nextIsPlaying,
       isRecording: nextIsRecording,
+      isInputLocked: isInputLockedState(),
       bpm,
       loop,
       metronomeEnabled,
@@ -359,7 +370,6 @@ export function createWebAudioEngine({
       if (!fbSnap.isPlaying && isPlayingState()) {
         anchorTick = fb.getCurrentTick()
         phase = 'idle'
-        isRecording = false
         emitSnapshot()
       }
     })
@@ -760,6 +770,7 @@ export function createWebAudioEngine({
       preloadAudioAssets(project)
 
       phase = isRecording ? 'recording' : 'playing'
+      countInBeat = null
       emitSnapshot()
       emitFrame(anchorTick)
       startAudioLoops()
@@ -925,6 +936,7 @@ export function createWebAudioEngine({
         audioStatus,
         isPlaying: false,
         isRecording: false,
+        isInputLocked: false,
         bpm,
         loop,
         metronomeEnabled,

@@ -20,6 +20,9 @@ export interface StudioSessionContextValue {
   readonly rewind: () => void
   readonly toggleRecord: () => void
   readonly toggleMetronome: () => void
+  readonly toggleCountIn: () => void
+  readonly cancelCountIn: () => void
+  readonly subscribeMicLevel: (listener: (level: number) => void) => () => void
   readonly resumeAudio: () => Promise<void>
   readonly triggerKeyNoteOn: (noteId: string, pitch: number, velocity?: number) => void
   readonly triggerKeyNoteOff: (noteId: string) => void
@@ -27,6 +30,8 @@ export interface StudioSessionContextValue {
   readonly getAssetPeaks: (assetId: string | null) => AssetPeaksResult
   readonly seek: (tick: Tick) => void
   readonly selectTrack: (trackId: string | null) => void
+  readonly selectClip: (trackId: string, clipId: string | null) => void
+  readonly deleteSelectedClip: () => void
   readonly setPxPerBeat: (pxPerBeat: number) => void
   readonly toggleDock: (tab?: DockTab) => void
   readonly setActiveDockTab: (tab: DockTab) => void

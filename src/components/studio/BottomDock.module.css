@@ -261,6 +261,11 @@
     font-weight: 600;
   }
 
+  .sheetToggleBtn:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+  }
+
   .muteActive {
     background-color: var(--status-mute-soft);
     border-color: rgba(245, 158, 11, 0.55);

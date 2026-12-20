@@ -7,9 +7,10 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { getBuiltinSynthCache } from '../audio/builtinSynthCache.ts'
+import { createMicRecorder, formatMicErrorNotice } from '../audio/micRecorder.ts'
 import { createWebAudioEngine } from '../audio/webAudioEngine.ts'
 import { createId } from '../domain/uuid.ts'
+import { getAssetStore } from '../storage/assetStore.ts'
 import {
   MIN_CLIP_TICKS,
   type ActiveModal,
@@ -19,6 +20,7 @@ import {
   type DrawerTab,
   type MobileOverlay,
   type Project,
+  type RecordingAssetRecord,
   type StudioUiState,
   type Tick,
 } from '../types/studio.ts'
@@ -31,16 +33,32 @@ import {
 export const MIN_PX_PER_BEAT = 24
 export const MAX_PX_PER_BEAT = 240
 export const DEFAULT_PX_PER_BEAT = 64
+const COUNT_IN_BEATS = 4
 
 interface StudioSessionProviderProps {
   readonly project: Project
   readonly children: ReactNode
 }
 
-export function StudioSessionProvider({ project, children }: StudioSessionProviderProps) {
-  const { commitRecording } = useProjects()
+function formatFlushErrorNotice(
+  errorCode?: 'quota' | 'security' | 'readonly' | 'unknown',
+): string {
+  switch (errorCode) {
+    case 'quota':
+      return '保存容量上限に達したため、録音クリップのメタデータ保存を中止しました（音声データも自動削除済み）。'
+    case 'security':
+      return 'ブラウザ設定によりローカル保存が制限されているため、録音を確定できませんでした。'
+    case 'readonly':
+      return '読み取り専用モードのため、録音を保存できませんでした。'
+    default:
+      return '録音データの確定保存に失敗したため、一時音声データを破棄しました。'
+  }
+}
 
-  const [assetStore] = useState(() => getBuiltinSynthCache())
+export function StudioSessionProvider({ project, children }: StudioSessionProviderProps) {
+  const { commitRecordingAndFlush, deleteClip, isReadOnly } = useProjects()
+
+  const [assetStore] = useState(() => getAssetStore())
   const [engine] = useState(() =>
     createWebAudioEngine({
       initialProject: project,
@@ -49,12 +67,25 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
   )
   const { transport, audioEngine } = engine
 
+  const [micRecorder] = useState(() =>
+    createMicRecorder({
+      getAudioContext: () => audioEngine.getAudioContext(),
+    }),
+  )
+
   const projectRef = useRef<Project>(project)
+  const isReadOnlyRef = useRef(isReadOnly)
   useLayoutEffect(() => {
     projectRef.current = project
-  }, [project])
+    isReadOnlyRef.current = isReadOnly
+  }, [project, isReadOnly])
 
+  const sessionGenRef = useRef(0)
+  const countInTimerRef = useRef<number | null>(null)
   const recordStartTickRef = useRef<Tick | null>(null)
+  const recordTrackIdRef = useRef<string | null>(null)
+  const recordBpmRef = useRef<number | null>(null)
+  const committingRef = useRef(false)
   const wasPlayingRef = useRef(false)
 
   const [peaksMap, setPeaksMap] = useState<Readonly<Record<string, AssetPeaksResult>>>({})
@@ -73,19 +104,274 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
   }))
 
   const resolvedUi = useMemo<StudioUiState>(() => {
-    const validSelected =
+    const validSelectedTrack =
       ui.selectedTrackId &&
       project.tracks.some((track) => track.id === ui.selectedTrackId)
         ? ui.selectedTrackId
         : (project.tracks[0]?.id ?? null)
-    if (validSelected === ui.selectedTrackId) {
+
+    const validSelectedClip =
+      ui.selectedClipId &&
+      project.tracks.some((track) =>
+        track.clips.some((clip) => clip.id === ui.selectedClipId),
+      )
+        ? ui.selectedClipId
+        : null
+
+    if (
+      validSelectedTrack === ui.selectedTrackId &&
+      validSelectedClip === ui.selectedClipId
+    ) {
       return ui
     }
     return {
       ...ui,
-      selectedTrackId: validSelected,
+      selectedTrackId: validSelectedTrack,
+      selectedClipId: validSelectedClip,
     }
   }, [ui, project.tracks])
+
+  const clearCountInTimer = useCallback(() => {
+    if (countInTimerRef.current !== null) {
+      window.clearTimeout(countInTimerRef.current)
+      countInTimerRef.current = null
+    }
+  }, [])
+
+  const clearRecordingRefs = useCallback(() => {
+    recordStartTickRef.current = null
+    recordTrackIdRef.current = null
+    recordBpmRef.current = null
+  }, [])
+
+  const cancelCountIn = useCallback(() => {
+    const phase = transport.getSnapshot().phase
+    if (phase !== 'preparingMic' && phase !== 'countIn') {
+      return
+    }
+    sessionGenRef.current += 1
+    clearCountInTimer()
+    clearRecordingRefs()
+    micRecorder.abort()
+    transport.setRecording(false)
+    transport.setPhase('idle', null)
+  }, [transport, micRecorder, clearCountInTimer, clearRecordingRefs])
+
+  const beginRecording = useCallback(
+    (myGen: number) => {
+      if (myGen !== sessionGenRef.current) {
+        return
+      }
+      clearCountInTimer()
+      recordStartTickRef.current = transport.getCurrentTick()
+      recordBpmRef.current = projectRef.current.bpm
+      micRecorder.start()
+      transport.setRecording(true)
+      // Do not call setPhase('recording') before play(): play() checks isPlayingState() and transitions itself
+      transport.play()
+    },
+    [transport, micRecorder, clearCountInTimer],
+  )
+
+  const startCountIn = useCallback(
+    (myGen: number) => {
+      clearCountInTimer()
+      const bpm = recordBpmRef.current ?? projectRef.current.bpm
+      const beatMs = (60 / Math.max(40, Math.min(240, bpm))) * 1000
+      const startMs = performance.now()
+      let nextBeat = 1
+
+      const tickBeat = () => {
+        if (myGen !== sessionGenRef.current) {
+          return
+        }
+        if (nextBeat <= COUNT_IN_BEATS) {
+          transport.setPhase('countIn', nextBeat)
+          try {
+            audioEngine.playCountInClick(nextBeat === 1)
+          } catch {
+            // non-fatal click failure
+          }
+          const targetTime = startMs + nextBeat * beatMs
+          nextBeat += 1
+          const delay = Math.max(10, targetTime - performance.now())
+          countInTimerRef.current = window.setTimeout(tickBeat, delay)
+          return
+        }
+        beginRecording(myGen)
+      }
+
+      tickBeat()
+    },
+    [transport, audioEngine, clearCountInTimer, beginRecording],
+  )
+
+  const finalizeRecording = useCallback(
+    async (autoLimitReached: boolean, forceFromStopped = false) => {
+      const snap = transport.getSnapshot()
+      if (committingRef.current) {
+        return
+      }
+      if (!forceFromStopped && snap.phase !== 'recording') {
+        return
+      }
+
+      committingRef.current = true
+      const myGen = sessionGenRef.current
+      const assetId = `asset:rec:${createId()}`
+      const rawStartTick = recordStartTickRef.current ?? transport.getCurrentTick()
+      const trackId = recordTrackIdRef.current
+      const bpm = recordBpmRef.current ?? projectRef.current.bpm
+
+      if (snap.isPlaying) {
+        transport.pause()
+      }
+      transport.setPhase('committing', null)
+
+      let markedPending = false
+      try {
+        const result = await micRecorder.stop({ rawStartTick, bpm, assetId })
+        if (myGen !== sessionGenRef.current) {
+          return
+        }
+        if (!result || !trackId) {
+          setUi((prev) => ({
+            ...prev,
+            notice: '録音が短すぎるため保存しませんでした。',
+          }))
+          return
+        }
+
+        const currentProject = projectRef.current
+        const targetTrack = currentProject.tracks.find((track) => track.id === trackId)
+        if (!targetTrack) {
+          setUi((prev) => ({
+            ...prev,
+            notice: '録音先トラックが見つからないため保存できませんでした。',
+          }))
+          return
+        }
+
+        // Write-ahead persistence: IDB WAV+peaks (with createdAt) -> COMMIT_RECORDING -> sync localStorage flush
+        assetStore.markPendingAsset?.(assetId)
+        markedPending = true
+
+        const record: RecordingAssetRecord = {
+          assetId,
+          wavBlob: result.wavBlob,
+          peaks: result.peaks,
+          durationSec: result.durationSec,
+          sampleRate: result.sampleRate,
+          byteLength: result.byteLength,
+          createdAt: Date.now(),
+        }
+
+        try {
+          await assetStore.putRecording?.(record)
+        } catch (error) {
+          console.warn('[recorder]', {
+            event: 'idb-write-ahead-failed',
+            assetId,
+            error: String(error),
+          })
+          const code =
+            error && typeof error === 'object' && 'code' in error
+              ? String((error as { code: unknown }).code)
+              : 'unknown'
+          setUi((prev) => ({
+            ...prev,
+            notice:
+              code === 'quota'
+                ? 'ブラウザの保存容量上限に達したため録音を保存できませんでした。'
+                : '録音音声データの保存（IndexedDB）に失敗しました。',
+          }))
+          return
+        }
+
+        // Session invalidated while awaiting IDB write -> compensate and exit
+        if (myGen !== sessionGenRef.current) {
+          await assetStore.deleteRecording?.(assetId)
+          return
+        }
+
+        const clip: Clip = {
+          id: createId(),
+          kind: 'audio',
+          name: `Rec Take ${targetTrack.clips.length + 1}`,
+          startTick: result.startTick,
+          durationTicks: Math.max(MIN_CLIP_TICKS, result.durationTicks),
+          assetId,
+          durationSec: result.durationSec,
+          recordedBpm: bpm,
+        }
+
+        const flushResult = await commitRecordingAndFlush(currentProject.id, [
+          { trackId, clip },
+        ])
+
+        if (!flushResult.ok) {
+          // Compensating delete keeps IndexedDB consistent with localStorage
+          await assetStore.deleteRecording?.(assetId)
+          setUi((prev) => ({
+            ...prev,
+            notice: formatFlushErrorNotice(flushResult.errorCode),
+          }))
+          return
+        }
+
+        setPeaksMap((prev) => ({
+          ...prev,
+          [assetId]: { status: 'ready', peaks: result.peaks },
+        }))
+
+        if (autoLimitReached || result.limitReached) {
+          setUi((prev) => ({
+            ...prev,
+            notice: '最大録音上限（180秒 / 20MB）に到達したため録音を自動保存しました。',
+          }))
+        }
+      } catch (error) {
+        console.warn('[recorder]', {
+          event: 'finalize-failed',
+          assetId,
+          error: String(error),
+        })
+        if (markedPending) {
+          try {
+            await assetStore.deleteRecording?.(assetId)
+          } catch {
+            // ignore compensation error
+          }
+        }
+        if (myGen === sessionGenRef.current) {
+          setUi((prev) => ({
+            ...prev,
+            notice: '録音の確定処理中にエラーが発生しました。',
+          }))
+        }
+      } finally {
+        if (markedPending) {
+          assetStore.unmarkPendingAsset?.(assetId)
+        }
+        committingRef.current = false
+        clearRecordingRefs()
+        if (myGen === sessionGenRef.current) {
+          transport.setRecording(false)
+          transport.setPhase('idle', null)
+        }
+      }
+    },
+    [transport, micRecorder, assetStore, commitRecordingAndFlush, clearRecordingRefs],
+  )
+
+  useEffect(() => {
+    micRecorder.setOnLimitReached(() => {
+      void finalizeRecording(true)
+    })
+    return () => {
+      micRecorder.setOnLimitReached(null)
+    }
+  }, [micRecorder, finalizeRecording])
 
   // Sync project BPM, loop range, and track mixer graph to Web Audio engine
   useEffect(() => {
@@ -143,109 +429,180 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
     }
   }, [assetStore, project.tracks])
 
-  const commitActiveRecording = useCallback(() => {
-    const startTick = recordStartTickRef.current
-    if (!transport.getSnapshot().isRecording || startTick === null) {
-      return
-    }
-    const endTick = transport.getCurrentTick()
-    const durationTicks = Math.max(MIN_CLIP_TICKS, endTick - startTick)
-    const currentProject = projectRef.current
-    const armedTracks = currentProject.tracks.filter((track) => track.armed)
-
-    recordStartTickRef.current = null
-
-    if (armedTracks.length > 0) {
-      const entries = armedTracks.map((track) => {
-        const clip: Clip = {
-          id: createId(),
-          kind: 'audio',
-          name: `Rec Take ${track.clips.length + 1}`,
-          startTick,
-          durationTicks,
-          assetId: `asset:rec:${createId()}`,
-        }
-        return { trackId: track.id, clip }
-      })
-      commitRecording(currentProject.id, entries)
-    }
-
-    transport.setRecording(false)
-  }, [transport, commitRecording])
-
-  // Commit recording automatically only when transitioning from playing -> stopped (e.g. MAX_PROJECT_TICKS reached)
+  // Auto-commit recording only when transitioning from playing -> stopped (e.g. MAX_PROJECT_TICKS reached)
   useEffect(() => {
     return transport.subscribe(() => {
       const snap = transport.getSnapshot()
       const stoppedFromPlaying = wasPlayingRef.current && !snap.isPlaying
       wasPlayingRef.current = snap.isPlaying
-      if (stoppedFromPlaying && snap.isRecording && recordStartTickRef.current !== null) {
-        commitActiveRecording()
+      if (
+        stoppedFromPlaying &&
+        snap.isRecording &&
+        !committingRef.current &&
+        recordStartTickRef.current !== null
+      ) {
+        void finalizeRecording(false, true)
       }
     })
-  }, [transport, commitActiveRecording])
+  }, [transport, finalizeRecording])
 
-  // Dispose transport cleanly when leaving Studio or switching :projectId
+  // Unmount cleanup: invalidate session generation & synchronously release mic tracks ONLY (never commit async on unmount)
   useEffect(() => {
     return () => {
-      commitActiveRecording()
+      sessionGenRef.current += 1
+      clearCountInTimer()
+      clearRecordingRefs()
+      micRecorder.abort()
       assetStore.releaseInactiveBuffers(new Set())
       audioEngine.dispose()
     }
-  }, [assetStore, audioEngine, commitActiveRecording])
+  }, [assetStore, audioEngine, micRecorder, clearCountInTimer, clearRecordingRefs])
 
   const togglePlay = useCallback(() => {
     const snap = transport.getSnapshot()
+    if (snap.phase === 'committing') {
+      return
+    }
+    if (snap.phase === 'preparingMic' || snap.phase === 'countIn') {
+      cancelCountIn()
+      return
+    }
+    if (snap.phase === 'recording') {
+      void finalizeRecording(false)
+      return
+    }
     if (snap.isPlaying) {
-      if (snap.isRecording) {
-        commitActiveRecording()
-      }
       transport.pause()
       return
     }
     transport.play()
-  }, [transport, commitActiveRecording])
+  }, [transport, cancelCountIn, finalizeRecording])
 
   const stop = useCallback(() => {
-    if (transport.getSnapshot().isRecording) {
-      commitActiveRecording()
+    const snap = transport.getSnapshot()
+    if (snap.phase === 'committing') {
+      return
+    }
+    if (snap.phase === 'preparingMic' || snap.phase === 'countIn') {
+      cancelCountIn()
+      return
+    }
+    if (snap.phase === 'recording') {
+      void finalizeRecording(false)
+      return
     }
     transport.stop()
-  }, [transport, commitActiveRecording])
+  }, [transport, cancelCountIn, finalizeRecording])
 
   const rewind = useCallback(() => {
-    if (transport.getSnapshot().isRecording) {
-      commitActiveRecording()
-      transport.pause()
+    if (transport.getSnapshot().isInputLocked) {
+      return
     }
     transport.seek(0)
-  }, [transport, commitActiveRecording])
+  }, [transport])
 
   const toggleRecord = useCallback(() => {
     const snap = transport.getSnapshot()
-    if (snap.isRecording) {
-      commitActiveRecording()
-      transport.pause()
+    if (snap.phase === 'committing') {
       return
     }
-    const armedTracks = projectRef.current.tracks.filter((track) => track.armed)
-    if (armedTracks.length === 0) {
+    if (snap.phase === 'preparingMic' || snap.phase === 'countIn') {
+      cancelCountIn()
+      return
+    }
+    if (snap.phase === 'recording') {
+      void finalizeRecording(false)
+      return
+    }
+    if (isReadOnlyRef.current) {
       setUi((prev) => ({
         ...prev,
-        notice: '録音するトラックの R（Arm）をオンにしてください',
+        notice: '読み取り専用モードのため録音を開始できません。',
       }))
       return
     }
+
+    const armedTrack = projectRef.current.tracks.find(
+      (track) => track.kind === 'audio' && track.armed,
+    )
+    if (!armedTrack) {
+      setUi((prev) => ({
+        ...prev,
+        notice: '録音する Audio トラックの R（Arm）をオンにしてください',
+      }))
+      return
+    }
+
+    // Priority 1 inside synchronous user gesture stack: resume AudioContext before async getUserMedia
+    void audioEngine.resumeAudio()
+
+    if (snap.isPlaying) {
+      transport.pause()
+    }
+
+    const myGen = ++sessionGenRef.current
+    clearCountInTimer()
     recordStartTickRef.current = transport.getCurrentTick()
+    recordTrackIdRef.current = armedTrack.id
+    recordBpmRef.current = projectRef.current.bpm
+
     setUi((prev) => (prev.notice ? { ...prev, notice: null } : prev))
-    transport.setRecording(true)
-    transport.play()
-  }, [transport, commitActiveRecording])
+    transport.setPhase('preparingMic', null)
+
+    void (async () => {
+      try {
+        await micRecorder.prepare()
+        if (myGen !== sessionGenRef.current) {
+          return
+        }
+        if (transport.getSnapshot().countInEnabled) {
+          startCountIn(myGen)
+        } else {
+          beginRecording(myGen)
+        }
+      } catch (error) {
+        if (myGen !== sessionGenRef.current) {
+          return
+        }
+        micRecorder.abort()
+        clearRecordingRefs()
+        transport.setRecording(false)
+        transport.setPhase('idle', null)
+        setUi((prev) => ({
+          ...prev,
+          notice: formatMicErrorNotice(error),
+        }))
+      }
+    })()
+  }, [
+    transport,
+    audioEngine,
+    micRecorder,
+    cancelCountIn,
+    finalizeRecording,
+    clearCountInTimer,
+    clearRecordingRefs,
+    startCountIn,
+    beginRecording,
+  ])
 
   const toggleMetronome = useCallback(() => {
     const next = !transport.getSnapshot().metronomeEnabled
     transport.setMetronomeEnabled(next)
   }, [transport])
+
+  const toggleCountIn = useCallback(() => {
+    const snap = transport.getSnapshot()
+    if (snap.isInputLocked) {
+      return
+    }
+    transport.setCountInEnabled(!snap.countInEnabled)
+  }, [transport])
+
+  const subscribeMicLevel = useCallback(
+    (listener: (level: number) => void) => micRecorder.subscribeLevel(listener),
+    [micRecorder],
+  )
 
   const resumeAudio = useCallback(async () => {
     try {
@@ -315,7 +672,7 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
 
   const seek = useCallback(
     (tick: Tick) => {
-      if (transport.getSnapshot().isRecording) {
+      if (transport.getSnapshot().isInputLocked) {
         return
       }
       transport.seek(tick)
@@ -330,6 +687,35 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
         : { ...prev, selectedTrackId: trackId, selectedClipId: null },
     )
   }, [])
+
+  const selectClip = useCallback((trackId: string, clipId: string | null) => {
+    setUi((prev) =>
+      prev.selectedTrackId === trackId && prev.selectedClipId === clipId
+        ? prev
+        : { ...prev, selectedTrackId: trackId, selectedClipId: clipId },
+    )
+  }, [])
+
+  const deleteSelectedClip = useCallback(() => {
+    const targetClipId = resolvedUi.selectedClipId
+    if (!targetClipId || isReadOnlyRef.current || transport.getSnapshot().isInputLocked) {
+      return
+    }
+    const currentProject = projectRef.current
+    const ownerTrack = currentProject.tracks.find((track) =>
+      track.clips.some((clip) => clip.id === targetClipId),
+    )
+    if (!ownerTrack) {
+      setUi((prev) => ({ ...prev, selectedClipId: null, activeModal: 'none' }))
+      return
+    }
+    deleteClip(currentProject.id, ownerTrack.id, targetClipId)
+    setUi((prev) => ({
+      ...prev,
+      selectedClipId: null,
+      activeModal: prev.activeModal === 'deleteClip' ? 'none' : prev.activeModal,
+    }))
+  }, [resolvedUi.selectedClipId, transport, deleteClip])
 
   const setPxPerBeat = useCallback((nextPx: number) => {
     const clamped = Math.min(MAX_PX_PER_BEAT, Math.max(MIN_PX_PER_BEAT, Math.round(nextPx)))
@@ -417,6 +803,9 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       rewind,
       toggleRecord,
       toggleMetronome,
+      toggleCountIn,
+      cancelCountIn,
+      subscribeMicLevel,
       resumeAudio,
       triggerKeyNoteOn,
       triggerKeyNoteOff,
@@ -424,6 +813,8 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       getAssetPeaks,
       seek,
       selectTrack,
+      selectClip,
+      deleteSelectedClip,
       setPxPerBeat,
       toggleDock,
       setActiveDockTab,
@@ -444,6 +835,9 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       rewind,
       toggleRecord,
       toggleMetronome,
+      toggleCountIn,
+      cancelCountIn,
+      subscribeMicLevel,
       resumeAudio,
       triggerKeyNoteOn,
       triggerKeyNoteOff,
@@ -451,6 +845,8 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       getAssetPeaks,
       seek,
       selectTrack,
+      selectClip,
+      deleteSelectedClip,
       setPxPerBeat,
       toggleDock,
       setActiveDockTab,

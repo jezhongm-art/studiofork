@@ -8,7 +8,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react'
-import { useEffect, useRef, type ComponentType } from 'react'
+import { useEffect, useRef, useSyncExternalStore, type ComponentType } from 'react'
 import { isTrackAudible } from '../../domain/audible.ts'
 import { useProjects } from '../../state/projectsContext.ts'
 import { useStudioSession } from '../../state/studioSessionContext.ts'
@@ -148,8 +148,16 @@ export function BottomDock() {
 }
 
 export function TrackDetailSheet() {
-  const { toggleMute, toggleSolo, toggleArm, setTrackVolume, setTrackPan } = useProjects()
-  const { project, ui, setMobileOverlay } = useStudioSession()
+  const { toggleMute, toggleSolo, toggleArm, setTrackVolume, setTrackPan, isReadOnly } =
+    useProjects()
+  const { project, transport, ui, setMobileOverlay } = useStudioSession()
+
+  const snapshot = useSyncExternalStore(
+    transport.subscribe,
+    transport.getSnapshot,
+    transport.getSnapshot,
+  )
+  const isInputLocked = snapshot.isInputLocked
 
   const closeBtnRef = useRef<HTMLButtonElement>(null)
   const previousFocusRef = useRef<HTMLElement | null>(null)
@@ -230,8 +238,20 @@ export function TrackDetailSheet() {
           <button
             type="button"
             className={`${styles.sheetToggleBtn} ${track.armed ? styles.armActive : ''}`}
+            disabled={track.kind !== 'audio' || isReadOnly || isInputLocked}
+            title={
+              track.kind !== 'audio'
+                ? 'MIDI / Drum 録音は M2 対応予定です'
+                : isReadOnly
+                  ? '読み取り専用モード中は録音待機できません'
+                  : '録音待機（Audio トラック単一排他）'
+            }
             onClick={() => toggleArm(project.id, track.id)}
-            aria-label={`${track.name} の録音待機（Arm）を切替`}
+            aria-label={
+              track.kind !== 'audio'
+                ? `${track.name} は録音非対応（MIDI録音はM2予定）`
+                : `${track.name} の録音待機（Arm）を切替`
+            }
             aria-pressed={track.armed}
           >
             R (Arm)

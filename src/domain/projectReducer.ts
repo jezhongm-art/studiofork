@@ -99,6 +99,13 @@ export type ProjectAction =
       readonly now: number
     }
   | {
+      readonly type: 'DELETE_CLIP'
+      readonly projectId: string
+      readonly trackId: string
+      readonly clipId: string
+      readonly now: number
+    }
+  | {
       readonly type: 'CREATE_PATTERN_CLIP'
       readonly projectId: string
       readonly trackId: string
@@ -226,10 +233,23 @@ export function projectReducer(
       }))
 
     case 'TOGGLE_ARM':
-      return updateTrack(state, action.projectId, action.trackId, action.now, (track) => ({
-        ...track,
-        armed: !track.armed,
-      }))
+      return updateProject(state, action.projectId, action.now, (project) => {
+        const target = project.tracks.find((track) => track.id === action.trackId)
+        if (!target || target.kind !== 'audio') {
+          return project
+        }
+        const nextArmed = !target.armed
+        let changed = false
+        const tracks = project.tracks.map((track) => {
+          const desired = track.id === action.trackId ? nextArmed : false
+          if (track.armed === desired) {
+            return track
+          }
+          changed = true
+          return { ...track, armed: desired }
+        })
+        return changed ? { ...project, tracks } : project
+      })
 
     case 'SET_TRACK_VOLUME': {
       const clamped = Number.isFinite(action.volume)
@@ -305,6 +325,18 @@ export function projectReducer(
           }
         }
         return project
+      })
+
+    case 'DELETE_CLIP':
+      return updateTrack(state, action.projectId, action.trackId, action.now, (track) => {
+        const nextClips = track.clips.filter((clip) => clip.id !== action.clipId)
+        if (nextClips.length === track.clips.length) {
+          return track
+        }
+        return {
+          ...track,
+          clips: nextClips,
+        }
       })
 
     case 'CREATE_PATTERN_CLIP':

@@ -225,8 +225,13 @@
   border-color: var(--border-strong);
 }
 
-.controlToggle:active {
+.controlToggle:active:not(:disabled) {
   transform: translateY(0.5px);
+}
+
+.controlToggle:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 
 .muteActive {
@@ -359,6 +364,14 @@
   border: 1px solid color-mix(in srgb, var(--clip-color, #38bdf8) 55%, transparent);
   border-top: 2px solid var(--clip-color, #38bdf8);
   pointer-events: auto;
+  cursor: pointer;
+}
+
+.clipSelected {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: -1px;
+  border-color: var(--accent-primary);
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.25);
 }
 
 .clipHeader {

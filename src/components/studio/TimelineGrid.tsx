@@ -1,5 +1,5 @@
 import { AudioWaveform, Drum, Music2, Plus } from 'lucide-react'
-import { useEffect, useMemo, useRef, type MouseEvent } from 'react'
+import { useEffect, useMemo, useRef, useSyncExternalStore, type MouseEvent } from 'react'
 import { isTrackAudible } from '../../domain/audible.ts'
 import {
   getEffectiveClipDurationTicks,
@@ -120,7 +120,7 @@ function ClipVisual({
 }
 
 export function TimelineGrid() {
-  const { toggleMute, toggleSolo, toggleArm, setTrackVolume } = useProjects()
+  const { toggleMute, toggleSolo, toggleArm, setTrackVolume, isReadOnly } = useProjects()
   const {
     project,
     transport,
@@ -128,9 +128,17 @@ export function TimelineGrid() {
     getAssetPeaks,
     seek,
     selectTrack,
+    selectClip,
     setMobileOverlay,
     openModal,
   } = useStudioSession()
+
+  const snapshot = useSyncExternalStore(
+    transport.subscribe,
+    transport.getSnapshot,
+    transport.getSnapshot,
+  )
+  const isInputLocked = snapshot.isInputLocked
 
   const playheadRef = useRef<HTMLDivElement>(null)
 
@@ -315,8 +323,20 @@ export function TimelineGrid() {
                       className={`${styles.controlToggle} ${styles.armBtn} ${
                         track.armed ? styles.armActive : ''
                       }`}
+                      disabled={track.kind !== 'audio' || isReadOnly || isInputLocked}
+                      title={
+                        track.kind !== 'audio'
+                          ? 'MIDI / Drum 録音は M2 対応予定です'
+                          : isReadOnly
+                            ? '読み取り専用モード中は録音待機できません'
+                            : '録音待機（Audio トラック単一排他）'
+                      }
                       onClick={() => toggleArm(project.id, track.id)}
-                      aria-label={`${track.name} の録音待機（Arm）を切替`}
+                      aria-label={
+                        track.kind !== 'audio'
+                          ? `${track.name} は録音非対応（MIDI録音はM2予定）`
+                          : `${track.name} の録音待機（Arm）を切替`
+                      }
                       aria-pressed={track.armed}
                     >
                       R
@@ -360,16 +380,34 @@ export function TimelineGrid() {
                     clip.kind === 'audio' &&
                     clip.recordedBpm !== undefined &&
                     clip.recordedBpm !== project.bpm
+                  const isSelected = ui.selectedClipId === clip.id
                   return (
                     <div
                       key={clip.id}
-                      className={styles.clip}
+                      data-clip-id={clip.id}
+                      data-selected={isSelected ? 'true' : undefined}
+                      role="button"
+                      tabIndex={0}
+                      className={`${styles.clip} ${isSelected ? styles.clipSelected : ''}`}
                       style={{
                         left: `${leftPx}px`,
                         width: `${widthPx}px`,
                         ['--clip-color' as string]: track.color,
                       }}
                       title={`${clip.name} (${clip.kind})`}
+                      aria-label={`${clip.name} クリップを選択`}
+                      aria-pressed={isSelected}
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        selectClip(track.id, clip.id)
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault()
+                          event.stopPropagation()
+                          selectClip(track.id, clip.id)
+                        }
+                      }}
                     >
                       <div className={styles.clipHeader}>
                         <span className={styles.clipName}>{clip.name}</span>

@@ -31,11 +31,7 @@ export function LoopsTab() {
     transport.getSnapshot,
     transport.getSnapshot,
   )
-  const isInputLocked =
-    snapshot.phase === 'preparingMic' ||
-    snapshot.phase === 'countIn' ||
-    snapshot.phase === 'recording' ||
-    snapshot.phase === 'committing'
+  const isInputLocked = snapshot.isInputLocked
   const addDisabled = isReadOnly || isInputLocked
 
   const [category, setCategory] = useState<CategoryFilter>('All')
