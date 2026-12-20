@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from 'react'
 import { forkProject } from '../domain/fork.ts'
+import type { TrackFxPatch } from '../domain/fx.ts'
 import { initialProjectsState, projectReducer } from '../domain/projectReducer.ts'
 import {
   createBlankProject,
@@ -302,6 +303,14 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
     [],
   )
 
+  const updateTrackFx = useCallback(
+    (projectId: string, trackId: string, patch: TrackFxPatch) => {
+      if (readOnlyRef.current) return
+      dispatch({ type: 'UPDATE_TRACK_FX', projectId, trackId, patch, now: Date.now() })
+    },
+    [],
+  )
+
   const setBpm = useCallback((projectId: string, bpm: number) => {
     if (readOnlyRef.current) return
     dispatch({ type: 'SET_BPM', projectId, bpm, now: Date.now() })
@@ -426,6 +435,7 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
       setTrackVolume,
       setTrackPan,
       toggleTrackFx,
+      updateTrackFx,
       setBpm,
       setLoop,
       addClip,
@@ -450,6 +460,7 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
       setTrackVolume,
       setTrackPan,
       toggleTrackFx,
+      updateTrackFx,
       setBpm,
       setLoop,
       addClip,

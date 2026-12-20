@@ -9,6 +9,7 @@ import {
   type StorageLike,
   type Track,
 } from '../types/studio.ts'
+import { sanitizeTrackFxSummary } from '../domain/fx.ts'
 import {
   BUILTIN_AUDIO_RECIPES,
   createSeedProjects,
@@ -161,6 +162,7 @@ function sanitizeProject(raw: unknown): Project | null {
     tracks.push({
       ...baseTrack,
       armed,
+      fx: sanitizeTrackFxSummary(rawTrack.fx),
       clips,
     })
   }

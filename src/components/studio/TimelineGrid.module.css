@@ -315,6 +315,46 @@
   font-size: 0.6875rem;
   color: var(--text-muted);
   text-align: right;
+  flex-shrink: 0;
+}
+
+.desktopFxBadges {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.fxBadgeBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 2px;
+  border: 1px solid var(--border-default);
+  background-color: var(--bg-canvas);
+  color: var(--text-muted);
+  font-size: 0.6rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.fxBadgeBtn:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.fxBadgeActive {
+  background-color: var(--accent-primary-soft);
+  border-color: var(--accent-primary);
+  color: var(--accent-primary);
+}
+
+.apBadgeActive {
+  background-color: var(--status-ok-soft);
+  border-color: var(--status-ok);
+  color: var(--status-ok);
 }
 
 .trackLane {

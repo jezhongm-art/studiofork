@@ -10,10 +10,12 @@ import {
 } from 'lucide-react'
 import { useEffect, useRef, useSyncExternalStore, type ComponentType } from 'react'
 import { isTrackAudible } from '../../domain/audible.ts'
+import { isTrackFxNeutral } from '../../domain/fx.ts'
 import { useProjects } from '../../state/projectsContext.ts'
 import { useStudioSession } from '../../state/studioSessionContext.ts'
 import type { DockTab } from '../../types/studio.ts'
 import styles from './BottomDock.module.css'
+import { FxAutoPitchPanel } from './dock/FxAutoPitchPanel.tsx'
 import { InstrumentPanel } from './dock/InstrumentPanel.tsx'
 import { MixerPanel } from './dock/MixerPanel.tsx'
 import { SequencerPanel } from './dock/SequencerPanel.tsx'
@@ -138,8 +140,8 @@ export function BottomDock() {
         >
           {ui.activeDockTab === 'instrument' && <InstrumentPanel />}
           {ui.activeDockTab === 'sequencer' && <SequencerPanel />}
-          {ui.activeDockTab === 'fx' && <Tier2PreviewPanel mode="fx" />}
-          {ui.activeDockTab === 'ai' && <Tier2PreviewPanel mode="ai" />}
+          {ui.activeDockTab === 'fx' && <FxAutoPitchPanel />}
+          {ui.activeDockTab === 'ai' && <Tier2PreviewPanel />}
           {ui.activeDockTab === 'mixer' && <MixerPanel />}
         </div>
       )}
@@ -150,7 +152,8 @@ export function BottomDock() {
 export function TrackDetailSheet() {
   const { toggleMute, toggleSolo, toggleArm, setTrackVolume, setTrackPan, isReadOnly } =
     useProjects()
-  const { project, transport, ui, setMobileOverlay } = useStudioSession()
+  const { project, transport, ui, autoPitchStatusByTrack, openTrackFx, setMobileOverlay } =
+    useStudioSession()
 
   const snapshot = useSyncExternalStore(
     transport.subscribe,
@@ -291,6 +294,32 @@ export function TrackDetailSheet() {
             aria-label={`${track.name} のパン`}
           />
         </label>
+
+        <div className={styles.sheetFxRow}>
+          <div className={styles.sheetFxMeta}>
+            <span className={styles.sheetFxLabel}>FX / AutoPitch</span>
+            <span className={styles.sheetFxStatus}>
+              FX: {!isTrackFxNeutral(track.fx) ? 'ON' : 'OFF'} · AP:{' '}
+              {track.kind !== 'audio'
+                ? '非対応'
+                : track.fx.autoPitchEnabled
+                  ? autoPitchStatusByTrack[track.id] === 'processing'
+                    ? '補正中'
+                    : autoPitchStatusByTrack[track.id] === 'unsupported-length'
+                      ? '90秒超'
+                      : 'ON'
+                  : 'OFF'}
+            </span>
+          </div>
+          <button
+            type="button"
+            className={styles.sheetFxJumpBtn}
+            onClick={() => openTrackFx(track.id)}
+            aria-label={`${track.name} の FX・AutoPitch を開く`}
+          >
+            FX / AP 編集
+          </button>
+        </div>
       </div>
     </section>
   )

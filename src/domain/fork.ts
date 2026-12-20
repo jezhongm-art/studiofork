@@ -51,6 +51,10 @@ function cloneTrack(track: Track): Track {
     fx: {
       fxEnabled: track.fx.fxEnabled,
       autoPitchEnabled: track.fx.autoPitchEnabled,
+      ...(track.fx.eq ? { eq: { ...track.fx.eq } } : {}),
+      ...(track.fx.compressor ? { compressor: { ...track.fx.compressor } } : {}),
+      ...(track.fx.amp ? { amp: { ...track.fx.amp } } : {}),
+      ...(track.fx.autoPitch ? { autoPitch: { ...track.fx.autoPitch } } : {}),
     },
     clips: track.clips.map(cloneClip),
   }

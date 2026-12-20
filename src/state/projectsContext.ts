@@ -1,4 +1,5 @@
 import { createContext, useContext } from 'react'
+import type { TrackFxPatch } from '../domain/fx.ts'
 import type {
   Clip,
   LoopRange,
@@ -33,6 +34,11 @@ export interface ProjectsContextValue {
     projectId: string,
     trackId: string,
     key: 'fxEnabled' | 'autoPitchEnabled',
+  ) => void
+  readonly updateTrackFx: (
+    projectId: string,
+    trackId: string,
+    patch: TrackFxPatch,
   ) => void
   readonly setBpm: (projectId: string, bpm: number) => void
   readonly setLoop: (projectId: string, loop: LoopRange) => void

@@ -15,6 +15,7 @@ import {
   MIN_CLIP_TICKS,
   type ActiveModal,
   type AssetPeaksResult,
+  type AutoPitchTrackStatus,
   type Clip,
   type DockTab,
   type DrawerTab,
@@ -89,6 +90,9 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
   const wasPlayingRef = useRef(false)
 
   const [peaksMap, setPeaksMap] = useState<Readonly<Record<string, AssetPeaksResult>>>({})
+  const [autoPitchStatusByTrack, setAutoPitchStatusByTrack] = useState<
+    Readonly<Record<string, AutoPitchTrackStatus>>
+  >({})
 
   const [ui, setUi] = useState<StudioUiState>(() => ({
     selectedTrackId: project.tracks[0]?.id ?? null,
@@ -448,7 +452,24 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
 
   // Unmount cleanup: invalidate session generation & synchronously release mic tracks ONLY (never commit async on unmount)
   useEffect(() => {
+    const unsubAutoPitch = audioEngine.subscribeAutoPitchStatus((statusMap) => {
+      setAutoPitchStatusByTrack((prev) => {
+        const next: Record<string, AutoPitchTrackStatus> = {}
+        let changed = false
+        for (const [trackId, status] of statusMap.entries()) {
+          next[trackId] = status
+          if (prev[trackId] !== status) {
+            changed = true
+          }
+        }
+        if (!changed && Object.keys(prev).length === Object.keys(next).length) {
+          return prev
+        }
+        return next
+      })
+    })
     return () => {
+      unsubAutoPitch()
       sessionGenRef.current += 1
       clearCountInTimer()
       clearRecordingRefs()
@@ -740,6 +761,18 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
     setUi((prev) => ({ ...prev, activeDockTab: tab, dockOpen: true }))
   }, [])
 
+  const openTrackFx = useCallback((trackId: string) => {
+    const isMobile =
+      typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches
+    setUi((prev) => ({
+      ...prev,
+      selectedTrackId: trackId,
+      activeDockTab: 'fx',
+      dockOpen: true,
+      ...(isMobile ? { mobileOverlay: 'dock' as const } : {}),
+    }))
+  }, [])
+
   const toggleDrawer = useCallback((tab?: DrawerTab) => {
     setUi((prev) => {
       if (tab) {
@@ -811,6 +844,8 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       triggerKeyNoteOff,
       triggerPad,
       getAssetPeaks,
+      autoPitchStatusByTrack,
+      openTrackFx,
       seek,
       selectTrack,
       selectClip,
@@ -843,6 +878,8 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       triggerKeyNoteOff,
       triggerPad,
       getAssetPeaks,
+      autoPitchStatusByTrack,
+      openTrackFx,
       seek,
       selectTrack,
       selectClip,

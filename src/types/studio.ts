@@ -58,10 +58,48 @@ export interface Clip {
   readonly sourceBpm?: number // デモ audio / MOCK_LOOPS の原曲 BPM (playbackRate 追従用)
 }
 
-/** Tier 2 FX / AutoPitch 用の最小トグル状態（詳細 DSP パラメータ群は M2+ へ送る） */
+export type AutoPitchScale = 'chromatic' | 'major' | 'minor' | 'minor_pentatonic'
+
+export interface TrackEqParams {
+  readonly enabled: boolean
+  readonly lowDb: number // -24 .. +24 (120Hz Low Shelf)
+  readonly midDb: number // -24 .. +24 (1kHz Peaking, Q=1.0)
+  readonly highDb: number // -24 .. +24 (6kHz High Shelf)
+}
+
+export interface TrackCompressorParams {
+  readonly enabled: boolean
+  readonly thresholdDb: number // -60 .. 0
+  readonly ratio: number // 1 .. 20
+}
+
+export interface TrackAmpParams {
+  readonly enabled: boolean
+  readonly drive: number // 0 .. 100
+  readonly tone: number // 0 .. 100
+}
+
+export interface TrackAutoPitchParams {
+  readonly key: number // 0..11 (C..B, default 0)
+  readonly scale: AutoPitchScale // default 'chromatic'
+  readonly amount: number // 0..100 (default 50)
+}
+
+export type AutoPitchTrackStatus =
+  | 'idle'
+  | 'processing'
+  | 'ready'
+  | 'unsupported-length'
+  | 'error'
+
+/** FX / AutoPitch 設定（M2 Phase 1 で詳細 DSP パラメータを optional 拡張） */
 export interface TrackFxSummary {
   readonly fxEnabled: boolean
   readonly autoPitchEnabled: boolean
+  readonly eq?: TrackEqParams
+  readonly compressor?: TrackCompressorParams
+  readonly amp?: TrackAmpParams
+  readonly autoPitch?: TrackAutoPitchParams
 }
 
 export interface Track {
@@ -197,6 +235,9 @@ export interface AudioEnginePort {
   triggerKeyNoteOff(noteId: string): void
   triggerPad(padIndex: number, velocity?: number): void
   playCountInClick(isAccent: boolean): void
+  subscribeAutoPitchStatus(
+    listener: (statuses: ReadonlyMap<string, AutoPitchTrackStatus>) => void,
+  ): () => void
   dispose(): void
 }
 

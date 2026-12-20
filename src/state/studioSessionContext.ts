@@ -3,6 +3,7 @@ import type {
   ActiveModal,
   AssetPeaksResult,
   AudioTransportPort,
+  AutoPitchTrackStatus,
   DockTab,
   DrawerTab,
   MobileOverlay,
@@ -28,6 +29,8 @@ export interface StudioSessionContextValue {
   readonly triggerKeyNoteOff: (noteId: string) => void
   readonly triggerPad: (padIndex: number, velocity?: number) => void
   readonly getAssetPeaks: (assetId: string | null) => AssetPeaksResult
+  readonly autoPitchStatusByTrack: Readonly<Record<string, AutoPitchTrackStatus>>
+  readonly openTrackFx: (trackId: string) => void
   readonly seek: (tick: Tick) => void
   readonly selectTrack: (trackId: string | null) => void
   readonly selectClip: (trackId: string, clipId: string | null) => void

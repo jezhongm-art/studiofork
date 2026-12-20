@@ -1,4 +1,30 @@
 import { isTrackAudible } from '../domain/audible.ts'
+import { buildAutoPitchCacheKey } from '../domain/autoPitchDsp.ts'
+import {
+  AMP_CAB_Q,
+  AMP_HPF_HZ,
+  AMP_HPF_Q,
+  COMP_ATTACK_SEC,
+  COMP_KNEE_DB,
+  COMP_RELEASE_SEC,
+  computeAmpCabinetCutoffHz,
+  computeAmpMakeupGain,
+  computeAmpPreGain,
+  computeCompressorMakeupGain,
+  computeFxTopologyKey,
+  createGuitarAmpCurve,
+  EQ_HIGH_HZ,
+  EQ_LOW_HZ,
+  EQ_MID_HZ,
+  EQ_MID_Q,
+  isAmpActive,
+  isCompressorActive,
+  isEqActive,
+  resolveTrackAmpParams,
+  resolveTrackAutoPitchParams,
+  resolveTrackCompressorParams,
+  resolveTrackEqParams,
+} from '../domain/fx.ts'
 import {
   clampBpm,
   clampTick,
@@ -18,9 +44,12 @@ import {
   type Project,
   type StudioTransportSnapshot,
   type Tick,
+  type Track,
+  type TrackFxSummary,
   type TransportPhase,
   type TransportPort,
 } from '../types/studio.ts'
+import { createAutoPitchClient } from './autoPitchClient.ts'
 import { collectScheduledEvents, type AudioScheduledEvent } from './scheduler.ts'
 import {
   createPolyVoicePool,
@@ -36,15 +65,59 @@ const TAB_LAG_RESYNC_SEC = 0.25
 const STALL_PROBE_MS = 500
 const PARAM_TIME_CONSTANT_SEC = 0.015
 const CANCEL_FADE_SEC = 0.005
+const FX_CROSSFADE_SEC = 0.015
+const FX_COMP_DIP_HALF_SEC = 0.005
+const FX_DRAIN_MS = 30
+const HOTSWAP_LEAD_SEC = 0.005
+const HOTSWAP_FADE_SEC = 0.012
+const HOTSWAP_MIN_REMAINING_SEC = 0.03
+
+interface FxBranch {
+  readonly topologyKey: string
+  readonly hasComp: boolean
+  readonly branchGain: GainNode
+  readonly eqLow: BiquadFilterNode | null
+  readonly eqMid: BiquadFilterNode | null
+  readonly eqHigh: BiquadFilterNode | null
+  readonly comp: DynamicsCompressorNode | null
+  readonly compMakeup: GainNode | null
+  readonly ampHpf: BiquadFilterNode | null
+  readonly ampPreGain: GainNode | null
+  readonly ampShaper: WaveShaperNode | null
+  readonly ampCab: BiquadFilterNode | null
+  readonly ampMakeup: GainNode | null
+  readonly allNodes: AudioNode[]
+}
+
+interface DrainingBranch {
+  readonly nodes: AudioNode[]
+  timerId: number
+}
 
 interface TrackBus {
+  readonly fxInput: GainNode
+  readonly fxOutput: GainNode
   readonly gain: GainNode
   readonly panner: StereoPannerNode
+  activeBranch: FxBranch
+  readonly drainingBranches: Set<DrainingBranch>
+  lastMixKey: string
+  lastFxRef: TrackFxSummary | null
+  lastAutoPitchEnabled: boolean
+  lastAutoPitchKey: string
 }
 
 interface ActiveAudioSource {
   readonly source: AudioBufferSourceNode
   readonly gain: GainNode
+  readonly trackId: string
+  readonly clipId: string
+  readonly assetId: string
+  readonly clipStartAudioSec: number
+  readonly baseOffsetSec: number
+  readonly playbackRate: number
+  readonly endAudioSec: number
+  readonly appliedCacheKey: string | null
 }
 
 export interface CreateWebAudioEngineOptions {
@@ -88,6 +161,19 @@ export function createWebAudioEngine({
   const activeAudioSources = new Set<ActiveAudioSource>()
   const missingLoggedAssets = new Set<string>()
   const preloadedAssets = new Set<string>()
+  let lastProjectId = initialProject.id
+
+  const autoPitchClient = createAutoPitchClient({
+    getProtectedCacheKeys: () => {
+      const protectedKeys = new Set<string>()
+      for (const entry of activeAudioSources) {
+        if (entry.appliedCacheKey) {
+          protectedKeys.add(entry.appliedCacheKey)
+        }
+      }
+      return protectedKeys
+    },
+  })
 
   // Clock anchor (AudioContext.currentTime single source of truth when active)
   let anchorTick: Tick = 0
@@ -169,7 +255,370 @@ export function createWebAudioEngine({
     emitSnapshot()
   }
 
+  function disconnectNodes(nodes: readonly AudioNode[]): void {
+    for (const node of nodes) {
+      try {
+        node.disconnect()
+      } catch {
+        // ignore already disconnected nodes
+      }
+    }
+  }
+
+  function createFxBranch(audioCtx: AudioContext, fx: TrackFxSummary, targetOutput: AudioNode): FxBranch {
+    const eqActive = isEqActive(fx)
+    const compActive = isCompressorActive(fx)
+    const ampActive = isAmpActive(fx)
+    const topologyKey = computeFxTopologyKey(fx)
+    const now = audioCtx.currentTime
+
+    const branchGain = audioCtx.createGain()
+    branchGain.gain.setValueAtTime(1, now)
+    const allNodes: AudioNode[] = [branchGain]
+    let head: AudioNode = branchGain
+
+    let eqLow: BiquadFilterNode | null = null
+    let eqMid: BiquadFilterNode | null = null
+    let eqHigh: BiquadFilterNode | null = null
+    if (eqActive) {
+      const eq = resolveTrackEqParams(fx)
+      eqLow = audioCtx.createBiquadFilter()
+      eqLow.type = 'lowshelf'
+      eqLow.frequency.setValueAtTime(EQ_LOW_HZ, now)
+      eqLow.gain.setValueAtTime(eq.lowDb, now)
+
+      eqMid = audioCtx.createBiquadFilter()
+      eqMid.type = 'peaking'
+      eqMid.frequency.setValueAtTime(EQ_MID_HZ, now)
+      eqMid.Q.setValueAtTime(EQ_MID_Q, now)
+      eqMid.gain.setValueAtTime(eq.midDb, now)
+
+      eqHigh = audioCtx.createBiquadFilter()
+      eqHigh.type = 'highshelf'
+      eqHigh.frequency.setValueAtTime(EQ_HIGH_HZ, now)
+      eqHigh.gain.setValueAtTime(eq.highDb, now)
+
+      head.connect(eqLow)
+      eqLow.connect(eqMid)
+      eqMid.connect(eqHigh)
+      head = eqHigh
+      allNodes.push(eqLow, eqMid, eqHigh)
+    }
+
+    let comp: DynamicsCompressorNode | null = null
+    let compMakeup: GainNode | null = null
+    if (compActive) {
+      const c = resolveTrackCompressorParams(fx)
+      comp = audioCtx.createDynamicsCompressor()
+      comp.threshold.setValueAtTime(c.thresholdDb, now)
+      comp.ratio.setValueAtTime(c.ratio, now)
+      comp.knee.setValueAtTime(COMP_KNEE_DB, now)
+      comp.attack.setValueAtTime(COMP_ATTACK_SEC, now)
+      comp.release.setValueAtTime(COMP_RELEASE_SEC, now)
+
+      compMakeup = audioCtx.createGain()
+      compMakeup.gain.setValueAtTime(computeCompressorMakeupGain(c.thresholdDb, c.ratio), now)
+
+      head.connect(comp)
+      comp.connect(compMakeup)
+      head = compMakeup
+      allNodes.push(comp, compMakeup)
+    }
+
+    let ampHpf: BiquadFilterNode | null = null
+    let ampPreGain: GainNode | null = null
+    let ampShaper: WaveShaperNode | null = null
+    let ampCab: BiquadFilterNode | null = null
+    let ampMakeup: GainNode | null = null
+    if (ampActive) {
+      const a = resolveTrackAmpParams(fx)
+      ampHpf = audioCtx.createBiquadFilter()
+      ampHpf.type = 'highpass'
+      ampHpf.frequency.setValueAtTime(AMP_HPF_HZ, now)
+      ampHpf.Q.setValueAtTime(AMP_HPF_Q, now)
+
+      ampPreGain = audioCtx.createGain()
+      ampPreGain.gain.setValueAtTime(computeAmpPreGain(a.drive), now)
+
+      ampShaper = audioCtx.createWaveShaper()
+      ampShaper.curve = createGuitarAmpCurve(a.drive)
+      ampShaper.oversample = '2x'
+
+      ampCab = audioCtx.createBiquadFilter()
+      ampCab.type = 'lowpass'
+      ampCab.frequency.setValueAtTime(computeAmpCabinetCutoffHz(a.tone), now)
+      ampCab.Q.setValueAtTime(AMP_CAB_Q, now)
+
+      ampMakeup = audioCtx.createGain()
+      ampMakeup.gain.setValueAtTime(computeAmpMakeupGain(a.drive), now)
+
+      head.connect(ampHpf)
+      ampHpf.connect(ampPreGain)
+      ampPreGain.connect(ampShaper)
+      ampShaper.connect(ampCab)
+      ampCab.connect(ampMakeup)
+      head = ampMakeup
+      allNodes.push(ampHpf, ampPreGain, ampShaper, ampCab, ampMakeup)
+    }
+
+    head.connect(targetOutput)
+
+    return {
+      topologyKey,
+      hasComp: compActive,
+      branchGain,
+      eqLow,
+      eqMid,
+      eqHigh,
+      comp,
+      compMakeup,
+      ampHpf,
+      ampPreGain,
+      ampShaper,
+      ampCab,
+      ampMakeup,
+      allNodes,
+    }
+  }
+
+  function updateFxBranchParams(audioCtx: AudioContext, branch: FxBranch, fx: TrackFxSummary): void {
+    const now = audioCtx.currentTime
+    if (branch.eqLow && branch.eqMid && branch.eqHigh) {
+      const eq = resolveTrackEqParams(fx)
+      branch.eqLow.gain.setTargetAtTime(eq.lowDb, now, PARAM_TIME_CONSTANT_SEC)
+      branch.eqMid.gain.setTargetAtTime(eq.midDb, now, PARAM_TIME_CONSTANT_SEC)
+      branch.eqHigh.gain.setTargetAtTime(eq.highDb, now, PARAM_TIME_CONSTANT_SEC)
+    }
+    if (branch.comp && branch.compMakeup) {
+      const c = resolveTrackCompressorParams(fx)
+      branch.comp.threshold.setTargetAtTime(c.thresholdDb, now, PARAM_TIME_CONSTANT_SEC)
+      branch.comp.ratio.setTargetAtTime(c.ratio, now, PARAM_TIME_CONSTANT_SEC)
+      branch.compMakeup.gain.setTargetAtTime(
+        computeCompressorMakeupGain(c.thresholdDb, c.ratio),
+        now,
+        PARAM_TIME_CONSTANT_SEC,
+      )
+    }
+    if (branch.ampPreGain && branch.ampShaper && branch.ampCab && branch.ampMakeup) {
+      const a = resolveTrackAmpParams(fx)
+      branch.ampPreGain.gain.setTargetAtTime(computeAmpPreGain(a.drive), now, PARAM_TIME_CONSTANT_SEC)
+      branch.ampShaper.curve = createGuitarAmpCurve(a.drive)
+      branch.ampCab.frequency.setTargetAtTime(
+        computeAmpCabinetCutoffHz(a.tone),
+        now,
+        PARAM_TIME_CONSTANT_SEC,
+      )
+      branch.ampMakeup.gain.setTargetAtTime(
+        computeAmpMakeupGain(a.drive),
+        now,
+        PARAM_TIME_CONSTANT_SEC,
+      )
+    }
+  }
+
+  function syncTrackBusFx(audioCtx: AudioContext, bus: TrackBus, fx: TrackFxSummary): void {
+    if (bus.lastFxRef === fx) {
+      return
+    }
+    bus.lastFxRef = fx
+    const nextTopologyKey = computeFxTopologyKey(fx)
+    if (nextTopologyKey === bus.activeBranch.topologyKey) {
+      updateFxBranchParams(audioCtx, bus.activeBranch, fx)
+      return
+    }
+
+    // Ping-pong shadow branch switch to avoid clicks and comb filtering across comp latency (~6ms)
+    const now = audioCtx.currentTime
+    const oldBranch = bus.activeBranch
+    const newBranch = createFxBranch(audioCtx, fx, bus.fxOutput)
+    const compChanged = oldBranch.hasComp !== newBranch.hasComp
+
+    bus.fxInput.connect(newBranch.branchGain)
+    oldBranch.branchGain.gain.cancelScheduledValues(now)
+    oldBranch.branchGain.gain.setValueAtTime(Math.max(0, oldBranch.branchGain.gain.value), now)
+    newBranch.branchGain.gain.cancelScheduledValues(now)
+    newBranch.branchGain.gain.setValueAtTime(0, now)
+
+    if (compChanged) {
+      // 10ms time-separated micro-dip: old 1->0 (0..5ms), new 0->1 (5..10ms)
+      oldBranch.branchGain.gain.linearRampToValueAtTime(0, now + FX_COMP_DIP_HALF_SEC)
+      newBranch.branchGain.gain.setValueAtTime(0, now + FX_COMP_DIP_HALF_SEC)
+      newBranch.branchGain.gain.linearRampToValueAtTime(1, now + FX_COMP_DIP_HALF_SEC * 2)
+    } else {
+      // 15ms parallel crossfade
+      oldBranch.branchGain.gain.linearRampToValueAtTime(0, now + FX_CROSSFADE_SEC)
+      newBranch.branchGain.gain.linearRampToValueAtTime(1, now + FX_CROSSFADE_SEC)
+    }
+
+    bus.activeBranch = newBranch
+    const draining: DrainingBranch = {
+      nodes: oldBranch.allNodes,
+      timerId: 0,
+    }
+    draining.timerId = globalThis.setTimeout(() => {
+      bus.drainingBranches.delete(draining)
+      try {
+        bus.fxInput.disconnect(oldBranch.branchGain)
+      } catch {
+        // ignore
+      }
+      disconnectNodes(draining.nodes)
+    }, FX_DRAIN_MS)
+    bus.drainingBranches.add(draining)
+  }
+
+  function disposeTrackBus(bus: TrackBus): void {
+    for (const draining of bus.drainingBranches) {
+      globalThis.clearTimeout(draining.timerId)
+      disconnectNodes(draining.nodes)
+    }
+    bus.drainingBranches.clear()
+    disconnectNodes(bus.activeBranch.allNodes)
+    disconnectNodes([bus.fxInput, bus.fxOutput, bus.gain, bus.panner])
+  }
+
+  function hotSwapActiveSources(
+    audioCtx: AudioContext,
+    trackId: string,
+    assetId: string,
+    nextBuffer: AudioBuffer,
+    appliedCacheKey: string | null,
+  ): void {
+    const bus = trackBuses.get(trackId)
+    if (!bus) {
+      return
+    }
+    const now = audioCtx.currentTime
+    const startWhen = now + HOTSWAP_LEAD_SEC
+    const targets = Array.from(activeAudioSources).filter(
+      (entry) =>
+        entry.trackId === trackId &&
+        entry.assetId === assetId &&
+        entry.appliedCacheKey !== appliedCacheKey &&
+        entry.endAudioSec - startWhen > HOTSWAP_MIN_REMAINING_SEC,
+    )
+
+    for (const oldEntry of targets) {
+      const elapsedSec = startWhen - oldEntry.clipStartAudioSec
+      const curOffset = oldEntry.baseOffsetSec + elapsedSec * oldEntry.playbackRate
+      const remainingDur = oldEntry.endAudioSec - startWhen
+      const maxAvailable = Math.max(0, nextBuffer.duration - curOffset)
+      const playDurSec = Math.min(remainingDur, maxAvailable / oldEntry.playbackRate)
+      if (curOffset < 0 || playDurSec <= HOTSWAP_MIN_REMAINING_SEC) {
+        continue
+      }
+
+      const newSource = audioCtx.createBufferSource()
+      newSource.buffer = nextBuffer
+      newSource.playbackRate.setValueAtTime(oldEntry.playbackRate, startWhen)
+
+      const newGain = audioCtx.createGain()
+      newGain.gain.setValueAtTime(0, startWhen)
+      newGain.gain.linearRampToValueAtTime(1, startWhen + HOTSWAP_FADE_SEC)
+
+      newSource.connect(newGain)
+      newGain.connect(bus.fxInput)
+
+      const nextEntry: ActiveAudioSource = {
+        source: newSource,
+        gain: newGain,
+        trackId: oldEntry.trackId,
+        clipId: oldEntry.clipId,
+        assetId: oldEntry.assetId,
+        clipStartAudioSec: oldEntry.clipStartAudioSec,
+        baseOffsetSec: oldEntry.baseOffsetSec,
+        playbackRate: oldEntry.playbackRate,
+        endAudioSec: startWhen + playDurSec,
+        appliedCacheKey,
+      }
+      activeAudioSources.add(nextEntry)
+      newSource.onended = () => {
+        activeAudioSources.delete(nextEntry)
+        disconnectNodes([newSource, newGain])
+      }
+
+      // Crossfade old source down over 12ms and stop
+      try {
+        oldEntry.gain.gain.cancelScheduledValues(startWhen)
+        oldEntry.gain.gain.setValueAtTime(Math.max(0, oldEntry.gain.gain.value), startWhen)
+        oldEntry.gain.gain.linearRampToValueAtTime(0, startWhen + HOTSWAP_FADE_SEC)
+        oldEntry.source.stop(startWhen + HOTSWAP_FADE_SEC + 0.01)
+      } catch {
+        // old source may already be stopping
+      }
+
+      newSource.start(startWhen, curOffset)
+      newSource.stop(startWhen + playDurSec)
+    }
+  }
+
+  function syncTrackAutoPitch(audioCtx: AudioContext, track: Track): void {
+    const bus = trackBuses.get(track.id)
+    if (!bus) {
+      return
+    }
+    const enabled = track.kind === 'audio' && track.fx.autoPitchEnabled
+    const params = resolveTrackAutoPitchParams(track.fx)
+    const paramKey = `${params.key}|${params.scale}|${params.amount}`
+
+    if (bus.lastAutoPitchEnabled === enabled && bus.lastAutoPitchKey === paramKey) {
+      return
+    }
+    const wasEnabled = bus.lastAutoPitchEnabled
+    bus.lastAutoPitchEnabled = enabled
+    bus.lastAutoPitchKey = paramKey
+
+    if (!enabled) {
+      autoPitchClient.cancelTrack(track.id)
+      if (wasEnabled && isPlayingState()) {
+        for (const clip of track.clips) {
+          if (clip.kind !== 'audio' || !clip.assetId) continue
+          const assetId = clip.assetId
+          void assetStore.getAudioBuffer(assetId, audioCtx).then((dry) => {
+            if (dry && ctx && isPlayingState()) {
+              hotSwapActiveSources(ctx, track.id, assetId, dry, null)
+            }
+          })
+        }
+      }
+      return
+    }
+
+    const reqGen = lifecycleGen
+    for (const clip of track.clips) {
+      if (clip.kind !== 'audio' || !clip.assetId) continue
+      const assetId = clip.assetId
+      void assetStore.getAudioBuffer(assetId, audioCtx).then((dryBuffer) => {
+        if (!dryBuffer || !ctx || reqGen !== lifecycleGen) {
+          return
+        }
+        autoPitchClient.requestCorrection({
+          trackId: track.id,
+          assetId,
+          sourceBuffer: dryBuffer,
+          params,
+          ctx,
+          immediate: !wasEnabled,
+          onReady: (cacheKey, corrected, status) => {
+            if (reqGen !== lifecycleGen || !ctx || !isPlayingState()) {
+              return
+            }
+            if (status === 'ready' && corrected) {
+              hotSwapActiveSources(ctx, track.id, assetId, corrected, cacheKey)
+            } else if (status === 'unsupported-length' || status === 'error') {
+              hotSwapActiveSources(ctx, track.id, assetId, dryBuffer, null)
+            }
+          },
+        })
+      })
+    }
+  }
+
   function applyTrackBusParams(audioCtx: AudioContext, targetProject: Project): void {
+    if (lastProjectId !== targetProject.id) {
+      lastProjectId = targetProject.id
+      autoPitchClient.releaseAll()
+    }
     const now = audioCtx.currentTime
     const activeIds = new Set<string>()
     for (const track of targetProject.tracks) {
@@ -177,29 +626,51 @@ export function createWebAudioEngine({
       const audible = isTrackAudible(track, targetProject.tracks)
       const targetGain = audible ? Math.min(1, Math.max(0, track.volume)) : 0
       const targetPan = Math.min(1, Math.max(-1, track.pan))
+      const mixKey = `${targetGain.toFixed(4)}|${targetPan.toFixed(4)}`
       let bus = trackBuses.get(track.id)
       if (!bus && masterGain) {
+        const fxInput = audioCtx.createGain()
+        const fxOutput = audioCtx.createGain()
         const gain = audioCtx.createGain()
         const panner = audioCtx.createStereoPanner()
+        fxInput.gain.setValueAtTime(1, now)
+        fxOutput.gain.setValueAtTime(1, now)
         gain.gain.setValueAtTime(targetGain, now)
         panner.pan.setValueAtTime(targetPan, now)
+
+        const activeBranch = createFxBranch(audioCtx, track.fx, fxOutput)
+        fxInput.connect(activeBranch.branchGain)
+        fxOutput.connect(gain)
         gain.connect(panner)
         panner.connect(masterGain)
-        bus = { gain, panner }
+
+        bus = {
+          fxInput,
+          fxOutput,
+          gain,
+          panner,
+          activeBranch,
+          drainingBranches: new Set(),
+          lastMixKey: mixKey,
+          lastFxRef: track.fx,
+          lastAutoPitchEnabled: false,
+          lastAutoPitchKey: '',
+        }
         trackBuses.set(track.id, bus)
       } else if (bus) {
-        bus.gain.gain.setTargetAtTime(targetGain, now, PARAM_TIME_CONSTANT_SEC)
-        bus.panner.pan.setTargetAtTime(targetPan, now, PARAM_TIME_CONSTANT_SEC)
+        if (bus.lastMixKey !== mixKey) {
+          bus.lastMixKey = mixKey
+          bus.gain.gain.setTargetAtTime(targetGain, now, PARAM_TIME_CONSTANT_SEC)
+          bus.panner.pan.setTargetAtTime(targetPan, now, PARAM_TIME_CONSTANT_SEC)
+        }
+        syncTrackBusFx(audioCtx, bus, track.fx)
       }
+      syncTrackAutoPitch(audioCtx, track)
     }
     for (const [trackId, bus] of trackBuses.entries()) {
       if (!activeIds.has(trackId)) {
-        try {
-          bus.gain.disconnect()
-          bus.panner.disconnect()
-        } catch {
-          // ignore
-        }
+        autoPitchClient.cancelTrack(trackId)
+        disposeTrackBus(bus)
         trackBuses.delete(trackId)
       }
     }
@@ -223,7 +694,7 @@ export function createWebAudioEngine({
       const nextLimiter = created.createDynamicsCompressor()
       nextLimiter.threshold.setValueAtTime(-1, created.currentTime)
       nextLimiter.knee.setValueAtTime(6, created.currentTime)
-      nextLimiter.ratio.setValueAtTime(12, created.currentTime)
+      nextLimiter.ratio.setValueAtTime(20, created.currentTime)
       nextLimiter.attack.setValueAtTime(0.003, created.currentTime)
       nextLimiter.release.setValueAtTime(0.1, created.currentTime)
 
@@ -450,30 +921,69 @@ export function createWebAudioEngine({
           return
         }
 
+        // Use cached AutoPitch buffer if enabled & ready; otherwise play dry immediately and synthesize in background
+        const track = project.tracks.find((t) => t.id === event.trackId)
+        let playbackBuffer: AudioBuffer = buffer
+        let appliedCacheKey: string | null = null
+        if (track && track.kind === 'audio' && track.fx.autoPitchEnabled) {
+          const apParams = resolveTrackAutoPitchParams(track.fx)
+          const cachedAp = autoPitchClient.getCachedBuffer(
+            event.assetId,
+            apParams,
+            buffer.sampleRate,
+            ctx,
+          )
+          if (cachedAp) {
+            playbackBuffer = cachedAp
+            appliedCacheKey = buildAutoPitchCacheKey(event.assetId, apParams, buffer.sampleRate)
+          } else {
+            autoPitchClient.requestCorrection({
+              trackId: track.id,
+              assetId: event.assetId,
+              sourceBuffer: buffer,
+              params: apParams,
+              ctx,
+              immediate: true,
+              onReady: (cacheKey, corrected, status) => {
+                if (reqGen === lifecycleGen && ctx && isPlayingState() && status === 'ready' && corrected) {
+                  hotSwapActiveSources(ctx, track.id, event.assetId, corrected, cacheKey)
+                }
+              },
+            })
+          }
+        }
+
         const source = ctx.createBufferSource()
-        source.buffer = buffer
+        source.buffer = playbackBuffer
         source.playbackRate.setValueAtTime(safePlaybackRate, startWhen)
 
         const clipGain = ctx.createGain()
         clipGain.gain.setValueAtTime(1.0, startWhen)
 
         source.connect(clipGain)
-        clipGain.connect(currentBus.gain)
+        clipGain.connect(currentBus.fxInput)
 
-        const entry: ActiveAudioSource = { source, gain: clipGain }
+        const endAudioSec = startWhen + playDurSec
+        const entry: ActiveAudioSource = {
+          source,
+          gain: clipGain,
+          trackId: event.trackId,
+          clipId: event.clipId,
+          assetId: event.assetId,
+          clipStartAudioSec: startWhen,
+          baseOffsetSec: offsetSec,
+          playbackRate: safePlaybackRate,
+          endAudioSec,
+          appliedCacheKey,
+        }
         activeAudioSources.add(entry)
         source.onended = () => {
           activeAudioSources.delete(entry)
-          try {
-            source.disconnect()
-            clipGain.disconnect()
-          } catch {
-            // ignore
-          }
+          disconnectNodes([source, clipGain])
         }
 
         source.start(startWhen, offsetSec)
-        source.stop(startWhen + playDurSec)
+        source.stop(endAudioSec)
       })
       .catch((error) => {
         console.warn('[audio]', {
@@ -549,7 +1059,7 @@ export function createWebAudioEngine({
       }
 
       if (event.kind === 'drum') {
-        scheduleDrumRow(ctx, bus.gain, whenAudioSec, event.rowId, event.rowLabel, 0.85)
+        scheduleDrumRow(ctx, bus.fxInput, whenAudioSec, event.rowId, event.rowLabel, 0.85)
         continue
       }
 
@@ -558,7 +1068,7 @@ export function createWebAudioEngine({
         let handleRef: ReturnType<typeof scheduleSynthNote> | null = null
         const handle = scheduleSynthNote(
           ctx,
-          bus.gain,
+          bus.fxInput,
           whenAudioSec,
           event.pitch,
           durSec,
@@ -898,6 +1408,11 @@ export function createWebAudioEngine({
       stopAudioTimers()
       cancelActiveSources()
       teardownFallback()
+      autoPitchClient.dispose()
+      for (const bus of trackBuses.values()) {
+        disposeTrackBus(bus)
+      }
+      trackBuses.clear()
       if (visibilityBound && typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleVisibilityChange)
         visibilityBound = false
@@ -1000,6 +1515,10 @@ export function createWebAudioEngine({
         return
       }
       scheduleMetronomeClick(audioCtx, masterGain, audioCtx.currentTime, isAccent)
+    },
+
+    subscribeAutoPitchStatus(listener) {
+      return autoPitchClient.subscribeStatus(listener)
     },
 
     dispose(): void {

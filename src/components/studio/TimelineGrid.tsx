@@ -1,6 +1,7 @@
 import { AudioWaveform, Drum, Music2, Plus } from 'lucide-react'
 import { useEffect, useMemo, useRef, useSyncExternalStore, type MouseEvent } from 'react'
 import { isTrackAudible } from '../../domain/audible.ts'
+import { isTrackFxNeutral } from '../../domain/fx.ts'
 import {
   getEffectiveClipDurationTicks,
   pxToTicks,
@@ -129,6 +130,7 @@ export function TimelineGrid() {
     seek,
     selectTrack,
     selectClip,
+    openTrackFx,
     setMobileOverlay,
     openModal,
   } = useStudioSession()
@@ -360,6 +362,32 @@ export function TimelineGrid() {
                   <span className={`${styles.volumeValue} tabular-nums`}>
                     {Math.round(track.volume * 100)}
                   </span>
+                  <div className={styles.desktopFxBadges}>
+                    <button
+                      type="button"
+                      className={`${styles.fxBadgeBtn} ${
+                        !isTrackFxNeutral(track.fx) ? styles.fxBadgeActive : ''
+                      }`}
+                      onClick={() => openTrackFx(track.id)}
+                      title={`${track.name} の FX を開く`}
+                      aria-label={`${track.name} の FX パネルを開く`}
+                    >
+                      FX
+                    </button>
+                    {track.kind === 'audio' && (
+                      <button
+                        type="button"
+                        className={`${styles.fxBadgeBtn} ${
+                          track.fx.autoPitchEnabled ? styles.apBadgeActive : ''
+                        }`}
+                        onClick={() => openTrackFx(track.id)}
+                        title={`${track.name} の AutoPitch を開く`}
+                        aria-label={`${track.name} の AutoPitch パネルを開く`}
+                      >
+                        AP
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
 

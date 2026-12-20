@@ -5,6 +5,7 @@ import type {
   ProjectStoreLoadResult,
   Track,
 } from '../types/studio.ts'
+import { mergeTrackFxPatch, type TrackFxPatch } from './fx.ts'
 import { clampBpm, clampTick } from './timebase.ts'
 
 export interface ProjectsState {
@@ -76,6 +77,13 @@ export type ProjectAction =
       readonly projectId: string
       readonly trackId: string
       readonly key: 'fxEnabled' | 'autoPitchEnabled'
+      readonly now: number
+    }
+  | {
+      readonly type: 'UPDATE_TRACK_FX'
+      readonly projectId: string
+      readonly trackId: string
+      readonly patch: TrackFxPatch
       readonly now: number
     }
   | {
@@ -278,6 +286,12 @@ export function projectReducer(
           ...track.fx,
           [action.key]: !track.fx[action.key],
         },
+      }))
+
+    case 'UPDATE_TRACK_FX':
+      return updateTrack(state, action.projectId, action.trackId, action.now, (track) => ({
+        ...track,
+        fx: mergeTrackFxPatch(track.fx, action.patch),
       }))
 
     case 'SET_BPM': {

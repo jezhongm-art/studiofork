@@ -618,3 +618,100 @@ describe('projectReducer (Phase 2: Arm exclusivity & DELETE_CLIP)', () => {
     assert.equal(deleted.projects[base.id].tracks[0].clips.length, base.tracks[0].clips.length)
   })
 })
+
+describe('M2 Phase 1: FX reducer, fork deep copy, and backward-compatible sanitize', () => {
+  it('updates and clamps track FX parameters via UPDATE_TRACK_FX', () => {
+    const now = 1_700_000_000_000
+    const base = createSeedProjects(now)[SEED_DEMO_IDS[0]]
+    const trackId = base.tracks[2].id
+    let state = projectReducer(initialProjectsState, {
+      type: 'HYDRATE_PROJECTS',
+      projects: { [base.id]: base },
+      loadStatus: 'ok',
+    })
+    state = projectReducer(state, {
+      type: 'UPDATE_TRACK_FX',
+      projectId: base.id,
+      trackId,
+      patch: {
+        fxEnabled: true,
+        eq: { enabled: true, lowDb: 30, midDb: -3 },
+        compressor: { enabled: true, thresholdDb: -24, ratio: 30 },
+        amp: { enabled: true, drive: 75, tone: 150 },
+        autoPitch: { key: 9, scale: 'minor', amount: 95 },
+      },
+      now: now + 100,
+    })
+    const fx = state.projects[base.id].tracks[2].fx
+    assert.deepEqual(fx.eq, { enabled: true, lowDb: 24, midDb: -3, highDb: 0 })
+    assert.deepEqual(fx.compressor, { enabled: true, thresholdDb: -24, ratio: 20 })
+    assert.deepEqual(fx.amp, { enabled: true, drive: 75, tone: 100 })
+    assert.deepEqual(fx.autoPitch, { key: 9, scale: 'minor', amount: 95 })
+  })
+
+  it('deep-copies FX details on forkProject without sharing references', () => {
+    const now = 1_700_000_000_000
+    const base = createSeedProjects(now)[SEED_DEMO_IDS[0]]
+    const source = {
+      ...base,
+      tracks: base.tracks.map((track, idx) =>
+        idx === 2
+          ? {
+              ...track,
+              fx: {
+                fxEnabled: true,
+                autoPitchEnabled: true,
+                eq: { enabled: true, lowDb: 3, midDb: -1, highDb: 2 },
+                compressor: { enabled: true, thresholdDb: -20, ratio: 4 },
+                amp: { enabled: true, drive: 40, tone: 55 },
+                autoPitch: { key: 0, scale: 'minor' as const, amount: 80 },
+              },
+            }
+          : track,
+      ),
+    }
+    const forked = forkProject(source, now + 500)
+    const srcFx = source.tracks[2].fx
+    const dstFx = forked.tracks[2].fx
+    assert.deepEqual(dstFx, srcFx)
+    assert.notEqual(dstFx.eq, srcFx.eq)
+    assert.notEqual(dstFx.compressor, srcFx.compressor)
+    assert.notEqual(dstFx.amp, srcFx.amp)
+    assert.notEqual(dstFx.autoPitch, srcFx.autoPitch)
+  })
+
+  it('sanitizes corrupt FX fields per-item without triggering recoverCorrupt', async () => {
+    const now = 1_700_000_000_000
+    const base = createSeedProjects(now)[SEED_DEMO_IDS[0]]
+    const payload = JSON.stringify({
+      schemaVersion: STORAGE_SCHEMA_VERSION,
+      updatedAt: now,
+      projects: {
+        [base.id]: {
+          ...base,
+          tracks: base.tracks.map((track, idx) =>
+            idx === 2
+              ? {
+                  ...track,
+                  fx: {
+                    fxEnabled: true,
+                    autoPitchEnabled: true,
+                    eq: { enabled: true, lowDb: 99, midDb: 'bad', highDb: -2 },
+                    autoPitch: { key: 13, scale: 'unknown', amount: 120 },
+                  },
+                }
+              : track,
+          ),
+        },
+      },
+    })
+    const mem = createMemoryStorage({ [STORE_KEY]: payload })
+    const store = createLocalProjectStore(mem)
+    const loaded = await store.load()
+    assert.equal(loaded.status, 'ok')
+    assert.equal(mem.map.has(CORRUPT_BACKUP_KEY), false)
+    const fx = loaded.projects[base.id].tracks[2].fx
+    assert.deepEqual(fx.eq, { enabled: true, lowDb: 24, midDb: 0, highDb: -2 })
+    assert.deepEqual(fx.autoPitch, { key: 1, scale: 'chromatic', amount: 100 })
+  })
+})
