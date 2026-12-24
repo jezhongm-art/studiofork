@@ -1,4 +1,4 @@
-import { AudioLines, RotateCcw, SlidersHorizontal } from 'lucide-react'
+import { AudioLines, Gauge, AudioWaveform, Speaker, RotateCcw, SlidersHorizontal } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { AUTOPITCH_NOTE_NAMES } from '../../../domain/autoPitchDsp.ts'
 import {
@@ -213,13 +213,14 @@ function ParamControl({
         value={clampedSliderValue}
         disabled={disabled}
         className={styles.range}
+        style={{ ['--fill' as string]: `${100 * (clampedSliderValue - sliderMin) / (sliderMax - sliderMin)}%` }}
         aria-label={`${ariaLabel} スライダー`}
         onChange={(e) => {
           setDraft(null)
           onChange(Number(e.target.value))
         }}
       />
-      <div className={styles.numberWrap}>
+      <div className={styles.numberWrap} title={`${ariaLabel} · ${value} ${unit}`}>
         <input
           type="number"
           step="any"
@@ -257,6 +258,7 @@ export function FxAutoPitchPanel() {
   const { project, ui, autoPitchStatusByTrack, getCompressorReduction, resumeAudio } =
     useStudioSession()
 
+  const rackRef = useRef<HTMLDivElement>(null)
   const grFillRef = useRef<HTMLDivElement>(null)
   const grTextRef = useRef<HTMLSpanElement>(null)
 
@@ -334,7 +336,7 @@ export function FxAutoPitchPanel() {
       <div className={styles.header}>
         <div className={styles.titleRow}>
           <SlidersHorizontal size={15} aria-hidden="true" className={styles.icon} />
-          <span className={styles.title}>FX・AutoPitch（Pro）</span>
+          <span className={styles.title}>エフェクト</span>
           <span className={styles.trackBadge}>
             <span
               className={styles.trackDot}
@@ -360,8 +362,9 @@ export function FxAutoPitchPanel() {
         </div>
 
         <div className={styles.headerRight}>
-          <span className={styles.neutralNote}>
-            {isNeutral ? 'バイパス（DSP負荷 0）' : 'DSP 稼働中'}
+          <span className={styles.neutralNote} title="EQ・コンプレッサー・アンプの状態（AutoPitch は独立）">
+            <span className={styles.chainLabel}>EQ・Comp・Amp</span>
+            {!fx.fxEnabled ? 'バイパス' : isNeutral ? '未適用' : '適用中'}
           </span>
           <button
             type="button"
@@ -376,14 +379,25 @@ export function FxAutoPitchPanel() {
         </div>
       </div>
 
-      <div className={styles.grid}>
+      <div className={styles.jumpBar} role="group" aria-label="エフェクトへ移動">
+        {['EQ', 'Comp', 'Amp', 'AutoPitch'].map((label, index) => (
+          <button
+            key={label}
+            type="button"
+            onClick={() => rackRef.current?.children[index]?.scrollIntoView({ block: 'start' })}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <div className={styles.grid} ref={rackRef}>
         {/* Parametric 3-Band EQ + HPF/LPF */}
         <section
           className={`${styles.moduleCard} ${!fx.fxEnabled ? styles.moduleBypassed : ''}`}
           aria-label="パラメトリック 3バンド EQ"
         >
           <div className={styles.moduleHeader}>
-            <span className={styles.moduleTitle}>Parametric EQ</span>
+            <span className={styles.moduleTitle}><AudioWaveform size={16} aria-hidden="true" /> EQ</span>
             <div className={styles.moduleHeaderActions}>
               <button
                 type="button"
@@ -573,7 +587,7 @@ export function FxAutoPitchPanel() {
           aria-label="プロ コンプレッサー"
         >
           <div className={styles.moduleHeader}>
-            <span className={styles.moduleTitle}>Compressor</span>
+            <span className={styles.moduleTitle}><Gauge size={16} aria-hidden="true" /> Compressor</span>
             <div className={styles.moduleHeaderActions}>
               <button
                 type="button"
@@ -609,7 +623,7 @@ export function FxAutoPitchPanel() {
           </div>
 
           <div className={styles.grMeterRow} aria-label="ゲインリダクションメーター">
-            <span className={styles.grLabel}>GR</span>
+            <span className={styles.grLabel} title="ゲインリダクション">GR</span>
             <div className={styles.grTrack}>
               <div ref={grFillRef} className={styles.grFill} />
             </div>
@@ -623,7 +637,7 @@ export function FxAutoPitchPanel() {
           </div>
 
           <ParamControl
-            label="Thresh"
+            label="Threshold"
             value={comp.thresholdDb}
             sliderMin={-60}
             sliderMax={0}
@@ -684,17 +698,18 @@ export function FxAutoPitchPanel() {
           />
 
           <div className={styles.inlineToggleRow}>
-            <span className={styles.subLabel}>Makeup</span>
+            <span className={styles.subLabel}>自動ゲイン補正</span>
             <button
               type="button"
               className={`${styles.miniToggle} ${comp.autoMakeup ? styles.miniToggleOn : ''}`}
+              aria-label="自動ゲイン補正を切替"
               aria-pressed={comp.autoMakeup}
               disabled={controlsDisabled}
               onClick={() =>
                 updateFxWithResume({ compressor: { autoMakeup: !comp.autoMakeup } })
               }
             >
-              {comp.autoMakeup ? 'Auto ON' : 'Manual'}
+              {comp.autoMakeup ? 'ON' : 'OFF'}
             </button>
           </div>
           <ParamControl
@@ -720,7 +735,7 @@ export function FxAutoPitchPanel() {
           aria-label="ギターアンプ・ディストーション"
         >
           <div className={styles.moduleHeader}>
-            <span className={styles.moduleTitle}>Guitar Amp / Dist</span>
+            <span className={styles.moduleTitle}><Speaker size={16} aria-hidden="true" /> Amp / Dist</span>
             <div className={styles.moduleHeaderActions}>
               <button
                 type="button"
@@ -838,7 +853,7 @@ export function FxAutoPitchPanel() {
             onChange={(outputGainDb) => updateFxWithResume({ amp: { outputGainDb } })}
           />
           <p className={styles.moduleHint}>
-            数値欄で 300% / 500% / 1000% の過激ドライブや Cab OFF 生歪み直出しに対応
+            Drive は 300% を超える値も直接入力できます。Cab をオフにするとキャビネットを通さずに出力します。
           </p>
         </section>
 
@@ -901,7 +916,7 @@ export function FxAutoPitchPanel() {
 
           {!isAudioTrack ? (
             <p className={styles.moduleHint}>
-              Audio トラック専用機能です（ボーカル・単音楽器向け／自由なピッチシフト・長尺解除対応）。
+              ボーカルや単音楽器のオーディオトラックを選ぶと、音程を補正できます。
             </p>
           ) : (
             <>
@@ -1000,7 +1015,7 @@ export function FxAutoPitchPanel() {
                     })
                   }
                 />
-                <span>90秒上限を解除（長尺クリップへ強制適用）</span>
+                <span>90 秒を超えるクリップにも適用</span>
               </label>
             </>
           )}

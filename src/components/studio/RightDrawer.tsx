@@ -13,8 +13,8 @@ interface DrawerTabDefinition {
 }
 
 const DRAWER_TABS: readonly DrawerTabDefinition[] = [
-  { id: 'loops', label: 'Loops', icon: AudioLines },
-  { id: 'collab', label: 'Collab・Fork', icon: GitFork },
+  { id: 'loops', label: 'ループ', icon: AudioLines },
+  { id: 'collab', label: '共同制作', icon: GitFork },
 ]
 
 export function RightDrawer() {
@@ -62,7 +62,8 @@ export function RightDrawer() {
               aria-label={`${tab.label} ドロワーを開く`}
               title={tab.label}
             >
-              <Icon size={16} aria-hidden={true} />
+              <Icon size={18} aria-hidden={true} />
+              <span>{tab.label}</span>
             </button>
           )
         })}
@@ -113,6 +114,11 @@ export function RightDrawer() {
           </button>
         </div>
 
+        {DRAWER_TABS.map(({ id }) =>
+          shouldRenderContent && ui.activeDrawerTab === id ? null : (
+            <div key={id} id={`drawer-panel-${id}`} role="tabpanel" aria-labelledby={`drawer-tab-${id}`} hidden />
+          ),
+        )}
         {shouldRenderContent && (
           <div
             id={`drawer-panel-${ui.activeDrawerTab}`}

@@ -55,15 +55,16 @@ function DockPanelFallback() {
 interface DockTabDefinition {
   readonly id: DockTab
   readonly label: string
+  readonly compactLabel: string
   readonly icon: ComponentType<{ readonly size?: number; readonly 'aria-hidden'?: boolean }>
 }
 
 const DOCK_TABS: readonly DockTabDefinition[] = [
-  { id: 'instrument', label: 'Instrument', icon: Piano },
-  { id: 'sequencer', label: 'Editor', icon: Grid3x3 },
-  { id: 'fx', label: 'FX・AutoPitch', icon: SlidersHorizontal },
-  { id: 'ai', label: 'AI Tools', icon: Sparkles },
-  { id: 'mixer', label: 'Mixer', icon: Sliders },
+  { id: 'instrument', label: '楽器', compactLabel: '楽器', icon: Piano },
+  { id: 'sequencer', label: 'エディター', compactLabel: '編集', icon: Grid3x3 },
+  { id: 'fx', label: 'FX・AutoPitch', compactLabel: 'FX', icon: SlidersHorizontal },
+  { id: 'ai', label: 'AI ツール', compactLabel: 'AI', icon: Sparkles },
+  { id: 'mixer', label: 'ミキサー', compactLabel: 'ミックス', icon: Sliders },
 ]
 
 function ContextAdaptiveEditor() {
@@ -87,7 +88,7 @@ function ContextAdaptiveEditor() {
   return (
     <div className={styles.audioEditorNotice}>
       <p className={styles.audioEditorTitle}>
-        Audio トラックはタイムライン上で編集します
+        オーディオトラックはタイムライン上で編集します
       </p>
       <p className={styles.audioEditorDesc}>
         MIDI トラックを選択するとピアノロール、Drum トラックを選択するとステップシーケンサーが開きます。
@@ -167,6 +168,7 @@ export function BottomDock() {
                 role="tab"
                 aria-selected={selected}
                 aria-controls={`dock-panel-${tab.id}`}
+                aria-label={tab.label}
                 className={`${styles.tabBtn} ${
                   selected && (ui.dockOpen || isMobileOpen) ? styles.tabBtnActive : ''
                 }`}
@@ -174,6 +176,7 @@ export function BottomDock() {
               >
                 <Icon size={15} aria-hidden={true} />
                 <span className={styles.tabLabel}>{tab.label}</span>
+                <span className={styles.compactLabel}>{tab.compactLabel}</span>
               </button>
             )
           })}
@@ -206,6 +209,11 @@ export function BottomDock() {
         </div>
       </div>
 
+      {DOCK_TABS.map(({ id }) =>
+        shouldRenderContent && ui.activeDockTab === id ? null : (
+          <div key={id} id={`dock-panel-${id}`} role="tabpanel" aria-labelledby={`dock-tab-${id}`} hidden />
+        ),
+      )}
       {shouldRenderContent && (
         <div
           id={`dock-panel-${ui.activeDockTab}`}
@@ -321,7 +329,7 @@ export function TrackDetailSheet() {
             aria-label={`${track.name} をミュート`}
             aria-pressed={track.muted}
           >
-            M (Mute)
+            M ミュート
           </button>
           <button
             type="button"
@@ -330,7 +338,7 @@ export function TrackDetailSheet() {
             aria-label={`${track.name} をソロ`}
             aria-pressed={track.solo}
           >
-            S (Solo)
+            S ソロ
           </button>
           <button
             type="button"
@@ -341,7 +349,7 @@ export function TrackDetailSheet() {
                 ? 'Drum 録音は非対応（シーケンサーで編集）'
                 : isReadOnly
                   ? '読み取り専用モード中は録音待機できません'
-                  : '録音待機（Audio / MIDI 単一排他）'
+                  : 'このトラックで録音する'
             }
             onClick={() => toggleArm(project.id, track.id)}
             aria-label={
@@ -351,13 +359,13 @@ export function TrackDetailSheet() {
             }
             aria-pressed={track.armed}
           >
-            R (Arm)
+            R 録音待機
           </button>
         </div>
 
         <label className={styles.sheetSliderField}>
           <div className={styles.sheetSliderHeader}>
-            <span>Volume</span>
+            <span>音量</span>
             <span className="tabular-nums">{Math.round(track.volume * 100)}%</span>
           </div>
           <input
@@ -374,7 +382,7 @@ export function TrackDetailSheet() {
 
         <div className={styles.sheetSliderField}>
           <div className={styles.sheetSliderHeader}>
-            <span>Pan</span>
+            <span>パン</span>
             {panAutoActive ? (
               <span className={styles.sheetPanAutoGroup}>
                 <span className={styles.sheetPanAutoBadge}>Auto</span>
@@ -385,7 +393,7 @@ export function TrackDetailSheet() {
                   onClick={() => setAutomationEnabled(project.id, track.id, 'pan', false)}
                   aria-label={`${track.name} の Pan オートメーションを解除`}
                 >
-                  Auto 解除
+                  自動化を解除
                 </button>
               </span>
             ) : (
@@ -427,13 +435,13 @@ export function TrackDetailSheet() {
             onClick={() => openTrackFx(track.id)}
             aria-label={`${track.name} の FX・AutoPitch を開く`}
           >
-            FX / AP 編集
+            FX を編集
           </button>
         </div>
 
         <div className={styles.sheetFxRow}>
           <div className={styles.sheetFxMeta}>
-            <span className={styles.sheetFxLabel}>Automation</span>
+            <span className={styles.sheetFxLabel}>オートメーション</span>
             <span className={styles.sheetFxStatus}>
               Vol: {volAutoActive ? 'ON' : 'OFF'} · Pan: {panAutoActive ? 'ON' : 'OFF'}
             </span>
@@ -441,10 +449,15 @@ export function TrackDetailSheet() {
           <button
             type="button"
             className={styles.sheetFxJumpBtn}
-            onClick={() => openTrackAutomation(track.id)}
+            onClick={() => {
+              openTrackAutomation(track.id)
+              requestAnimationFrame(() => {
+                document.getElementById('automation-editor')?.scrollIntoView({ block: 'start' })
+              })
+            }}
             aria-label={`${track.name} のオートメーション編集を下部ドックで開く`}
           >
-            Auto 編集
+            編集する
           </button>
         </div>
       </div>

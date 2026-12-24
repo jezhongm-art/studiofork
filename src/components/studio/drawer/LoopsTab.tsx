@@ -37,6 +37,7 @@ export function LoopsTab() {
   const [category, setCategory] = useState<CategoryFilter>('All')
   const [lastAdded, setLastAdded] = useState<string | null>(null)
 
+  const selectedTrack = project.tracks.find((track) => track.id === ui.selectedTrackId)
   const filteredLoops =
     category === 'All'
       ? MOCK_LOOPS
@@ -57,7 +58,6 @@ export function LoopsTab() {
       sourceBpm: loop.bpm,
     }
 
-    const selectedTrack = project.tracks.find((track) => track.id === ui.selectedTrackId)
     if (selectedTrack && selectedTrack.kind === 'audio') {
       addClip(project.id, selectedTrack.id, clip)
       setLastAdded(`「${loop.name}」を ${selectedTrack.name} へ追加しました`)
@@ -83,6 +83,8 @@ export function LoopsTab() {
             key={item.id}
             type="button"
             role="tab"
+            id={`loop-tab-${item.id}`}
+            aria-controls="loop-results"
             aria-selected={category === item.id}
             className={`${styles.filterBtn} ${
               category === item.id ? styles.filterBtnActive : ''
@@ -95,7 +97,9 @@ export function LoopsTab() {
       </div>
 
       <p className={styles.helperText}>
-        選択中の Audio トラックの現在位置（1 拍スナップ）へ追加します。非 Audio トラック選択時は新規 Audio トラックを自動作成します。
+        {selectedTrack?.kind === 'audio'
+          ? `「${selectedTrack.name}」の現在位置に、拍に合わせて追加します。`
+          : '新しいオーディオトラックを作り、現在位置の最寄りの拍に追加します。'}
       </p>
 
       {lastAdded && (
@@ -104,36 +108,38 @@ export function LoopsTab() {
         </p>
       )}
 
-      <ul className={styles.loopList}>
-        {filteredLoops.map((loop) => {
-          const bars = Math.max(1, Math.round(loop.durationTicks / TICKS_PER_BAR))
-          return (
-            <li key={loop.id} className={styles.loopItem}>
-              <div className={styles.loopMain}>
-                <div className={styles.loopTitleRow}>
-                  <AudioWaveform size={14} aria-hidden="true" className={styles.loopIcon} />
-                  <span className={styles.loopName}>{loop.name}</span>
+      <div id="loop-results" role="tabpanel" aria-labelledby={`loop-tab-${category}`}>
+        <ul className={styles.loopList}>
+          {filteredLoops.map((loop) => {
+            const bars = Math.max(1, Math.round(loop.durationTicks / TICKS_PER_BAR))
+            return (
+              <li key={loop.id} className={styles.loopItem}>
+                <div className={styles.loopMain}>
+                  <div className={styles.loopTitleRow}>
+                    <AudioWaveform size={14} aria-hidden="true" className={styles.loopIcon} />
+                    <span className={styles.loopName}>{loop.name}</span>
+                  </div>
+                  <div className={`${styles.loopMeta} tabular-nums`}>
+                    <span>{loop.category}</span>
+                    <span>{loop.bpm} BPM</span>
+                    <span>{bars} 小節</span>
+                  </div>
                 </div>
-                <div className={`${styles.loopMeta} tabular-nums`}>
-                  <span>{loop.category}</span>
-                  <span>{loop.bpm} BPM</span>
-                  <span>{bars} bars</span>
-                </div>
-              </div>
-              <button
-                type="button"
-                className={styles.addBtn}
-                onClick={() => handleAddLoop(loop)}
-                disabled={addDisabled}
-                aria-label={`${loop.name} をタイムラインに追加`}
-              >
-                <Plus size={14} aria-hidden="true" />
-                <span>追加</span>
-              </button>
-            </li>
-          )
-        })}
-      </ul>
+                <button
+                  type="button"
+                  className={styles.addBtn}
+                  onClick={() => handleAddLoop(loop)}
+                  disabled={addDisabled}
+                  aria-label={`${loop.name} をタイムラインに追加`}
+                >
+                  <Plus size={14} aria-hidden="true" />
+                  <span>追加</span>
+                </button>
+              </li>
+            )
+          })}
+        </ul>
+      </div>
     </div>
   )
 }

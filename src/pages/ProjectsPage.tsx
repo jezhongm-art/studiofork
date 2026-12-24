@@ -67,7 +67,7 @@ export function ProjectsPage() {
     resetSeedDemos()
     setResetDialogOpen(false)
     setResetMessage(
-      '初期デモプロジェクトのみ初期状態へ復元しました。ユーザー作成・Fork 済みプロジェクトは保持されています。',
+      'デモを復元しました。作成した曲や複製した曲はそのままです。',
     )
   }
 
@@ -108,7 +108,7 @@ export function ProjectsPage() {
             ) : (
               <>
                 <HardDrive size={14} aria-hidden="true" />
-                <span>ローカル保存（ブラウザ内 localStorage）</span>
+                <span>このブラウザに保存</span>
                 <button
                   type="button"
                   className={styles.inlineActionBtn}
@@ -135,7 +135,7 @@ export function ProjectsPage() {
             disabled={isReadOnly}
           >
             <RotateCcw size={15} aria-hidden="true" />
-            <span>Demo Reset</span>
+            <span>デモを復元</span>
           </button>
 
           <button
@@ -162,7 +162,7 @@ export function ProjectsPage() {
         <section className={styles.emptyState} aria-label="プロジェクト空状態">
           <h2 className={styles.emptyTitle}>プロジェクトがまだありません</h2>
           <p className={styles.emptyText}>
-            新しい空プロジェクトを作成するか、初期デモプロジェクトを復元して Studio を開けます。
+            新しい空プロジェクトを作成するか、デモを復元して Studio を開けます。
           </p>
           <div className={styles.emptyActions}>
             <button
@@ -190,18 +190,23 @@ export function ProjectsPage() {
           {projectList.map((project) => (
             <li key={project.id} className={styles.listItem}>
               <Link to={`/studio/${project.id}`} className={styles.rowLink}>
+                <span className={styles.cover} aria-hidden="true">
+                  {project.tracks.slice(0, 5).map((track) => (
+                    <span key={track.id} style={{ background: track.color }} />
+                  ))}
+                </span>
                 <div className={styles.rowMain}>
                   <div className={styles.rowTitleLine}>
                     <span className={styles.projectTitle}>{project.title}</span>
                     {project.isSeedDemo && (
-                      <span className={styles.originLabel}>初期デモ</span>
+                      <span className={styles.originLabel}>デモ</span>
                     )}
                   </div>
 
                   <div className={`${styles.rowMeta} tabular-nums`}>
                     <span>{project.bpm} BPM</span>
                     <span>{project.tracks.length} トラック</span>
-                    <span>更新: {formatUpdatedAt(project.updatedAt)}</span>
+                    <span>更新 {formatUpdatedAt(project.updatedAt)}</span>
                     {project.forkedFromTitle && (
                       <span className={styles.forkOrigin}>
                         <GitFork size={12} aria-hidden="true" />
@@ -230,10 +235,10 @@ export function ProjectsPage() {
       >
         <div className={styles.dialogBody}>
           <p className={styles.dialogText}>
-            初期デモプロジェクト（ID 固定のスターターデモ）のみを初期状態へ復元します。
+            デモに加えた変更は失われます。元の状態に戻しますか？
           </p>
           <p className={styles.dialogSubText}>
-            あなたが新規作成したプロジェクトおよび Fork 済みプロジェクトは削除されずそのまま保持されます。
+            新しく作った曲と Fork した曲は残ります。
           </p>
           <div className={styles.dialogActions}>
             <button

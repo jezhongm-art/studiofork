@@ -82,7 +82,22 @@ export function PianoRollPanel() {
   const auditionTimerRef = useRef<number | null>(null)
   const auditionNoteIdRef = useRef<string | null>(null)
   const auditionSeqRef = useRef(0)
+  const viewportRef = useRef<HTMLDivElement>(null)
   const playheadRef = useRef<HTMLDivElement>(null)
+
+  // Center the pitch of the earliest note when opening a clip.
+  useEffect(() => {
+    const viewport = viewportRef.current
+    if (!viewport) return
+    const notes = viewport.querySelectorAll<HTMLElement>('[data-note-id]')
+    let note = notes[0]
+    if (!note) return
+    for (const candidate of notes) {
+      if (parseFloat(candidate.style.left) < parseFloat(note.style.left)) note = candidate
+    }
+    const offset = note.getBoundingClientRect().top - viewport.getBoundingClientRect().top
+    viewport.scrollTop += offset - viewport.clientHeight / 2
+  }, [activeClip?.id])
 
   const totalSteps = activeClip
     ? Math.max(16, Math.ceil(activeClip.durationTicks / TICKS_PER_SIXTEENTH))
@@ -182,7 +197,7 @@ export function PianoRollPanel() {
             onClick={handleCreateClip}
           >
             <Plus size={15} aria-hidden="true" />
-            <span>新規 MIDI クリップを作成（2小節）</span>
+            <span>MIDI クリップを作成（2 小節）</span>
           </button>
         </div>
       </div>
@@ -296,7 +311,7 @@ export function PianoRollPanel() {
               aria-label="オクターブを下げる"
             >
               <ChevronDown size={14} aria-hidden="true" />
-              <span>Oct−</span>
+              <span>Oct −</span>
             </button>
             <span className={`${styles.rangeBadge} tabular-nums`}>{rangeLabel}</span>
             <button
@@ -306,7 +321,7 @@ export function PianoRollPanel() {
               onClick={() => setBaseOctave(baseOctave + 1)}
               aria-label="オクターブを上げる"
             >
-              <span>Oct+</span>
+              <span>Oct +</span>
               <ChevronUp size={14} aria-hidden="true" />
             </button>
           </div>
@@ -370,7 +385,7 @@ export function PianoRollPanel() {
         </div>
       </div>
 
-      <div className={styles.gridScroll}>
+      <div ref={viewportRef} className={styles.gridScroll} role="region" aria-label="ピアノロールのタイムライン">
         <div
           className={styles.rollGrid}
           style={{
@@ -380,7 +395,7 @@ export function PianoRollPanel() {
         >
           {/* Step header */}
           <div className={styles.stepHeaderRow}>
-            <span className={styles.keyColHeader}>Key</span>
+            <span className={styles.keyColHeader}>音程</span>
             <div
               className={styles.stepHeaderCells}
               data-locked={isInputLocked ? 'true' : undefined}

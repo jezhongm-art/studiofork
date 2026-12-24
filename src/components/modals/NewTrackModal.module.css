@@ -43,6 +43,7 @@
 }
 
 .fieldset {
+  min-width: 0;
   margin: 0;
   padding: 0;
   border: none;
@@ -65,6 +66,7 @@
 }
 
 .kindOption {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -138,7 +140,7 @@
 
 .input:focus {
   border-color: var(--accent-primary);
-  outline: none;
+  outline-offset: 2px;
 }
 
 .note {
@@ -183,14 +185,15 @@
 }
 
 .primaryBtn {
-  border: 1px solid var(--accent-primary-border);
-  background-color: var(--accent-primary-soft);
-  color: var(--text-primary);
+  border: 1px solid var(--accent-primary);
+  background-color: var(--accent-primary);
+  color: var(--text-inverse);
+  font-weight: 650;
 }
 
-.primaryBtn:hover {
-  background-color: rgba(56, 189, 248, 0.22);
-  border-color: var(--accent-primary);
+.primaryBtn:hover:not(:disabled) {
+  background-color: var(--accent-primary-hover);
+  border-color: var(--accent-primary-hover);
 }
 
 .secondaryBtn {
@@ -212,6 +215,15 @@
     min-height: 44px;
   }
 
+  .kindOption {
+    display: grid;
+    grid-template-columns: 24px 1fr;
+    gap: 2px;
+    padding: 10px;
+  }
+
+  .kindIcon { grid-row: span 2; }
+  .tabBtn { padding-inline: 4px; }
   .kindGrid,
   .twoCol {
     grid-template-columns: 1fr;

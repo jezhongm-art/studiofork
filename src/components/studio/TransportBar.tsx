@@ -99,13 +99,13 @@ export function TransportBar() {
 
   const audioStatusLabel =
     snapshot.audioStatus === 'running'
-      ? 'Web Audio 稼働中'
+      ? '音声オン'
       : snapshot.audioStatus === 'suspended'
-        ? '音声停止中（タップで再開）'
+        ? '音声を再開'
         : snapshot.audioStatus === 'interrupted'
-          ? '音声割り込み（タップで再開）'
+          ? '音声を再開'
           : snapshot.audioStatus === 'fallback'
-            ? '無音フォールバック'
+            ? '音声出力なし'
             : snapshot.audioStatus === 'error'
               ? '音声エラー'
               : '音声待機中'
@@ -192,14 +192,51 @@ export function TransportBar() {
           <Link
             to="/projects"
             className={styles.backLink}
+            title="マイプロジェクトへ戻る"
             aria-label="マイプロジェクトへ戻る"
           >
             <ChevronLeft size={18} aria-hidden="true" />
-            <span className={styles.backText}>プロジェクト</span>
           </Link>
-          <h1 className={styles.projectTitle} title={project.title}>
-            {project.title}
-          </h1>
+          <div className={styles.identity}>
+            <h1 className={styles.projectTitle} title={project.title}>
+              {project.title}
+            </h1>
+            {user ? (
+              <button
+                type="button"
+                className={`${styles.syncBtn} ${
+                  syncStatus === 'error'
+                    ? styles.syncBtnError
+                    : syncStatus === 'offline'
+                      ? styles.syncBtnWarn
+                      : styles.syncBtnOk
+                }`}
+                onClick={() => void syncNow()}
+                title={syncError ?? `@${user.username}（クリックで今すぐ同期）`}
+                aria-label={`${transportSyncLabel(syncStatus)}（今すぐ同期）`}
+              >
+                {syncStatus === 'offline' || syncStatus === 'error' ? (
+                  <CloudOff size={15} aria-hidden="true" />
+                ) : syncStatus === 'syncing' ? (
+                  <RefreshCw size={15} aria-hidden="true" />
+                ) : (
+                  <Cloud size={15} aria-hidden="true" />
+                )}
+                <span className={styles.syncText}>{transportSyncLabel(syncStatus)}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className={styles.authBtn}
+                onClick={openAuthModal}
+                aria-label="ログインしてクラウド同期"
+                title="ログインしてクラウド同期"
+              >
+                <LogIn size={15} aria-hidden="true" />
+                <span className={styles.syncText}>ローカル保存 · ログイン</span>
+              </button>
+            )}
+          </div>
         </div>
 
         {isResumeButton ? (
@@ -232,49 +269,14 @@ export function TransportBar() {
         )}
 
         <div className={styles.rightActions}>
-          {user ? (
-            <button
-              type="button"
-              className={`${styles.syncBtn} ${
-                syncStatus === 'error'
-                  ? styles.syncBtnError
-                  : syncStatus === 'offline'
-                    ? styles.syncBtnWarn
-                    : styles.syncBtnOk
-              }`}
-              onClick={() => void syncNow()}
-              title={syncError ?? `@${user.username}（クリックで今すぐ同期）`}
-              aria-label={`${transportSyncLabel(syncStatus)}（今すぐ同期）`}
-            >
-              {syncStatus === 'offline' || syncStatus === 'error' ? (
-                <CloudOff size={15} aria-hidden="true" />
-              ) : syncStatus === 'syncing' ? (
-                <RefreshCw size={15} aria-hidden="true" />
-              ) : (
-                <Cloud size={15} aria-hidden="true" />
-              )}
-              <span className={styles.syncText}>{transportSyncLabel(syncStatus)}</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              className={styles.authBtn}
-              onClick={openAuthModal}
-              aria-label="ログインしてクラウド同期"
-              title="ログインしてクラウド同期"
-            >
-              <LogIn size={15} aria-hidden="true" />
-              <span className={styles.syncText}>ログイン</span>
-            </button>
-          )}
-
           <div className={styles.zoomGroup}>
             <button
               type="button"
               className={styles.iconBtn}
               onClick={handleZoomOut}
               disabled={ui.pxPerBeat <= MIN_PX_PER_BEAT}
-              aria-label="タイムラインを縮小"
+              title="タイムラインを縮小"
+            aria-label="タイムラインを縮小"
             >
               <ZoomOut size={16} aria-hidden="true" />
             </button>
@@ -283,7 +285,8 @@ export function TransportBar() {
               className={styles.iconBtn}
               onClick={handleZoomIn}
               disabled={ui.pxPerBeat >= MAX_PX_PER_BEAT}
-              aria-label="タイムラインを拡大"
+              title="タイムラインを拡大"
+            aria-label="タイムラインを拡大"
             >
               <ZoomIn size={16} aria-hidden="true" />
             </button>
@@ -296,7 +299,7 @@ export function TransportBar() {
             aria-label="書き出しと共有を開く"
           >
             <Share2 size={15} aria-hidden="true" />
-            <span className={styles.exportText}>書き出し / 共有</span>
+            <span className={styles.exportText}>書き出し・共有</span>
           </button>
         </div>
       </div>
@@ -308,6 +311,7 @@ export function TransportBar() {
             className={styles.transportBtn}
             onClick={rewind}
             disabled={isInputLocked}
+            title="先頭へ戻す"
             aria-label="先頭へ戻す"
           >
             <SkipBack size={16} aria-hidden="true" />
@@ -315,18 +319,19 @@ export function TransportBar() {
 
           <button
             type="button"
-            className={`${styles.transportBtn} ${
+            className={`${styles.transportBtn} ${styles.playBtn} ${
               snapshot.isPlaying ? styles.transportBtnActive : ''
             }`}
             onClick={togglePlay}
             disabled={isCommitting}
+            title={snapshot.isPlaying ? '一時停止（Space）' : '再生（Space）'}
             aria-label={snapshot.isPlaying ? '一時停止' : '再生'}
             aria-pressed={snapshot.isPlaying}
           >
             {snapshot.isPlaying ? (
               <Pause size={16} aria-hidden="true" />
             ) : (
-              <Play size={16} aria-hidden="true" />
+              <Play fill="currentColor" size={18} aria-hidden="true" />
             )}
           </button>
 
@@ -335,9 +340,10 @@ export function TransportBar() {
             className={styles.transportBtn}
             onClick={stop}
             disabled={isCommitting}
+            title="停止して先頭へ戻す"
             aria-label={isCountIn || isPreparingMic ? '録音準備・カウントインをキャンセル' : '停止して先頭へ戻す'}
           >
-            <Square size={14} aria-hidden="true" />
+            <Square fill="currentColor" size={14} aria-hidden="true" />
           </button>
 
           <button
@@ -346,6 +352,7 @@ export function TransportBar() {
               snapshot.isRecording || isCountIn || isPreparingMic ? styles.recBtnActive : ''
             }`}
             onClick={toggleRecord}
+            title={snapshot.isRecording ? '録音を停止' : '録音'}
             disabled={isCommitting || isReadOnly}
             aria-label={
               isCountIn || isPreparingMic
@@ -359,15 +366,17 @@ export function TransportBar() {
             <Circle size={14} aria-hidden="true" fill="currentColor" />
           </button>
 
-          <span className={styles.controlDivider} aria-hidden="true" />
+        </div>
+        <div className={styles.options} role="group" aria-label="再生・録音設定">
 
           <button
             type="button"
-            className={`${styles.transportBtn} ${styles.secondaryToggle} ${
+            className={`${styles.transportBtn} ${styles.optionBtn} ${
               project.loop.enabled ? styles.loopBtnActive : ''
             }`}
             onClick={handleToggleLoop}
             disabled={isInputLocked}
+            title="ループ再生を切替"
             aria-label="ループ再生を切替"
             aria-pressed={project.loop.enabled}
           >
@@ -376,10 +385,11 @@ export function TransportBar() {
 
           <button
             type="button"
-            className={`${styles.transportBtn} ${styles.secondaryToggle} ${
+            className={`${styles.transportBtn} ${styles.optionBtn} ${
               snapshot.metronomeEnabled ? styles.loopBtnActive : ''
             }`}
             onClick={toggleMetronome}
+            title="メトロノームを切替"
             aria-label="メトロノームを切替"
             aria-pressed={snapshot.metronomeEnabled}
           >
@@ -388,7 +398,7 @@ export function TransportBar() {
 
           <button
             type="button"
-            className={`${styles.transportBtn} ${styles.secondaryToggle} ${
+            className={`${styles.transportBtn} ${styles.optionBtn} ${
               snapshot.countInEnabled ? styles.loopBtnActive : ''
             }`}
             onClick={toggleCountIn}
@@ -497,7 +507,7 @@ export function TransportBar() {
               </span>
             ) : (
               <span className={styles.headphoneHint}>
-                モニターOFF固定・ヘッドホン使用を推奨
+                入力モニター OFF · ヘッドホン推奨
               </span>
             )}
           </div>

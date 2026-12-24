@@ -317,7 +317,7 @@ export function AiToolsPanel() {
       }
 
       if (!assetStore.putRecording) {
-        throw new Error('ローカル音声ストア（IndexedDB）が利用できません。')
+        throw new Error('このブラウザには音声を保存できません。')
       }
 
       setSplitStage('saving')
@@ -427,10 +427,14 @@ export function AiToolsPanel() {
       <div className={styles.header}>
         <div className={styles.titleRow}>
           <Sparkles size={15} aria-hidden="true" className={styles.icon} />
-          <span className={styles.title}>AI Tools</span>
+          <span className={styles.title}>AI ツール</span>
         </div>
         <span className={styles.milestoneNote}>
-          Songstarter / AI マスタリング / ブラウザ内ステム分離
+          {aiTool === 'songstarter'
+            ? '作りたい曲の雰囲気から、4 小節の下書きを作ります。'
+            : aiTool === 'mastering'
+              ? '音量と音質を整え、A/B で原音と聴き比べます。'
+              : '音声をパートごとに分け、別々のトラックに追加します。'}
         </span>
       </div>
 
@@ -465,7 +469,7 @@ export function AiToolsPanel() {
             <div className={styles.songstarterWrap}>
               <label className={styles.promptField}>
                 <span className={styles.fieldLabel}>
-                  イメージ・プロンプト（任意・最大 300 文字）
+                  曲のイメージ（任意・300 文字まで）
                 </span>
                 <input
                   type="text"
@@ -538,7 +542,7 @@ export function AiToolsPanel() {
                     ) : (
                       <Plus size={14} aria-hidden="true" />
                     )}
-                    <span>現在の曲へトラック追加</span>
+                    <span>この曲に追加</span>
                   </button>
                   <button
                     type="button"
@@ -603,7 +607,7 @@ export function AiToolsPanel() {
                   ) : (
                     <Wand2 size={14} aria-hidden="true" />
                   )}
-                  <span>{isAnalyzing ? '解析中…' : 'AI 解析してマスタリング'}</span>
+                  <span>{isAnalyzing ? '解析中…' : '解析してマスタリング'}</span>
                 </button>
 
                 {mastering && (
@@ -614,7 +618,7 @@ export function AiToolsPanel() {
                     disabled={isReadOnly}
                     onClick={handleToggleMasteringAb}
                   >
-                    <span>A/B: {mastering.enabled ? 'Master ON' : 'Bypass (OFF)'}</span>
+                    <span>A/B: {mastering.enabled ? 'マスター適用中' : '原音'}</span>
                   </button>
                 )}
               </div>
@@ -674,7 +678,7 @@ export function AiToolsPanel() {
                     setSplitterError(null)
                   }}
                 >
-                  ローカル音声ファイル
+                  音声ファイル
                 </button>
                 <button
                   type="button"
@@ -688,7 +692,7 @@ export function AiToolsPanel() {
                     setSplitterError(null)
                   }}
                 >
-                  既存 Audio クリップ ({projectAudioClips.length})
+                  曲内のクリップ ({projectAudioClips.length})
                 </button>
               </div>
 
@@ -727,7 +731,7 @@ export function AiToolsPanel() {
                   </div>
                 ) : (
                   <label className={styles.field}>
-                    <span className={styles.fieldLabel}>プロジェクト内の Audio クリップ</span>
+                    <span className={styles.fieldLabel}>分離するクリップ</span>
                     <select
                       className={styles.select}
                       value={effectiveClipKey}
@@ -801,7 +805,7 @@ export function AiToolsPanel() {
                       {splitStage === 'decoding'
                         ? 'デコード中…'
                         : splitStage === 'saving'
-                          ? 'IndexedDB へ保存中…'
+                          ? '音声を保存中…'
                           : `ステム分離中 ${splitProgress}%`}
                     </span>
                     <span className={`${styles.progressPct} tabular-nums`}>

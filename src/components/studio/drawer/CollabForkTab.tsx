@@ -251,7 +251,7 @@ export function CollabForkTab() {
             <h3 className={styles.sectionTitle}>他のメンバーと更新が競合しました</h3>
           </div>
           <p className={styles.bodyText}>
-            リモート版 v{conflict.remoteVersion}（{formatShortTime(conflict.remoteUpdatedAt)} 更新）が存在します。どちらを採用するか選択してください。
+            クラウドに v{conflict.remoteVersion}（{formatShortTime(conflict.remoteUpdatedAt)} 更新）があります。残す版を選んでください。
           </p>
           <div className={styles.conflictActions}>
             <button
@@ -260,7 +260,7 @@ export function CollabForkTab() {
               onClick={() => void handleResolveConflict('take-remote')}
               disabled={conflictBusy}
             >
-              最新を取り込む
+              クラウドの最新版を使う
             </button>
             <button
               type="button"
@@ -268,7 +268,7 @@ export function CollabForkTab() {
               onClick={() => void handleResolveConflict('force-local')}
               disabled={conflictBusy}
             >
-              自分の変更で上書き
+              自分の変更でクラウドを上書き
             </button>
           </div>
         </section>
@@ -278,7 +278,7 @@ export function CollabForkTab() {
         <div className={styles.sectionHeaderRow}>
           <div className={styles.sectionHeader}>
             <Users size={15} aria-hidden="true" className={styles.icon} />
-            <h3 className={styles.sectionTitle}>共同制作 & 招待</h3>
+            <h3 className={styles.sectionTitle}>メンバーと招待</h3>
           </div>
           {canUseCollab && (
             <button
@@ -298,7 +298,7 @@ export function CollabForkTab() {
         {!user ? (
           <>
             <p className={styles.bodyText}>
-              ログインすると招待リンクの発行、複数人での共同編集、タイムスタンプ付きコメントが利用できます。
+              ログインすると、メンバーを招待して一緒に編集したり、曲の途中にコメントを残したりできます。
             </p>
             <button type="button" className={styles.primaryBtn} onClick={openAuthModal}>
               <LogIn size={15} aria-hidden="true" />
@@ -320,7 +320,7 @@ export function CollabForkTab() {
                   disabled={inviteBusy}
                 >
                   <Link2 size={15} aria-hidden="true" />
-                  <span>{inviteBusy ? '作成中…' : '招待リンクを作成＆コピー'}</span>
+                  <span>{inviteBusy ? '作成中…' : '招待リンクを作成してコピー'}</span>
                 </button>
 
                 {inviteUrl && (
@@ -406,7 +406,7 @@ export function CollabForkTab() {
         <section className={styles.section} aria-label="タイムスタンプ付きコメント">
           <div className={styles.sectionHeader}>
             <MessageSquare size={15} aria-hidden="true" className={styles.icon} />
-            <h3 className={styles.sectionTitle}>タイムスタンプコメント</h3>
+            <h3 className={styles.sectionTitle}>再生位置へのコメント</h3>
           </div>
 
           <form className={styles.commentForm} onSubmit={(e) => void handleSubmitComment(e)}>
@@ -488,7 +488,7 @@ export function CollabForkTab() {
       <section className={styles.section} aria-label="Fork 系譜">
         <div className={styles.sectionHeader}>
           <GitFork size={15} aria-hidden="true" className={styles.icon} />
-          <h3 className={styles.sectionTitle}>Fork 系譜</h3>
+          <h3 className={styles.sectionTitle}>複製元と Fork</h3>
         </div>
 
         {project.forkedFromTitle ? (

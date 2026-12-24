@@ -55,6 +55,7 @@ export function MixerPanel() {
                 <button
                   type="button"
                   className={styles.trackTitleBtn}
+                  aria-pressed={selected}
                   onClick={() => selectTrack(track.id)}
                   title={track.name}
                 >
@@ -72,7 +73,7 @@ export function MixerPanel() {
 
               <div className={styles.controlGroup}>
                 <div className={styles.sliderHeader}>
-                  <span className={styles.controlLabel}>Vol</span>
+                  <span className={styles.controlLabel}>音量</span>
                   <span className={`${styles.controlValue} tabular-nums`}>{volPercent}%</span>
                 </div>
                 <input
@@ -154,7 +155,7 @@ export function MixerPanel() {
                       ? 'Drum 録音は非対応（シーケンサーで編集）'
                       : isReadOnly
                         ? '読み取り専用モード中は録音待機できません'
-                        : '録音待機（Audio / MIDI 単一排他）'
+                        : 'このトラックで録音する'
                   }
                   onClick={() => toggleArm(project.id, track.id)}
                   aria-label={

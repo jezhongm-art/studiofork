@@ -110,6 +110,7 @@ export function AutomationMobileEditor() {
     <section
       className={styles.editor}
       aria-label="選択トラック オートメーション編集"
+      id="automation-editor"
       data-testid="automation-mobile-editor"
     >
       <div className={styles.header}>
@@ -274,7 +275,7 @@ export function AutomationMobileEditor() {
         </>
       ) : (
         <p className={styles.emptyHint}>
-          ポイントはまだありません（最大 {MAX_AUTOMATION_POINTS} 点）。再生ヘッドを合わせて「現在位置に追加」で登録できます。
+          ルーラーで位置を選び、「現在位置に追加」を押します。最大 {MAX_AUTOMATION_POINTS} 点まで登録できます。
         </p>
       )}
     </section>

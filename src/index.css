@@ -6,7 +6,14 @@
   box-sizing: border-box;
 }
 
-html,
+html {
+  font-size: 100%;
+  color-scheme: dark;
+  accent-color: var(--accent-primary);
+  scrollbar-color: var(--border-strong) transparent;
+  scrollbar-width: thin;
+}
+
 body,
 #root {
   height: 100dvh;
@@ -29,6 +36,7 @@ input,
 select,
 textarea {
   font: inherit;
+  font-variant-numeric: tabular-nums;
   color: inherit;
 }
 
@@ -41,13 +49,45 @@ a {
   text-decoration: none;
 }
 
+button, a {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+button:active:not(:disabled) {
+  filter: brightness(0.9);
+}
+
+::selection {
+  color: var(--text-inverse);
+  background: var(--accent-primary);
+}
+
+input::placeholder, textarea::placeholder {
+  color: var(--text-muted);
+}
+
 :focus-visible {
-  outline: 2px solid var(--accent-primary);
+  outline: 2px solid #98f6df;
   outline-offset: 2px;
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 767px) {
+  :root {
+    --topbar-height: 58px;
+  }
+
+  dialog :is(input:not([type="radio"], [type="checkbox"]), select, textarea) {
+    font-size: 16px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

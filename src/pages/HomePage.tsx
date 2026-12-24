@@ -1,4 +1,5 @@
 import {
+  Plus,
   Cloud,
   CloudOff,
   GitFork,
@@ -32,18 +33,61 @@ const MAX_PREVIEW_TRACKS = 4
 
 function formatSyncBadgeLabel(isLoggedIn: boolean, syncStatus: SyncStatus): string {
   if (!isLoggedIn) {
-    return 'ローカル保存 · ログインでクラウド同期可'
+    return 'このブラウザに保存 · ログインでクラウド同期'
   }
   switch (syncStatus) {
     case 'syncing':
-      return 'クラウド自動同期 ON（同期中…）'
+      return 'クラウドに自動保存（同期中…）'
     case 'offline':
-      return 'クラウド自動同期 ON（オフライン待機）'
+      return 'クラウドに自動保存（オフライン待機）'
     case 'error':
-      return 'クラウド自動同期 ON（同期エラー）'
+      return 'クラウドに自動保存（同期エラー）'
     default:
-      return 'クラウド自動同期 ON'
+      return 'クラウドに自動保存'
   }
+}
+
+function DemoCover({ id }: { readonly id: string }) {
+  return (
+    <svg className={styles.cover} viewBox="0 0 400 120" aria-hidden="true" preserveAspectRatio="xMidYMid slice">
+      {id === 'demo-analog-horizon' ? (
+        <>
+          <rect width="400" height="120" fill="#ed995e" />
+          <circle cx="270" cy="76" r="66" fill="#ffe4a3" />
+          <path fill="#da6543" d="M0 32L50 48 72 41 196 79 290 63 400 86V120H0Z" />
+          <path fill="#8f3940" d="M0 80L105 58 202 90 400 40V120H0Z" />
+          <path fill="#362334" d="M0 68L135 90 192 95 333 65 400 70V120H0Z" />
+          {Array.from({ length: 8 }, (_, i) => (
+            <path key={i} d={`M0 ${96+i*4} Q160 ${83+i*4} 400 ${117+i*2}`} stroke="#ffb172" fill="none" />
+          ))}
+        </>
+      ) : id === 'demo-midnight-groove' ? (
+        <>
+          <rect width="400" height="120" fill="#0b373d" />
+          {Array.from({ length: 30 }, (_, i) => (
+            <path key={i} d={`M-10 ${32+i*3} C95 ${-60+i*3} 128 ${160-i*3} 220 ${54+i*2} S349 ${-4+i*4} 415 ${48+i*3}`}
+              fill="none" stroke={i % 5 === 0 ? '#bbfee2' : '#38ceba'} strokeWidth="1.3" />
+          ))}
+          <circle cx="276" cy="50" r="36" fill="#071f29" />
+          {Array.from({ length: 8 }, (_, i) => (
+            <circle key={i} cx="276" cy="50" r={9+i*3.2} fill="none" stroke="#328881" />
+          ))}
+          <circle cx="276" cy="50" r="8" fill="#bcffde" />
+        </>
+      ) : (
+        <>
+          <rect width="400" height="120" fill="#879eed" />
+          <circle cx="144" cy="56" r="40" fill="#ffc1af" />
+          <path fill="#4354a2" d="M0 32H28V70H50V44H82V78H182V59H224V80H246V34H286V69H342V40H400V120H0Z" />
+          <path fill="#18264c" d="M0 66H60V76H121V101H167V91H236V78H281V27H313V58H355V21H372V77H400V120H0Z" />
+          {Array.from({ length: 6 }, (_, i) => (
+            <path key={i} d={`M286 ${38+i*8}h21 M12 ${73+i*8}h40 M321 ${68+i*8}h24`} stroke="#ffc2a6" strokeWidth="3" strokeDasharray="4 5" />
+          ))}
+          <path d="M0 4Q172 111 400 12M0 10Q172 117 400 18M72 0V120M53 19H91" fill="none" stroke="#152340" strokeWidth="2" />
+        </>
+      )}
+    </svg>
+  )
 }
 
 function TrackPreviewBars({ project }: { readonly project: Project }) {
@@ -180,7 +224,7 @@ export function HomePage() {
   } = useProjects()
   const { user, syncStatus, openAuthModal, syncNow } = useAuthSync()
 
-  const [aiModalOpen, setAiModalOpen] = useState(false)
+  const [createTab, setCreateTab] = useState<'track' | 'ai' | null>(null)
   const [feedItems, setFeedItems] = useState<readonly PublicFeedItem[]>([])
   const [feedLoading, setFeedLoading] = useState(true)
   const [feedError, setFeedError] = useState<string | null>(null)
@@ -310,70 +354,49 @@ export function HomePage() {
     <main className={styles.page}>
       <div className={styles.header}>
         <div className={styles.headerCopy}>
-          <h1 className={styles.heading}>デモ楽曲を Fork して制作を始める</h1>
-          <p className={styles.subtitle}>
-            {isLoggedIn
-              ? '気になるデモや公開プロジェクトを自分用に複製（Fork）して制作を始められます。作成・編集したプロジェクトはクラウドへ自動同期されます。'
-              : '気になるデモや公開プロジェクトを自分用に複製（Fork）して制作を始められます。変更はこのブラウザへローカル保存され、ログインするとクラウド同期できます。'}
-          </p>
-        </div>
-
-        <div
-          className={`${styles.syncNotice} ${
-            isLoggedIn
-              ? isSyncDegraded
-                ? styles.syncNoticeWarn
-                : styles.syncNoticeCloud
-              : styles.syncNoticeLocal
-          }`}
-          role="status"
-          data-testid="home-sync-status"
-        >
-          {isLoggedIn ? (
-            isSyncDegraded ? (
-              <CloudOff size={15} aria-hidden="true" className={styles.syncIcon} />
+          <h1 className={styles.heading}>制作を始める</h1>
+          <div
+            className={`${styles.syncNotice} ${
+              isLoggedIn
+                ? isSyncDegraded
+                  ? styles.syncNoticeWarn
+                  : styles.syncNoticeCloud
+                : styles.syncNoticeLocal
+            }`}
+            role="status"
+            data-testid="home-sync-status"
+          >
+            {isLoggedIn ? (
+              isSyncDegraded ? (
+                <CloudOff size={15} aria-hidden="true" className={styles.syncIcon} />
+              ) : (
+                <Cloud size={15} aria-hidden="true" className={styles.syncIcon} />
+              )
             ) : (
-              <Cloud size={15} aria-hidden="true" className={styles.syncIcon} />
-            )
-          ) : (
-            <HardDrive size={15} aria-hidden="true" className={styles.syncIcon} />
-          )}
-          <span>{syncBadgeLabel}</span>
+              <HardDrive size={15} aria-hidden="true" className={styles.syncIcon} />
+            )}
+            <span>{syncBadgeLabel}</span>
+          </div>
+        </div>
+        <div className={styles.startActions}>
+          <button type="button" className={styles.quickBtn} onClick={() => setCreateTab('ai')} disabled={isReadOnly}>
+            <Sparkles size={17} aria-hidden="true" />
+            AI Songstarter
+          </button>
+          <button type="button" className={styles.primaryBtn} onClick={() => setCreateTab('track')} disabled={isReadOnly}>
+            <Plus size={18} aria-hidden="true" />
+            新規作成
+          </button>
         </div>
       </div>
 
       <section className={styles.feedSection} aria-label="初期デモ楽曲一覧">
         <div className={styles.sectionHeader}>
           <div className={styles.sectionHeadingGroup}>
-            <h2 className={styles.sectionTitle}>スターターデモ</h2>
-            <p className={styles.sectionNote}>
-              用途に合わせて「複製して制作（Fork）」と「そのまま試聴・確認」を使い分けられます。
-            </p>
+            <h2 className={styles.sectionTitle}>デモから始める</h2>
+            <p className={styles.sectionNote}>「複製して編集」で元のデモを残したまま曲を作れます。</p>
           </div>
-          <span className={`${styles.sectionCount} tabular-nums`}>
-            {demos.length} プロジェクト
-          </span>
-        </div>
-
-        <div className={styles.actionGuide} aria-label="操作ガイド">
-          <div className={styles.guideItem}>
-            <span className={`${styles.guideBadge} ${styles.guideBadgeFork}`}>
-              <GitFork size={13} aria-hidden="true" />
-              <span>自分用に複製して制作（Fork）</span>
-            </span>
-            <p className={styles.guideDesc}>
-              元デモを残したまま自分専用のコピーを作成して編集・保存（ログイン時はクラウド同期対象）
-            </p>
-          </div>
-          <div className={styles.guideItem}>
-            <span className={`${styles.guideBadge} ${styles.guideBadgePreview}`}>
-              <Headphones size={13} aria-hidden="true" />
-              <span>デモをそのまま試聴・確認</span>
-            </span>
-            <p className={styles.guideDesc}>
-              コピーを増やさず元デモを開いて音を聴いたり中身を確認（編集しても「初期デモを復元」でいつでも戻せる）
-            </p>
-          </div>
+          <span className={styles.sectionCount}>{demos.length} 曲</span>
         </div>
 
         {isReadOnly && (
@@ -400,10 +423,11 @@ export function HomePage() {
           <div className={styles.cardGrid}>
             {demos.map((demo) => (
               <article key={demo.id} className={styles.card}>
+                <DemoCover id={demo.id} />
                 <div className={styles.cardTop}>
                   <h3 className={styles.cardTitle}>{demo.title}</h3>
                   <p className={`${styles.cardMeta} tabular-nums`}>
-                    {demo.bpm} BPM · {demo.tracks.length} トラック · Web Audio 実音再生
+                    {demo.bpm} BPM · {demo.tracks.length} トラック
                   </p>
                 </div>
 
@@ -419,7 +443,7 @@ export function HomePage() {
                     aria-label={`${demo.title} を複製して制作（Fork）`}
                   >
                     <GitFork size={15} aria-hidden="true" />
-                    <span>複製して制作（Fork）</span>
+                    <span>複製して編集</span>
                   </button>
                   <Link
                     to={`/studio/${demo.id}`}
@@ -428,7 +452,7 @@ export function HomePage() {
                     aria-label={`${demo.title} をそのまま試聴・確認`}
                   >
                     <Headphones size={15} aria-hidden="true" />
-                    <span>そのまま試聴・確認</span>
+                    <span>試聴する</span>
                   </Link>
                 </div>
               </article>
@@ -445,7 +469,7 @@ export function HomePage() {
               <h2 className={styles.sectionTitle}>コミュニティ公開フィード</h2>
             </div>
             <p className={styles.sectionNote}>
-              公開設定された楽曲を試聴・いいね・Fork できます（ログイン時はクラウド上に複製保存）。
+              気になる曲を聴いて、いいねや Fork で参加しましょう。
             </p>
           </div>
           <button
@@ -471,7 +495,7 @@ export function HomePage() {
         ) : feedItems.length === 0 ? (
           <div className={styles.emptyState}>
             <p className={styles.emptyText}>
-              まだ公開されているプロジェクトはありません。スタジオの「Export / 共有」から自分の楽曲を公開するとここに表示されます。
+              まだ公開されているプロジェクトはありません。スタジオの「書き出し・共有」から自分の楽曲を公開するとここに表示されます。
             </p>
           </div>
         ) : (
@@ -528,7 +552,7 @@ export function HomePage() {
                     >
                       <GitFork size={15} aria-hidden="true" />
                       <span>
-                        {forkingFeedId === item.id ? '複製中…' : '複製して制作（Fork）'}
+                        {forkingFeedId === item.id ? '複製中…' : '複製して編集'}
                       </span>
                     </button>
                   ) : (
@@ -540,7 +564,7 @@ export function HomePage() {
                     aria-label={`${item.title} を試聴・確認`}
                   >
                     <Headphones size={15} aria-hidden="true" />
-                    <span>試聴・確認</span>
+                    <span>試聴する</span>
                   </Link>
                 </div>
               </article>
@@ -549,29 +573,11 @@ export function HomePage() {
         )}
       </section>
 
-      <section className={styles.quickBar} aria-label="AI Songstarter クイック起動">
-        <div className={styles.quickCopy}>
-          <h2 className={styles.quickTitle}>AI Songstarter から下書きを始める</h2>
-          <p className={styles.quickDesc}>
-            ジャンル・ムード・テンポの条件設定や、指定トラック構成からの新規プロジェクト作成をすぐ開始できます。
-          </p>
-        </div>
-        <button
-          type="button"
-          className={styles.quickBtn}
-          onClick={() => setAiModalOpen(true)}
-          disabled={isReadOnly}
-        >
-          <Sparkles size={15} aria-hidden="true" />
-          <span>AI Songstarter を開く</span>
-        </button>
-      </section>
-
       <NewTrackModal
-        open={aiModalOpen}
-        initialTab="ai"
+        open={createTab !== null}
+        initialTab={createTab ?? 'ai'}
         allowAddTracks={false}
-        onClose={() => setAiModalOpen(false)}
+        onClose={() => setCreateTab(null)}
         onCreateTrack={handleCreateFromModal}
         onSongstarterResult={handleSongstarterFromHome}
       />

@@ -27,9 +27,9 @@ const TRACK_KIND_OPTIONS: readonly {
   readonly label: string
   readonly desc: string
 }[] = [
-  { kind: 'audio', label: 'Audio', desc: 'ボーカル・ギター・ループ素材' },
-  { kind: 'midi', label: 'MIDI / Synth', desc: 'シンセ・ベース・コード入力' },
-  { kind: 'drum', label: 'Drum / Pattern', desc: '16 ステップシーケンサー対応' },
+  { kind: 'audio', label: 'オーディオ', desc: 'ボーカル・ギター・ループ素材' },
+  { kind: 'midi', label: 'MIDI', desc: 'シンセ・ベース・コード入力' },
+  { kind: 'drum', label: 'ドラム', desc: '16 ステップでリズムを入力' },
 ]
 
 function NewTrackModalContent({
@@ -105,7 +105,7 @@ function NewTrackModalContent({
           onClick={() => setTab('track')}
         >
           <Plus size={15} aria-hidden="true" />
-          <span>トラック追加</span>
+          <span>{allowAddTracks ? 'トラック' : '楽器から作る'}</span>
         </button>
         <button
           id={`${tabPrefix}-tab-ai`}
@@ -180,7 +180,7 @@ function NewTrackModalContent({
             </button>
             <button type="submit" className={styles.primaryBtn}>
               <Plus size={15} aria-hidden="true" />
-              <span>トラックを追加</span>
+              <span>{allowAddTracks ? 'トラックを追加' : '作成して開く'}</span>
             </button>
           </div>
         </form>
@@ -193,11 +193,11 @@ function NewTrackModalContent({
           onSubmit={handleAiSubmit}
         >
           <p className={styles.note}>
-            プロンプトやジャンル・ムード・テンポから、Drum・Bass・Chords &amp; Lead の 4 小節ブループリントを自動生成します（Workers AI / オフライン自動フォールバック対応）。
+            ドラム、ベース、コードとメロディを組み合わせて 4 小節の下書きを作ります。オフラインでも使えます。
           </p>
 
           <label className={styles.field}>
-            <span className={styles.label}>イメージ・プロンプト（任意・最大 300 文字）</span>
+            <span className={styles.label}>曲のイメージ（任意・300 文字まで）</span>
             <input
               type="text"
               value={prompt}
@@ -293,7 +293,7 @@ function NewTrackModalContent({
                 {isGenerating
                   ? '生成中…'
                   : allowAddTracks
-                    ? '現在の曲へトラック追加'
+                    ? 'この曲に追加'
                     : '新しい曲を生成して開く'}
               </span>
             </button>
@@ -313,7 +313,7 @@ export function NewTrackModal({
   onSongstarterResult,
 }: NewTrackModalProps) {
   return (
-    <ModalFrame open={open} title="新規トラック & AI Songstarter" onClose={onClose}>
+    <ModalFrame open={open} title={allowAddTracks ? 'トラックを追加' : '新規プロジェクト'} onClose={onClose}>
       {open && (
         <NewTrackModalContent
           initialTab={initialTab}

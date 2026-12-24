@@ -16,7 +16,7 @@
 }
 
 .filterBtn {
-  min-height: 28px;
+  min-height: 34px;
   padding: 0 9px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-default);
@@ -66,12 +66,15 @@
   gap: var(--space-2);
 }
 
+.filterBar { position: sticky; top: -12px; padding-block: 8px; background: var(--bg-panel); }
+.loopItem:hover { border-color: var(--border-strong); }
+.helperText { overflow-wrap: anywhere; }
 .loopItem {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
+  padding: var(--space-3);
   border-radius: var(--radius-md);
   background-color: var(--bg-canvas);
   border: 1px solid var(--border-default);
@@ -138,8 +141,9 @@
 
 @media (max-width: 767px) {
   .filterBtn {
-    min-height: 36px;
-    padding: 0 12px;
+    min-height: 44px;
+    min-width: 44px;
+    padding: 0 8px;
   }
 
   .addBtn {

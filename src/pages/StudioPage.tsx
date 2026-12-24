@@ -104,7 +104,7 @@ function StudioWorkspace() {
 
   useEffect(() => {
     if (conflictByProjectId[project.id]) {
-      setNotice('他のメンバーと編集が競合しました。右ドロワーの「コラボ」タブから解決してください。')
+      setNotice('他のメンバーと編集が競合しました。「共同制作」タブから解決してください。')
     }
   }, [conflictByProjectId, project.id, setNotice])
 
@@ -130,7 +130,7 @@ function StudioWorkspace() {
         const prevComments = knownCommentCountRef.current
         if (prevVersion !== null && snapshot.version > prevVersion) {
           setNotice(
-            `他のメンバーがプロジェクトを更新しました（v${snapshot.version}）。コラボタブから「同期」してください。`,
+            `他のメンバーがプロジェクトを更新しました（v${snapshot.version}）。「共同制作」タブから「同期」してください。`,
           )
         } else if (prevComments !== null && snapshot.comments.length > prevComments) {
           setNotice(
@@ -420,7 +420,7 @@ function StudioWorkspace() {
           aria-label="下部ドックを開く"
         >
           <PanelBottom size={18} aria-hidden="true" />
-          <span>Dock</span>
+          <span>楽器・編集</span>
         </button>
 
         <button
@@ -433,7 +433,7 @@ function StudioWorkspace() {
           aria-label="右ドロワーを開く"
         >
           <PanelRight size={18} aria-hidden="true" />
-          <span>Drawer</span>
+          <span>ループ・共同</span>
         </button>
 
         <button
@@ -443,7 +443,7 @@ function StudioWorkspace() {
           aria-label="新規トラックを追加"
         >
           <Plus size={18} aria-hidden="true" />
-          <span>+ Track</span>
+          <span>トラック追加</span>
         </button>
 
         <button
@@ -453,7 +453,7 @@ function StudioWorkspace() {
           aria-label="書き出しと共有を開く"
         >
           <Share2 size={18} aria-hidden="true" />
-          <span>Export</span>
+          <span>書き出し</span>
         </button>
       </div>
 
@@ -485,7 +485,7 @@ function StudioWorkspace() {
             </p>
             {selectedClipEntry.clip.kind === 'audio' && (
               <p className={styles.deleteDialogHint}>
-                参照中の音声アセットは他プロジェクト（Fork先含む）の保護のため即時破棄せず、次回起動時の安全条件付き GC で整理されます。
+                ほかの曲で使っている音声は残ります。不要になった音声は次回起動時に整理されます。
               </p>
             )}
             <div className={styles.deleteDialogActions}>
@@ -638,7 +638,7 @@ export function StudioPage() {
       <div className={styles.notFoundCard}>
         <h1 className={styles.notFoundTitle}>プロジェクトが見つかりません</h1>
         <p className={styles.fallbackText}>
-          指定されたプロジェクト ID（{projectId ?? '未指定'}）はローカル保存・公開リンクのいずれにも存在しません。
+          このブラウザに保存されていないか、公開が終了した可能性があります。
         </p>
         <div className={styles.notFoundActions}>
           <Link to="/projects" className={styles.secondaryBtn}>

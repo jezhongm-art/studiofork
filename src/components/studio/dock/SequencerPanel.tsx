@@ -123,7 +123,7 @@ export function SequencerPanel() {
             onClick={handleCreatePattern}
           >
             <Plus size={15} aria-hidden="true" />
-            <span>新規パターンクリップを作成</span>
+            <span>パターンを作成</span>
           </button>
         </div>
       </div>
@@ -146,7 +146,7 @@ export function SequencerPanel() {
           <span className={styles.clipLabel}>{patternClip.name}</span>
         </div>
         <span className={`${styles.infoText} tabular-nums`}>
-          16 steps · 1 bar · {snapshot.isPlaying ? '再生連動中' : '待機中'}
+          16 ステップ · 1 小節 · {snapshot.isPlaying ? '再生連動中' : '待機中'}
         </span>
       </div>
 
@@ -157,7 +157,7 @@ export function SequencerPanel() {
           style={{ ['--seq-accent' as string]: selectedTrack.color }}
         >
           <div className={styles.headerRow} aria-hidden="true">
-            <span className={styles.rowHeaderSpacer}>Part</span>
+            <span className={styles.rowHeaderSpacer}>パート</span>
             {STEP_INDICES.map((stepIdx) => (
               <span
                 key={stepIdx}

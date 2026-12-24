@@ -108,13 +108,13 @@ export function InvitePage() {
           <>
             <h1 className={styles.title}>{invite.projectTitle}</h1>
             <p className={styles.desc}>
-              <strong>@{invite.inviterUsername}</strong> さんから共同制作（編集者）へ招待されています。
+              <strong>@{invite.inviterUsername}</strong> さんから共同制作への招待が届いています。
             </p>
 
             <dl className={styles.metaList}>
               <div className={styles.metaRow}>
                 <dt className={styles.dt}>権限</dt>
-                <dd className={styles.dd}>編集者（Editor）</dd>
+                <dd className={styles.dd}>編集者</dd>
               </div>
               <div className={styles.metaRow}>
                 <dt className={styles.dt}>有効期限</dt>
@@ -138,7 +138,7 @@ export function InvitePage() {
                   disabled={accepting}
                 >
                   <CheckCircle2 size={16} aria-hidden="true" />
-                  <span>{accepting ? '参加処理中…' : '参加して Studio を開く'}</span>
+                  <span>{accepting ? '参加処理中…' : '参加してスタジオを開く'}</span>
                   <ArrowRight size={15} aria-hidden="true" />
                 </button>
               ) : (

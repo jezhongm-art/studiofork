@@ -26,6 +26,7 @@
 }
 
 .fieldset {
+  min-width: 0;
   margin: 0;
   padding: 0;
   border: none;
@@ -126,6 +127,10 @@
 }
 
 .switchBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
   min-width: 56px;
   min-height: 36px;
   padding: 0 var(--space-3);
@@ -186,7 +191,7 @@
 }
 
 .copyBtn:hover {
-  background-color: rgba(56, 189, 248, 0.22);
+  background-color: var(--action-hover);
 }
 
 .previewBox {
@@ -269,14 +274,15 @@
 }
 
 .primaryBtn {
-  border: 1px solid var(--accent-primary-border);
-  background-color: var(--accent-primary-soft);
-  color: var(--text-primary);
+  border: 1px solid var(--accent-primary);
+  background-color: var(--accent-primary);
+  color: var(--text-inverse);
+  font-weight: 650;
 }
 
 .primaryBtn:hover:not(:disabled) {
-  background-color: rgba(56, 189, 248, 0.22);
-  border-color: var(--accent-primary);
+  background-color: var(--accent-primary-hover);
+  border-color: var(--accent-primary-hover);
 }
 
 .primaryBtn:disabled,
@@ -303,6 +309,9 @@
     min-height: 44px;
   }
 
+  .copyBtn { min-height: 44px; }
+  .formatOption { flex-direction: row; align-items: center; gap: 14px; min-height: 48px; }
+  .formatLabel { min-width: 44px; }
   .formatGrid {
     grid-template-columns: 1fr;
   }

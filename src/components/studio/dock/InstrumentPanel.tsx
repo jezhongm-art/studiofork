@@ -157,7 +157,7 @@ export function InstrumentPanel() {
     ? 'ミュート中のため試聴出力で発音中'
     : liveMidiTarget.track
       ? `${liveMidiTarget.track.name}（FX 経由）`
-      : 'Audition バス'
+      : '試聴出力'
 
   const midiLabel =
     midiStatus.state === 'unsupported'
@@ -178,6 +178,8 @@ export function InstrumentPanel() {
             <button
               type="button"
               role="tab"
+              id="instrument-tab-keys"
+              aria-controls="instrument-input"
               aria-selected={view === 'keys'}
               className={`${styles.segmentBtn} ${view === 'keys' ? styles.segmentActive : ''}`}
               onClick={() => setView('keys')}
@@ -188,6 +190,8 @@ export function InstrumentPanel() {
             <button
               type="button"
               role="tab"
+              id="instrument-tab-pads"
+              aria-controls="instrument-input"
               aria-selected={view === 'pads'}
               className={`${styles.segmentBtn} ${view === 'pads' ? styles.segmentActive : ''}`}
               onClick={() => setView('pads')}
@@ -271,7 +275,7 @@ export function InstrumentPanel() {
       </div>
 
       {view === 'keys' ? (
-        <div className={styles.keyboardStage} aria-label="1オクターブ鍵盤">
+        <div id="instrument-input" role="tabpanel" aria-labelledby={`instrument-tab-${view}`} className={styles.keyboardStage} aria-label="1オクターブ鍵盤">
           <div className={styles.whiteKeyRow}>
             {whiteKeys.map((key) => {
               const pressed = activeInputs.has(key.id)
@@ -337,7 +341,7 @@ export function InstrumentPanel() {
           </div>
         </div>
       ) : (
-        <div className={styles.padGrid} aria-label="16 ドラムパッド">
+        <div id="instrument-input" role="tabpanel" aria-labelledby={`instrument-tab-${view}`} className={styles.padGrid} aria-label="16 ドラムパッド">
           {PAD_LABELS.map((label, idx) => {
             const id = `pad-${idx}`
             const pressed = activeInputs.has(id)

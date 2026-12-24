@@ -49,6 +49,8 @@ function AuthModalContent({ onClose }: { readonly onClose: () => void }) {
         <button
           type="button"
           role="tab"
+          id="auth-tab-login"
+          aria-controls="auth-fields"
           aria-selected={mode === 'login'}
           className={`${styles.tabBtn} ${mode === 'login' ? styles.tabBtnActive : ''}`}
           onClick={() => {
@@ -61,6 +63,8 @@ function AuthModalContent({ onClose }: { readonly onClose: () => void }) {
         <button
           type="button"
           role="tab"
+          id="auth-tab-register"
+          aria-controls="auth-fields"
           aria-selected={mode === 'register'}
           className={`${styles.tabBtn} ${mode === 'register' ? styles.tabBtnActive : ''}`}
           onClick={() => {
@@ -72,67 +76,69 @@ function AuthModalContent({ onClose }: { readonly onClose: () => void }) {
         </button>
       </div>
 
-      <p className={styles.hint}>
-        {mode === 'login'
-          ? 'PC とスマホ間でプロジェクトおよびマイク録音を自動クラウド同期します。'
-          : 'ユーザー名（3〜24 文字の英数字・_・-）とパスワード（8 文字以上）で無料アカウントを作成します。'}
-      </p>
-
-      <label className={styles.field}>
-        <span className={styles.label}>ユーザー名</span>
-        <input
-          type="text"
-          name="username"
-          autoComplete="username"
-          value={username}
-          onChange={(e) => setUsername(e.target.value)}
-          placeholder="studio_user"
-          className={styles.input}
-          disabled={submitting}
-          required
-        />
-      </label>
-
-      <label className={styles.field}>
-        <span className={styles.label}>パスワード</span>
-        <input
-          type="password"
-          name="password"
-          autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          placeholder="8 文字以上"
-          className={styles.input}
-          disabled={submitting}
-          required
-        />
-      </label>
-
-      {error && (
-        <p className={styles.errorBox} role="alert">
-          {error}
+      <div id="auth-fields" role="tabpanel" aria-labelledby={`auth-tab-${mode}`} className={styles.fields}>
+        <p className={styles.hint}>
+          {mode === 'login'
+            ? '曲や録音をクラウドに保存して、ほかの端末でも編集できます。'
+            : 'ユーザー名（3〜24 文字の英数字・_・-）とパスワード（8 文字以上）で無料アカウントを作成します。'}
         </p>
-      )}
 
-      <div className={styles.actions}>
-        <button
-          type="button"
-          className={styles.secondaryBtn}
-          onClick={onClose}
-          disabled={submitting}
-        >
-          キャンセル
-        </button>
-        <button type="submit" className={styles.primaryBtn} disabled={submitting}>
-          {submitting ? (
-            <Loader2 size={15} aria-hidden="true" />
-          ) : mode === 'login' ? (
-            <LogIn size={15} aria-hidden="true" />
-          ) : (
-            <UserPlus size={15} aria-hidden="true" />
-          )}
-          <span>{mode === 'login' ? 'ログイン' : 'アカウント作成'}</span>
-        </button>
+        <label className={styles.field}>
+          <span className={styles.label}>ユーザー名</span>
+          <input
+            type="text"
+            name="username"
+            autoComplete="username"
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+            placeholder="studio_user"
+            className={styles.input}
+            disabled={submitting}
+            required
+          />
+        </label>
+
+        <label className={styles.field}>
+          <span className={styles.label}>パスワード</span>
+          <input
+            type="password"
+            name="password"
+            autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="8 文字以上"
+            className={styles.input}
+            disabled={submitting}
+            required
+          />
+        </label>
+
+        {error && (
+          <p className={styles.errorBox} role="alert">
+            {error}
+          </p>
+        )}
+
+        <div className={styles.actions}>
+          <button
+            type="button"
+            className={styles.secondaryBtn}
+            onClick={onClose}
+            disabled={submitting}
+          >
+            キャンセル
+          </button>
+          <button type="submit" className={styles.primaryBtn} disabled={submitting}>
+            {submitting ? (
+              <Loader2 size={15} aria-hidden="true" />
+            ) : mode === 'login' ? (
+              <LogIn size={15} aria-hidden="true" />
+            ) : (
+              <UserPlus size={15} aria-hidden="true" />
+            )}
+            <span>{mode === 'login' ? 'ログイン' : 'アカウント作成'}</span>
+          </button>
+        </div>
       </div>
     </form>
   )
@@ -143,7 +149,7 @@ export function AuthModal() {
   return (
     <ModalFrame
       open={authModalOpen}
-      title="クラウド同期アカウント"
+      title="StudioFork アカウント"
       onClose={closeAuthModal}
     >
       {authModalOpen && <AuthModalContent onClose={closeAuthModal} />}

@@ -144,6 +144,7 @@ export function AppShell() {
                 `${styles.navLink} ${isActive ? styles.navLinkActive : ''}`
               }
             >
+              <Home size={16} aria-hidden="true" />
               ホーム
             </NavLink>
             <NavLink
@@ -152,6 +153,7 @@ export function AppShell() {
                 `${styles.navLink} ${isActive ? styles.navLinkActive : ''}`
               }
             >
+              <FolderKanban size={16} aria-hidden="true" />
               マイプロジェクト
             </NavLink>
           </nav>
@@ -196,7 +198,7 @@ export function AppShell() {
               </div>
             ) : (
               <>
-                <span className={styles.statusItem} title="ブラウザ内の localStorage へ保存されます">
+                <span className={styles.statusItem} title="このブラウザに保存します">
                   <HardDrive size={14} aria-hidden="true" />
                   <span className={styles.statusItemText}>ローカル保存</span>
                 </span>
@@ -222,7 +224,7 @@ export function AppShell() {
               onClick={handleOpenStudio}
             >
               <Sliders size={15} aria-hidden="true" />
-              <span>Studio を開く</span>
+              <span>スタジオを開く</span>
             </button>
           </div>
         </header>

@@ -276,12 +276,12 @@ function ExportShareModalContent({
       <div className={styles.projectInfo}>
         <span className={styles.projectName}>{project.title}</span>
         <span className={`${styles.projectMeta} tabular-nums`}>
-          {project.bpm} BPM · {project.tracks.length} トラック · ブラウザ内で直接書き出し
+          {project.bpm} BPM · {project.tracks.length} トラック
         </span>
       </div>
 
       <fieldset className={styles.fieldset} disabled={isExporting}>
-        <legend className={styles.legend}>書き出しフォーマット</legend>
+        <legend className={styles.legend}>ファイル形式</legend>
         <div className={styles.formatGrid}>
           {FORMAT_OPTIONS.map((item) => {
             const selected = format === item.id
@@ -335,7 +335,7 @@ function ExportShareModalContent({
             <span className={styles.toggleTitle}>プロジェクトを公開</span>
             <span className={styles.toggleDesc}>
               {user
-                ? '共有 URL から非ログインでも再生・視聴可能にする'
+                ? 'リンクを知っている人はログインせずに再生できます'
                 : 'ログインすると公開リンクを発行できます'}
             </span>
           </div>
@@ -359,7 +359,7 @@ function ExportShareModalContent({
                 openAuthModal()
               }}
             >
-              <LogIn size={13} aria-hidden="true" />
+              <LogIn size={13} aria-hidden="true" /> ログイン
             </button>
           )}
         </div>
@@ -367,7 +367,7 @@ function ExportShareModalContent({
         <div className={styles.toggleRow}>
           <div className={styles.toggleMeta}>
             <span className={styles.toggleTitle}>Fork を許可</span>
-            <span className={styles.toggleDesc}>公開リンクからのリミックス複製を許可する</span>
+            <span className={styles.toggleDesc}>ほかの人が曲を複製して編集できます</span>
           </div>
           <button
             type="button"
@@ -464,7 +464,7 @@ function ExportShareModalContent({
 
 export function ExportShareModal({ open, project, onClose }: ExportShareModalProps) {
   return (
-    <ModalFrame open={open} title="書き出し & 共有" onClose={onClose}>
+    <ModalFrame open={open} title="書き出し・共有" onClose={onClose}>
       {open && <ExportShareModalContent project={project} onClose={onClose} />}
     </ModalFrame>
   )

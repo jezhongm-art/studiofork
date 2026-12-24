@@ -347,6 +347,7 @@ export function TimelineGrid() {
       >
         {/* Top-left sticky corner */}
         <div className={styles.cornerCell}>
+          <span className={styles.trackCount}>{project.tracks.length} トラック</span>
           <button
             type="button"
             className={styles.addTrackBtn}
@@ -354,7 +355,7 @@ export function TimelineGrid() {
             aria-label="新規トラックを追加"
           >
             <Plus size={15} aria-hidden="true" />
-            <span className={styles.addTrackLabel}>トラック</span>
+            <span>追加</span>
           </button>
         </div>
 
@@ -451,6 +452,7 @@ export function TimelineGrid() {
                   <button
                     type="button"
                     className={styles.trackSelectBtn}
+                    title={track.name}
                     onClick={() => handleTrackHeaderClick(track)}
                     aria-label={`${track.name} トラックを選択`}
                   >
@@ -466,6 +468,7 @@ export function TimelineGrid() {
                       className={`${styles.controlToggle} ${
                         track.muted ? styles.muteActive : ''
                       }`}
+                      title="ミュート"
                       onClick={() => toggleMute(project.id, track.id)}
                       aria-label={`${track.name} をミュート`}
                       aria-pressed={track.muted}
@@ -477,6 +480,7 @@ export function TimelineGrid() {
                       className={`${styles.controlToggle} ${
                         track.solo ? styles.soloActive : ''
                       }`}
+                      title="ソロ"
                       onClick={() => toggleSolo(project.id, track.id)}
                       aria-label={`${track.name} をソロ`}
                       aria-pressed={track.solo}
@@ -494,7 +498,7 @@ export function TimelineGrid() {
                           ? 'Drum 録音は非対応（シーケンサーで編集）'
                           : isReadOnly
                             ? '読み取り専用モード中は録音待機できません'
-                            : '録音待機（Audio / MIDI 単一排他）'
+                            : 'このトラックで録音する'
                       }
                       onClick={() => toggleArm(project.id, track.id)}
                       aria-label={
@@ -520,10 +524,11 @@ export function TimelineGrid() {
                       setTrackVolume(project.id, track.id, Number(e.target.value))
                     }
                     className={styles.volumeSlider}
+                    style={{ ['--volume' as string]: `${track.volume * 100}%` }}
                     aria-label={`${track.name} の音量`}
                   />
                   <span className={`${styles.volumeValue} tabular-nums`}>
-                    {Math.round(track.volume * 100)}
+                    {Math.round(track.volume * 100)}%
                   </span>
                   <div className={styles.desktopFxBadges}>
                     <button
@@ -661,6 +666,18 @@ export function TimelineGrid() {
             </div>
           )
         })}
+
+        <div className={styles.trackFooter}>
+          <button type="button" className={styles.addTrackBtn} onClick={() => openModal('newTrack')}>
+            <Plus size={15} aria-hidden="true" />
+            トラックを追加
+          </button>
+        </div>
+        <div className={styles.shortcuts}>
+          <span><kbd>Space</kbd> 再生・一時停止</span>
+          <span>ルーラーをドラッグして再生位置を移動</span>
+          <span><kbd>Shift</kbd> でスナップ解除</span>
+        </div>
 
         {/* Playhead line overlay across all track lanes (stays below sticky track header z=20) */}
         {project.tracks.length > 0 && (
