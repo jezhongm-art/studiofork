@@ -1,5 +1,14 @@
-import { Download } from 'lucide-react'
-import { useState, type FormEvent } from 'react'
+import { Download, Loader2, X } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import {
+  buildExportFilename,
+  encodeStereoMp3,
+  encodeStereoWav16,
+} from '../../audio/exportCodec.ts'
+import { exportProjectToMidi } from '../../audio/midiExport.ts'
+import { renderProjectMixdown, type MixdownPhase } from '../../audio/offlineMixdown.ts'
+import { getAssetStore } from '../../storage/assetStore.ts'
+import type { Project } from '../../types/studio.ts'
 import { ModalFrame } from './ModalFrame.tsx'
 import styles from './ExportShareModal.module.css'
 
@@ -7,58 +16,191 @@ type ExportFormat = 'WAV' | 'MP3' | 'MIDI'
 
 interface ExportShareModalProps {
   readonly open: boolean
-  readonly projectTitle: string
-  readonly bpm: number
-  readonly trackCount: number
+  readonly project: Project
   readonly onClose: () => void
 }
 
 const FORMAT_OPTIONS: readonly { readonly id: ExportFormat; readonly note: string }[] = [
-  { id: 'WAV', note: '非圧縮 24-bit PCM' },
+  { id: 'WAV', note: '非圧縮 16-bit ステレオ PCM' },
   { id: 'MP3', note: '320 kbps 共有用' },
-  { id: 'MIDI', note: 'ノート・テンポ情報' },
+  { id: 'MIDI', note: 'SMF Format 1・ノート/テンポ' },
 ]
 
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === 'AbortError'
+}
+
+function triggerDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  link.style.display = 'none'
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
+  window.setTimeout(() => {
+    URL.revokeObjectURL(url)
+  }, 10_000)
+}
+
+function phaseLabel(phase: MixdownPhase, format: ExportFormat): string {
+  switch (phase) {
+    case 'preparing':
+      return '音源とオートメーションを準備しています…'
+    case 'rendering':
+      return 'マルチトラックをオフライン合成しています…'
+    case 'encoding':
+      return `${format} ファイルへエンコードしています…`
+  }
+}
+
 function ExportShareModalContent({
-  projectTitle,
-  bpm,
-  trackCount,
+  project,
   onClose,
 }: {
-  readonly projectTitle: string
-  readonly bpm: number
-  readonly trackCount: number
+  readonly project: Project
   readonly onClose: () => void
 }) {
   const [format, setFormat] = useState<ExportFormat>('WAV')
   const [aiMastering, setAiMastering] = useState(false)
   const [isPublic, setIsPublic] = useState(false)
   const [allowFork, setAllowFork] = useState(true)
-  const [previewMessage, setPreviewMessage] = useState<string | null>(null)
+  const [isExporting, setIsExporting] = useState(false)
+  const [progress, setProgress] = useState<number | null>(null)
+  const [statusMessage, setStatusMessage] = useState<string | null>(null)
+  const [errorMessage, setErrorMessage] = useState<string | null>(null)
 
-  const handleSubmit = (event: FormEvent) => {
+  const abortRef = useRef<AbortController | null>(null)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      abortRef.current?.abort()
+      abortRef.current = null
+    }
+  }, [])
+
+  const handleCancel = useCallback(() => {
+    abortRef.current?.abort()
+    abortRef.current = null
+  }, [])
+
+  const handleClose = useCallback(() => {
+    abortRef.current?.abort()
+    abortRef.current = null
+    onClose()
+  }, [onClose])
+
+  const handleSubmit = async (event: FormEvent) => {
     event.preventDefault()
-    const summaryParts = [
-      `形式: ${format}`,
-      `AI マスタリング: ${aiMastering ? 'ON' : 'OFF'}`,
-      `公開設定: ${isPublic ? '公開' : '非公開'}`,
-      `Fork 許可: ${allowFork ? 'ON' : 'OFF'}`,
-    ]
-    setPreviewMessage(
-      `${summaryParts.join(' / ')}。M3 で実エンコード・共有リンク発行を予定しています（M0 はローカル保存のみ）。`,
-    )
+    if (isExporting) {
+      return
+    }
+
+    const controller = new AbortController()
+    abortRef.current = controller
+    setIsExporting(true)
+    setErrorMessage(null)
+    setProgress(null)
+
+    try {
+      if (format === 'MIDI') {
+        setStatusMessage('MIDI データを生成しています…')
+        const midiBytes = exportProjectToMidi(project)
+        const blob = new Blob([midiBytes], { type: 'audio/midi' })
+        const filename = buildExportFilename(project.title, project.bpm, 'mid')
+        triggerDownload(blob, filename)
+        if (mountedRef.current) {
+          setStatusMessage(`${filename} のダウンロードを開始しました。`)
+        }
+        return
+      }
+
+      const mixdown = await renderProjectMixdown({
+        project,
+        assetStore: getAssetStore(),
+        signal: controller.signal,
+        onPhase: (phase) => {
+          if (mountedRef.current) {
+            setStatusMessage(phaseLabel(phase, format))
+          }
+        },
+      })
+
+      if (controller.signal.aborted) {
+        return
+      }
+
+      if (mountedRef.current) {
+        setStatusMessage(phaseLabel('encoding', format))
+      }
+
+      if (format === 'WAV') {
+        const blob = encodeStereoWav16(mixdown.left, mixdown.right, mixdown.sampleRate)
+        const filename = buildExportFilename(project.title, project.bpm, 'wav')
+        triggerDownload(blob, filename)
+        if (mountedRef.current) {
+          setProgress(1)
+          setStatusMessage(`${filename} のダウンロードを開始しました。`)
+        }
+      } else {
+        setProgress(0)
+        const blob = await encodeStereoMp3(
+          mixdown.left,
+          mixdown.right,
+          mixdown.sampleRate,
+          320,
+          (ratio) => {
+            if (mountedRef.current) {
+              setProgress(ratio)
+            }
+          },
+          controller.signal,
+        )
+        const filename = buildExportFilename(project.title, project.bpm, 'mp3')
+        triggerDownload(blob, filename)
+        if (mountedRef.current) {
+          setProgress(1)
+          setStatusMessage(`${filename} のダウンロードを開始しました。`)
+        }
+      }
+    } catch (error) {
+      if (isAbortError(error)) {
+        if (mountedRef.current) {
+          setStatusMessage('書き出しをキャンセルしました。')
+          setProgress(null)
+        }
+      } else if (mountedRef.current) {
+        const detail = error instanceof Error ? error.message : '不明なエラー'
+        setErrorMessage(`書き出しに失敗しました: ${detail}`)
+        setStatusMessage(null)
+        setProgress(null)
+      }
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null
+      }
+      if (mountedRef.current) {
+        setIsExporting(false)
+      }
+    }
   }
+
+  const progressPct = progress !== null ? Math.round(progress * 100) : null
 
   return (
     <form className={styles.form} onSubmit={handleSubmit}>
       <div className={styles.projectInfo}>
-        <span className={styles.projectName}>{projectTitle}</span>
+        <span className={styles.projectName}>{project.title}</span>
         <span className={`${styles.projectMeta} tabular-nums`}>
-          {bpm} BPM · {trackCount} トラック · ローカル保存
+          {project.bpm} BPM · {project.tracks.length} トラック · ブラウザ内で直接書き出し
         </span>
       </div>
 
-      <fieldset className={styles.fieldset}>
+      <fieldset className={styles.fieldset} disabled={isExporting}>
         <legend className={styles.legend}>書き出しフォーマット</legend>
         <div className={styles.formatGrid}>
           {FORMAT_OPTIONS.map((item) => {
@@ -97,6 +239,7 @@ function ExportShareModalContent({
             className={`${styles.switchBtn} ${aiMastering ? styles.switchOn : ''}`}
             aria-pressed={aiMastering}
             aria-label="AI マスタリングを切替"
+            disabled={isExporting}
             onClick={() => setAiMastering((prev) => !prev)}
           >
             {aiMastering ? 'ON' : 'OFF'}
@@ -106,13 +249,14 @@ function ExportShareModalContent({
         <div className={styles.toggleRow}>
           <div className={styles.toggleMeta}>
             <span className={styles.toggleTitle}>プロジェクトを公開</span>
-            <span className={styles.toggleDesc}>共有 URL から再生可能にする（M3 連携予定）</span>
+            <span className={styles.toggleDesc}>共有 URL から再生可能にする（Phase 3B クラウド連携予定）</span>
           </div>
           <button
             type="button"
             className={`${styles.switchBtn} ${isPublic ? styles.switchOn : ''}`}
             aria-pressed={isPublic}
             aria-label="公開設定を切替"
+            disabled={isExporting}
             onClick={() => setIsPublic((prev) => !prev)}
           >
             {isPublic ? 'ON' : 'OFF'}
@@ -129,6 +273,7 @@ function ExportShareModalContent({
             className={`${styles.switchBtn} ${allowFork ? styles.switchOn : ''}`}
             aria-pressed={allowFork}
             aria-label="Fork 許可を切替"
+            disabled={isExporting}
             onClick={() => setAllowFork((prev) => !prev)}
           >
             {allowFork ? 'ON' : 'OFF'}
@@ -136,42 +281,63 @@ function ExportShareModalContent({
         </div>
       </div>
 
-      {previewMessage && (
+      {isExporting && (
+        <div className={styles.progressWrap} role="status" aria-live="polite">
+          <div className={styles.progressTrack}>
+            <div
+              className={`${styles.progressBar} ${
+                progressPct === null ? styles.progressBarIndeterminate : ''
+              }`}
+              style={progressPct !== null ? { width: `${progressPct}%` } : undefined}
+            />
+          </div>
+          <span className={styles.progressText}>
+            {statusMessage ?? '書き出し処理中…'}
+            {progressPct !== null ? ` (${progressPct}%)` : ''}
+          </span>
+        </div>
+      )}
+
+      {!isExporting && statusMessage && (
         <p className={styles.previewBox} role="status" aria-live="polite">
-          {previewMessage}
+          {statusMessage}
+        </p>
+      )}
+
+      {errorMessage && (
+        <p className={`${styles.previewBox} ${styles.errorBox}`} role="alert">
+          {errorMessage}
         </p>
       )}
 
       <div className={styles.actions}>
-        <button type="button" className={styles.secondaryBtn} onClick={onClose}>
-          閉じる
-        </button>
-        <button type="submit" className={styles.primaryBtn}>
-          <Download size={15} aria-hidden="true" />
-          <span>書き出し設定を確認</span>
+        {isExporting ? (
+          <button type="button" className={styles.secondaryBtn} onClick={handleCancel}>
+            <X size={15} aria-hidden="true" />
+            <span>キャンセル</span>
+          </button>
+        ) : (
+          <button type="button" className={styles.secondaryBtn} onClick={handleClose}>
+            閉じる
+          </button>
+        )}
+        <button type="submit" className={styles.primaryBtn} disabled={isExporting}>
+          {isExporting ? (
+            <Loader2 size={15} aria-hidden="true" />
+          ) : (
+            <Download size={15} aria-hidden="true" />
+          )}
+          <span>{isExporting ? '書き出し中…' : `${format} を書き出す`}</span>
         </button>
       </div>
     </form>
   )
 }
 
-export function ExportShareModal({
-  open,
-  projectTitle,
-  bpm,
-  trackCount,
-  onClose,
-}: ExportShareModalProps) {
+export function ExportShareModal({ open, project, onClose }: ExportShareModalProps) {
   return (
     <ModalFrame open={open} title="書き出し & 共有" onClose={onClose}>
-      {open && (
-        <ExportShareModalContent
-          projectTitle={projectTitle}
-          bpm={bpm}
-          trackCount={trackCount}
-          onClose={onClose}
-        />
-      )}
+      {open && <ExportShareModalContent project={project} onClose={onClose} />}
     </ModalFrame>
   )
 }

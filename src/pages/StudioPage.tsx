@@ -320,9 +320,7 @@ function StudioWorkspace() {
 
       <ExportShareModal
         open={ui.activeModal === 'exportShare'}
-        projectTitle={project.title}
-        bpm={project.bpm}
-        trackCount={project.tracks.length}
+        project={project}
         onClose={closeModal}
       />
 

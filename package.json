@@ -8,10 +8,11 @@
     "build": "tsc -b && vite build",
     "typecheck": "tsc -b",
     "lint": "oxlint --deny-warnings",
-    "test:domain": "node --test tests/domain.test.ts tests/audio.test.ts tests/m2.test.ts",
+    "test:domain": "node --test tests/domain.test.ts tests/audio.test.ts tests/m2.test.ts tests/m3_export.test.ts",
     "preview": "vite preview"
   },
   "dependencies": {
+    "@breezystack/lamejs": "^1.2.7",
     "lucide-react": "^1.94.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

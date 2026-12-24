@@ -158,6 +158,51 @@
   line-height: 1.5;
 }
 
+.errorBox {
+  border-color: var(--status-danger, #ef4444);
+  color: var(--status-danger, #fca5a5);
+}
+
+.progressWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.progressTrack {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background-color: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+}
+
+.progressBar {
+  height: 100%;
+  background-color: var(--accent-primary);
+  transition: width 120ms ease-out;
+}
+
+.progressBarIndeterminate {
+  width: 40%;
+  animation: exportIndeterminate 1.2s ease-in-out infinite;
+}
+
+@keyframes exportIndeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+.progressText {
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+
 .actions {
   display: flex;
   justify-content: flex-end;
@@ -187,9 +232,15 @@
   color: var(--text-primary);
 }
 
-.primaryBtn:hover {
+.primaryBtn:hover:not(:disabled) {
   background-color: rgba(56, 189, 248, 0.22);
   border-color: var(--accent-primary);
+}
+
+.primaryBtn:disabled,
+.secondaryBtn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .secondaryBtn {
