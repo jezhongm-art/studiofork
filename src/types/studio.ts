@@ -306,6 +306,8 @@ export interface MicRecorderPort {
   subscribeLevel(listener: (level: number) => void): () => void
 }
 
+export type RemoteAssetFetcher = (assetId: string) => Promise<RecordingAssetRecord | null>
+
 export interface AssetStorePort {
   getPeaks(assetId: string): Promise<AssetPeaksResult>
   getAudioBuffer(assetId: string, ctx: BaseAudioContext): Promise<AudioBuffer | null>
@@ -313,6 +315,8 @@ export interface AssetStorePort {
   markPendingAsset?(assetId: string): void
   unmarkPendingAsset?(assetId: string): void
   putRecording?(record: RecordingAssetRecord): Promise<void>
+  getRecordingRecord?(assetId: string): Promise<RecordingAssetRecord | null>
+  setRemoteAssetFetcher?(fetcher: RemoteAssetFetcher | null): void
   deleteRecording?(assetId: string): Promise<void>
   listRecordingMeta?(): Promise<readonly RecordingAssetMeta[]>
   runStartupGc?(referencedIds: ReadonlySet<string>, now?: number): Promise<number>

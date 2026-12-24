@@ -1,0 +1,30 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "studiofork",
+  "account_id": "658d8f2ecf078fc5691f240f57c13e8f",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-01",
+  "observability": {
+    "enabled": true
+  },
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "studiofork-db",
+      "database_id": "abb84ddb-ef0f-4ba5-a734-99a5cea33619",
+      "migrations_dir": "migrations"
+    }
+  ]
+  // 将来 R2 を有効化する場合はコメントを解除してデプロイするだけで即切替可能:
+  // "r2_buckets": [
+  //   {
+  //     "binding": "AUDIO_BUCKET",
+  //     "bucket_name": "studiofork-audio"
+  //   }
+  // ]
+}

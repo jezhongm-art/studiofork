@@ -1,4 +1,4 @@
-import { Download, Loader2, X } from 'lucide-react'
+import { Check, Copy, Download, Loader2, LogIn, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   buildExportFilename,
@@ -7,6 +7,7 @@ import {
 } from '../../audio/exportCodec.ts'
 import { exportProjectToMidi } from '../../audio/midiExport.ts'
 import { renderProjectMixdown, type MixdownPhase } from '../../audio/offlineMixdown.ts'
+import { useAuthSync } from '../../state/authSyncContext.ts'
 import { getAssetStore } from '../../storage/assetStore.ts'
 import type { Project } from '../../types/studio.ts'
 import { ModalFrame } from './ModalFrame.tsx'
@@ -62,14 +63,59 @@ function ExportShareModalContent({
   readonly project: Project
   readonly onClose: () => void
 }) {
+  const { user, sharingByProjectId, openAuthModal, updateProjectSharing } = useAuthSync()
+  const savedSharing = sharingByProjectId[project.id]
+
   const [format, setFormat] = useState<ExportFormat>('WAV')
   const [aiMastering, setAiMastering] = useState(false)
-  const [isPublic, setIsPublic] = useState(false)
-  const [allowFork, setAllowFork] = useState(true)
+  const [isPublic, setIsPublic] = useState(savedSharing?.isPublic ?? false)
+  const [allowFork, setAllowFork] = useState(savedSharing?.allowFork ?? true)
+  const [sharingBusy, setSharingBusy] = useState(false)
+  const [sharingNotice, setSharingNotice] = useState<string | null>(null)
+  const [copiedLink, setCopiedLink] = useState(false)
   const [isExporting, setIsExporting] = useState(false)
   const [progress, setProgress] = useState<number | null>(null)
   const [statusMessage, setStatusMessage] = useState<string | null>(null)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
+
+  const shareUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/studio/${project.id}`
+      : `/studio/${project.id}`
+
+  const handleToggleSharing = async (nextIsPublic: boolean, nextAllowFork: boolean) => {
+    if (!user || sharingBusy) return
+    setSharingBusy(true)
+    setSharingNotice(null)
+    const prevPublic = isPublic
+    const prevAllowFork = allowFork
+    setIsPublic(nextIsPublic)
+    setAllowFork(nextAllowFork)
+    const res = await updateProjectSharing(project, {
+      isPublic: nextIsPublic,
+      allowFork: nextAllowFork,
+    })
+    setSharingBusy(false)
+    if (!res.ok) {
+      setIsPublic(prevPublic)
+      setAllowFork(prevAllowFork)
+      setSharingNotice(res.error ?? '公開設定の保存に失敗しました。')
+    } else {
+      setSharingNotice(
+        nextIsPublic ? '公開リンクを有効化しました。' : 'プロジェクトを非公開にしました。',
+      )
+    }
+  }
+
+  const handleCopyShareUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(shareUrl)
+      setCopiedLink(true)
+      window.setTimeout(() => setCopiedLink(false), 2000)
+    } catch {
+      setSharingNotice('URL のコピーに失敗しました。手動で選択してコピーしてください。')
+    }
+  }
 
   const abortRef = useRef<AbortController | null>(null)
   const mountedRef = useRef(true)
@@ -249,36 +295,80 @@ function ExportShareModalContent({
         <div className={styles.toggleRow}>
           <div className={styles.toggleMeta}>
             <span className={styles.toggleTitle}>プロジェクトを公開</span>
-            <span className={styles.toggleDesc}>共有 URL から再生可能にする（Phase 3B クラウド連携予定）</span>
+            <span className={styles.toggleDesc}>
+              {user
+                ? '共有 URL から非ログインでも再生・視聴可能にする'
+                : 'ログインすると公開リンクを発行できます'}
+            </span>
           </div>
-          <button
-            type="button"
-            className={`${styles.switchBtn} ${isPublic ? styles.switchOn : ''}`}
-            aria-pressed={isPublic}
-            aria-label="公開設定を切替"
-            disabled={isExporting}
-            onClick={() => setIsPublic((prev) => !prev)}
-          >
-            {isPublic ? 'ON' : 'OFF'}
-          </button>
+          {user ? (
+            <button
+              type="button"
+              className={`${styles.switchBtn} ${isPublic ? styles.switchOn : ''}`}
+              aria-pressed={isPublic}
+              aria-label="公開設定を切替"
+              disabled={isExporting || sharingBusy}
+              onClick={() => void handleToggleSharing(!isPublic, allowFork)}
+            >
+              {isPublic ? 'ON' : 'OFF'}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className={styles.switchBtn}
+              onClick={() => {
+                handleClose()
+                openAuthModal()
+              }}
+            >
+              <LogIn size={13} aria-hidden="true" />
+            </button>
+          )}
         </div>
 
         <div className={styles.toggleRow}>
           <div className={styles.toggleMeta}>
             <span className={styles.toggleTitle}>Fork を許可</span>
-            <span className={styles.toggleDesc}>他ユーザーによるリミックス複製を許可（M5 連携予定）</span>
+            <span className={styles.toggleDesc}>公開リンクからのリミックス複製を許可する</span>
           </div>
           <button
             type="button"
             className={`${styles.switchBtn} ${allowFork ? styles.switchOn : ''}`}
             aria-pressed={allowFork}
             aria-label="Fork 許可を切替"
-            disabled={isExporting}
-            onClick={() => setAllowFork((prev) => !prev)}
+            disabled={!user || isExporting || sharingBusy}
+            onClick={() => void handleToggleSharing(isPublic, !allowFork)}
           >
             {allowFork ? 'ON' : 'OFF'}
           </button>
         </div>
+
+        {user && isPublic && (
+          <div className={styles.shareLinkBox}>
+            <input
+              type="text"
+              readOnly
+              value={shareUrl}
+              className={styles.shareLinkInput}
+              aria-label="公開共有 URL"
+              onFocus={(e) => e.currentTarget.select()}
+            />
+            <button
+              type="button"
+              className={styles.copyBtn}
+              onClick={() => void handleCopyShareUrl()}
+            >
+              {copiedLink ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+              <span>{copiedLink ? 'コピー済' : 'コピー'}</span>
+            </button>
+          </div>
+        )}
+
+        {sharingNotice && (
+          <p className={styles.previewBox} role="status" aria-live="polite">
+            {sharingNotice}
+          </p>
+        )}
       </div>
 
       {isExporting && (

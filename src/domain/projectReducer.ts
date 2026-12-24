@@ -43,6 +43,10 @@ export type ProjectAction =
       readonly project: Project
     }
   | {
+      readonly type: 'MERGE_CLOUD_PROJECTS'
+      readonly projects: Record<string, Project>
+    }
+  | {
       readonly type: 'RESET_SEED_DEMOS'
       readonly seedProjects: Record<string, Project>
     }
@@ -270,6 +274,12 @@ export function projectReducer(
           ...state.projects,
           [action.project.id]: action.project,
         },
+      }
+
+    case 'MERGE_CLOUD_PROJECTS':
+      return {
+        ...state,
+        projects: action.projects,
       }
 
     case 'RESET_SEED_DEMOS': {

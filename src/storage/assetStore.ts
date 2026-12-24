@@ -4,6 +4,7 @@ import type {
   AssetStorePort,
   RecordingAssetMeta,
   RecordingAssetRecord,
+  RemoteAssetFetcher,
 } from '../types/studio.ts'
 import { DEFAULT_GC_GRACE_MS, REC_ASSET_PREFIX, selectOrphanRecAssets } from './assetGc.ts'
 
@@ -87,12 +88,14 @@ export function createAssetStore(
   const peaksCache = new Map<string, readonly number[]>()
   const bufferCache = new Map<string, CachedRecBufferEntry>()
   const inFlightDecodes = new Map<string, Promise<AudioBuffer | null>>()
+  const inFlightRemoteFetches = new Map<string, Promise<RecordingAssetRecord | null>>()
   const pendingAssetIds = new Set<string>()
   const activeWriteIds = new Set<string>()
 
   let totalCachedBytes = 0
   let openDbPromise: Promise<IDBDatabase> | null = null
   let activeGcPromise: Promise<number> | null = null
+  let remoteAssetFetcher: RemoteAssetFetcher | null = null
 
   function getDatabase(): Promise<IDBDatabase> {
     if (openDbPromise) {
@@ -191,6 +194,80 @@ export function createAssetStore(
     }
   }
 
+  async function writeRecordingInternal(record: RecordingAssetRecord): Promise<void> {
+    activeWriteIds.add(record.assetId)
+    try {
+      const db = await getDatabase()
+      const tx = db.transaction(RECORDINGS_STORE_NAME, 'readwrite')
+      const store = tx.objectStore(RECORDINGS_STORE_NAME)
+      store.put(record)
+      await waitForTransaction(tx)
+      peaksCache.set(record.assetId, record.peaks)
+      console.info('[asset-store]', {
+        event: 'put-ok',
+        assetId: record.assetId,
+        byteLength: record.byteLength,
+        durationSec: Math.round(record.durationSec * 1000) / 1000,
+        createdAt: record.createdAt,
+      })
+    } catch (error) {
+      const code = error instanceof AssetStoreError ? error.code : classifyIdbError(error)
+      console.warn('[asset-store]', {
+        event: 'put-failed',
+        assetId: record.assetId,
+        errorCode: code,
+        error: String(error),
+      })
+      if (error instanceof AssetStoreError) {
+        throw error
+      }
+      throw new AssetStoreError(code, 'Failed to store recording in IndexedDB', error)
+    } finally {
+      activeWriteIds.delete(record.assetId)
+    }
+  }
+
+  async function resolveRecordingRecord(assetId: string): Promise<RecordingAssetRecord | null> {
+    const localRecord = await readRecordingRecord(assetId)
+    if (localRecord) {
+      return localRecord
+    }
+    const fetcher = remoteAssetFetcher
+    if (!fetcher) {
+      return null
+    }
+    const existingFetch = inFlightRemoteFetches.get(assetId)
+    if (existingFetch) {
+      return existingFetch
+    }
+    const remotePromise = (async (): Promise<RecordingAssetRecord | null> => {
+      try {
+        const fetched = await fetcher(assetId)
+        if (!fetched) {
+          return null
+        }
+        peaksCache.set(fetched.assetId, fetched.peaks)
+        try {
+          await writeRecordingInternal(fetched)
+        } catch {
+          // Cache write failure is non-fatal; still return fetched record for playback
+        }
+        return fetched
+      } catch (error) {
+        console.warn('[asset-store]', {
+          event: 'remote-fetch-failed',
+          assetId,
+          error: String(error),
+        })
+        return null
+      } finally {
+        inFlightRemoteFetches.delete(assetId)
+      }
+    })()
+    inFlightRemoteFetches.set(assetId, remotePromise)
+    return remotePromise
+  }
+
   function buildProtectedSet(): Set<string> {
     const protectedIds = new Set<string>(pendingAssetIds)
     for (const id of activeWriteIds) {
@@ -272,36 +349,18 @@ export function createAssetStore(
     },
 
     async putRecording(record: RecordingAssetRecord): Promise<void> {
-      activeWriteIds.add(record.assetId)
-      try {
-        const db = await getDatabase()
-        const tx = db.transaction(RECORDINGS_STORE_NAME, 'readwrite')
-        const store = tx.objectStore(RECORDINGS_STORE_NAME)
-        store.put(record)
-        await waitForTransaction(tx)
-        peaksCache.set(record.assetId, record.peaks)
-        console.info('[asset-store]', {
-          event: 'put-ok',
-          assetId: record.assetId,
-          byteLength: record.byteLength,
-          durationSec: Math.round(record.durationSec * 1000) / 1000,
-          createdAt: record.createdAt,
-        })
-      } catch (error) {
-        const code = error instanceof AssetStoreError ? error.code : classifyIdbError(error)
-        console.warn('[asset-store]', {
-          event: 'put-failed',
-          assetId: record.assetId,
-          errorCode: code,
-          error: String(error),
-        })
-        if (error instanceof AssetStoreError) {
-          throw error
-        }
-        throw new AssetStoreError(code, 'Failed to store recording in IndexedDB', error)
-      } finally {
-        activeWriteIds.delete(record.assetId)
+      await writeRecordingInternal(record)
+    },
+
+    async getRecordingRecord(assetId: string): Promise<RecordingAssetRecord | null> {
+      if (!isRecordingAssetId(assetId)) {
+        return null
       }
+      return readRecordingRecord(assetId)
+    },
+
+    setRemoteAssetFetcher(fetcher: RemoteAssetFetcher | null): void {
+      remoteAssetFetcher = fetcher
     },
 
     async deleteRecording(assetId: string): Promise<void> {
@@ -328,7 +387,7 @@ export function createAssetStore(
       if (cached) {
         return { status: 'ready', peaks: cached }
       }
-      const record = await readRecordingRecord(assetId)
+      const record = await resolveRecordingRecord(assetId)
       if (!record || record.peaks.length === 0) {
         return { status: 'missing', peaks: null }
       }
@@ -352,7 +411,7 @@ export function createAssetStore(
 
       const decodePromise = (async (): Promise<AudioBuffer | null> => {
         try {
-          const record = await readRecordingRecord(assetId)
+          const record = await resolveRecordingRecord(assetId)
           if (!record) {
             return null
           }

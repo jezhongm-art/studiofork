@@ -1,8 +1,12 @@
 import {
   AlertTriangle,
+  Cloud,
+  CloudOff,
   FolderKanban,
   HardDrive,
   Home,
+  LogIn,
+  LogOut,
   Plus,
   RefreshCw,
   Sliders,
@@ -16,13 +20,31 @@ import {
   getPwaSnapshot,
   subscribePwa,
 } from '../pwa/registerPwa.ts'
+import { useAuthSync, type SyncStatus } from '../state/authSyncContext.ts'
 import { useProjects } from '../state/projectsContext.ts'
+import { AuthModal } from './modals/AuthModal.tsx'
 import styles from './AppShell.module.css'
+
+function syncStatusLabel(status: SyncStatus): string {
+  switch (status) {
+    case 'synced':
+      return 'クラウド同期済'
+    case 'syncing':
+      return '同期中'
+    case 'offline':
+      return 'オフライン待機'
+    case 'error':
+      return '同期エラー'
+    case 'local':
+      return 'ローカル保存'
+  }
+}
 
 export function AppShell() {
   const location = useLocation()
   const navigate = useNavigate()
   const { projects, storageNotice, dismissStorageNotice, createProject } = useProjects()
+  const { user, syncStatus, syncError, openAuthModal, syncNow, logout } = useAuthSync()
 
   const pwa = useSyncExternalStore(subscribePwa, getPwaSnapshot, getPwaSnapshot)
   const [updateDismissed, setUpdateDismissed] = useState(false)
@@ -135,11 +157,60 @@ export function AppShell() {
           </nav>
 
           <div className={styles.topBarRight}>
-            <span className={styles.statusItem} title="ブラウザ内の localStorage へ保存されます">
-              <HardDrive size={14} aria-hidden="true" />
-              <span>ローカル保存</span>
-            </span>
-            {!isOnline && (
+            {user ? (
+              <div className={styles.accountGroup}>
+                <button
+                  type="button"
+                  className={`${styles.syncPill} ${
+                    syncStatus === 'error'
+                      ? styles.syncPillError
+                      : syncStatus === 'offline'
+                        ? styles.syncPillWarn
+                        : styles.syncPillOk
+                  }`}
+                  onClick={() => void syncNow()}
+                  title={syncError ?? `${user.username} でログイン中（クリックで今すぐ同期）`}
+                  aria-label={`${syncStatusLabel(syncStatus)}（今すぐ同期）`}
+                >
+                  {syncStatus === 'offline' || syncStatus === 'error' ? (
+                    <CloudOff size={14} aria-hidden="true" />
+                  ) : syncStatus === 'syncing' ? (
+                    <RefreshCw size={14} aria-hidden="true" />
+                  ) : (
+                    <Cloud size={14} aria-hidden="true" />
+                  )}
+                  <span className={styles.syncPillText}>{syncStatusLabel(syncStatus)}</span>
+                </button>
+                <span className={styles.userBadge} title={`@${user.username}`}>
+                  @{user.username}
+                </span>
+                <button
+                  type="button"
+                  className={styles.logoutBtn}
+                  onClick={() => void logout()}
+                  aria-label="ログアウト"
+                  title="ログアウト"
+                >
+                  <LogOut size={14} aria-hidden="true" />
+                </button>
+              </div>
+            ) : (
+              <>
+                <span className={styles.statusItem} title="ブラウザ内の localStorage へ保存されます">
+                  <HardDrive size={14} aria-hidden="true" />
+                  <span className={styles.statusItemText}>ローカル保存</span>
+                </span>
+                <button
+                  type="button"
+                  className={styles.loginBtn}
+                  onClick={openAuthModal}
+                >
+                  <LogIn size={14} aria-hidden="true" />
+                  <span>ログイン</span>
+                </button>
+              </>
+            )}
+            {!isOnline && !user && (
               <span className={styles.offlineStatus} role="status">
                 <WifiOff size={14} aria-hidden="true" />
                 <span>オフライン</span>
@@ -218,6 +289,7 @@ export function AppShell() {
           </div>
         </div>
       )}
+      <AuthModal />
     </div>
   )
 }

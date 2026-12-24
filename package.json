@@ -5,11 +5,15 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:worker": "wrangler dev",
     "build": "tsc -b && vite build",
     "typecheck": "tsc -b",
     "lint": "oxlint --deny-warnings",
-    "test:domain": "node --test tests/domain.test.ts tests/audio.test.ts tests/m2.test.ts tests/m3_export.test.ts",
-    "preview": "vite preview"
+    "test:domain": "node --test tests/domain.test.ts tests/audio.test.ts tests/m2.test.ts tests/m3_export.test.ts tests/m3_cloud.test.ts",
+    "preview": "vite preview",
+    "db:migrate:local": "wrangler d1 migrations apply studiofork-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply studiofork-db --remote",
+    "deploy": "npm run build && wrangler deploy"
   },
   "dependencies": {
     "@breezystack/lamejs": "^1.2.7",
@@ -19,6 +23,7 @@
     "react-router-dom": "^7.18.8"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261217.1",
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
@@ -26,6 +31,7 @@
     "oxlint": "^1.97.0",
     "typescript": "~7.0.2",
     "vite": "^8.4.3",
-    "vite-plugin-pwa": "^2.0.0"
+    "vite-plugin-pwa": "^2.0.0",
+    "wrangler": "^4.177.0"
   }
 }

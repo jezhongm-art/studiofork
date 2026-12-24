@@ -3,8 +3,12 @@ import {
   AlertTriangle,
   ChevronLeft,
   Circle,
+  Cloud,
+  CloudOff,
+  LogIn,
   Pause,
   Play,
+  RefreshCw,
   Repeat,
   Share2,
   SkipBack,
@@ -24,6 +28,7 @@ import {
   MIN_BPM,
   ticksToBarBeatTick,
 } from '../../domain/timebase.ts'
+import { useAuthSync, type SyncStatus } from '../../state/authSyncContext.ts'
 import { useProjects } from '../../state/projectsContext.ts'
 import {
   MAX_PX_PER_BEAT,
@@ -32,8 +37,24 @@ import {
 import { useStudioSession } from '../../state/studioSessionContext.ts'
 import styles from './TransportBar.module.css'
 
+function transportSyncLabel(status: SyncStatus): string {
+  switch (status) {
+    case 'synced':
+      return 'クラウド同期済'
+    case 'syncing':
+      return '同期中'
+    case 'offline':
+      return 'オフライン待機'
+    case 'error':
+      return '同期エラー'
+    case 'local':
+      return 'ローカル保存'
+  }
+}
+
 export function TransportBar() {
   const { setBpm, setLoop, isReadOnly } = useProjects()
+  const { user, syncStatus, syncError, openAuthModal, syncNow } = useAuthSync()
   const {
     project,
     transport,
@@ -211,6 +232,42 @@ export function TransportBar() {
         )}
 
         <div className={styles.rightActions}>
+          {user ? (
+            <button
+              type="button"
+              className={`${styles.syncBtn} ${
+                syncStatus === 'error'
+                  ? styles.syncBtnError
+                  : syncStatus === 'offline'
+                    ? styles.syncBtnWarn
+                    : styles.syncBtnOk
+              }`}
+              onClick={() => void syncNow()}
+              title={syncError ?? `@${user.username}（クリックで今すぐ同期）`}
+              aria-label={`${transportSyncLabel(syncStatus)}（今すぐ同期）`}
+            >
+              {syncStatus === 'offline' || syncStatus === 'error' ? (
+                <CloudOff size={15} aria-hidden="true" />
+              ) : syncStatus === 'syncing' ? (
+                <RefreshCw size={15} aria-hidden="true" />
+              ) : (
+                <Cloud size={15} aria-hidden="true" />
+              )}
+              <span className={styles.syncText}>{transportSyncLabel(syncStatus)}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className={styles.authBtn}
+              onClick={openAuthModal}
+              aria-label="ログインしてクラウド同期"
+              title="ログインしてクラウド同期"
+            >
+              <LogIn size={15} aria-hidden="true" />
+              <span className={styles.syncText}>ログイン</span>
+            </button>
+          )}
+
           <div className={styles.zoomGroup}>
             <button
               type="button"

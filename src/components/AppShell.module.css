@@ -202,6 +202,82 @@
   white-space: nowrap;
 }
 
+.accountGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.syncPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.syncPillOk {
+  border: 1px solid rgba(16, 185, 129, 0.38);
+  background-color: rgba(16, 185, 129, 0.14);
+  color: #6ee7b7;
+}
+
+.syncPillWarn {
+  border: 1px solid rgba(245, 158, 11, 0.38);
+  background-color: var(--status-warn-soft);
+  color: #fbbf24;
+}
+
+.syncPillError {
+  border: 1px solid rgba(239, 68, 68, 0.5);
+  background-color: var(--status-rec-soft);
+  color: #fca5a5;
+}
+
+.userBadge {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--text-secondary);
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.loginBtn,
+.logoutBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.logoutBtn {
+  width: 32px;
+  padding: 0;
+  color: var(--text-secondary);
+}
+
+.loginBtn:hover,
+.logoutBtn:hover {
+  background-color: var(--bg-hover);
+}
+
 .offlineStatus {
   display: inline-flex;
   align-items: center;
@@ -322,8 +398,21 @@
   }
 
   .desktopNav,
-  .openStudioBtn {
+  .openStudioBtn,
+  .statusItem,
+  .userBadge {
     display: none;
+  }
+
+  .loginBtn,
+  .syncPill {
+    min-height: 44px;
+    padding: 0 12px;
+  }
+
+  .logoutBtn {
+    min-width: 44px;
+    min-height: 44px;
   }
 
   .main {

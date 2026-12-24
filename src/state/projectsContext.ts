@@ -26,6 +26,8 @@ export interface ProjectsContextValue {
   readonly dismissStorageNotice: () => void
   readonly createProject: (initialTrackKind?: TrackKind, initialTrackName?: string) => Project
   readonly forkExistingProject: (sourceProjectId: string) => Project | null
+  readonly forkProjectObject: (source: Project) => Project
+  readonly mergeCloudProjects: (mergedProjects: Record<string, Project>) => void
   readonly resetSeedDemos: () => void
   readonly addTrack: (projectId: string, kind: TrackKind, name?: string) => Track | null
   readonly toggleMute: (projectId: string, trackId: string) => void

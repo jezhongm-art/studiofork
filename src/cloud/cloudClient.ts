@@ -1,0 +1,263 @@
+import {
+  DEFAULT_CLOUD_CHUNK_BYTES,
+  sliceBlobToChunkRanges,
+  type CloudProjectRecord,
+} from '../domain/cloudSync.ts'
+import type { Project, RecordingAssetRecord } from '../types/studio.ts'
+
+export interface CloudUser {
+  readonly id: string
+  readonly username: string
+}
+
+export interface CloudAssetMeta {
+  readonly assetId: string
+  readonly mimeType: string
+  readonly sampleRate: number
+  readonly durationSec: number
+  readonly byteLength: number
+  readonly chunkCount: number
+  readonly storageBackend: string
+  readonly peaks: readonly number[]
+  readonly createdAt: number
+}
+
+export interface PutProjectResponse {
+  readonly ok: boolean
+  readonly skipped?: boolean
+  readonly id: string
+  readonly updatedAt: number
+  readonly isPublic: boolean
+  readonly allowFork: boolean
+  readonly version: number
+}
+
+export class CloudApiError extends Error {
+  readonly status: number
+
+  constructor(status: number, message: string) {
+    super(message)
+    this.name = 'CloudApiError'
+    this.status = status
+  }
+}
+
+async function parseErrorMessage(response: Response): Promise<string> {
+  try {
+    const data = (await response.json()) as { error?: unknown }
+    if (typeof data?.error === 'string' && data.error.length > 0) {
+      return data.error
+    }
+  } catch {
+    // ignore non-json error body
+  }
+  return `通信エラー (${response.status})`
+}
+
+async function apiJson<T>(
+  path: string,
+  options?: {
+    readonly method?: 'GET' | 'POST' | 'PUT' | 'DELETE'
+    readonly body?: unknown
+  },
+): Promise<T> {
+  const method = options?.method ?? 'GET'
+  const headers: Record<string, string> = {}
+  if (method !== 'GET') {
+    headers['X-StudioFork-Client'] = '1'
+  }
+  if (options?.body !== undefined) {
+    headers['Content-Type'] = 'application/json'
+  }
+
+  const response = await fetch(path, {
+    method,
+    credentials: 'same-origin',
+    headers,
+    body: options?.body !== undefined ? JSON.stringify(options.body) : undefined,
+  })
+
+  if (!response.ok) {
+    throw new CloudApiError(response.status, await parseErrorMessage(response))
+  }
+  return (await response.json()) as T
+}
+
+export async function fetchMe(): Promise<CloudUser | null> {
+  const response = await fetch('/api/auth/me', {
+    method: 'GET',
+    credentials: 'same-origin',
+  })
+  if (!response.ok) {
+    return null
+  }
+  const contentType = response.headers.get('Content-Type') ?? ''
+  if (!contentType.includes('application/json')) {
+    return null
+  }
+  const data = (await response.json()) as { user?: CloudUser | null }
+  return data.user ?? null
+}
+
+export async function registerAccount(
+  username: string,
+  password: string,
+): Promise<CloudUser> {
+  const data = await apiJson<{ user: CloudUser }>('/api/auth/register', {
+    method: 'POST',
+    body: { username, password },
+  })
+  return data.user
+}
+
+export async function loginAccount(
+  username: string,
+  password: string,
+): Promise<CloudUser> {
+  const data = await apiJson<{ user: CloudUser }>('/api/auth/login', {
+    method: 'POST',
+    body: { username, password },
+  })
+  return data.user
+}
+
+export async function logoutAccount(): Promise<void> {
+  await apiJson<{ ok: boolean }>('/api/auth/logout', { method: 'POST' })
+}
+
+export async function listCloudProjects(): Promise<readonly CloudProjectRecord[]> {
+  const data = await apiJson<{ projects: CloudProjectRecord[] }>('/api/projects')
+  return data.projects ?? []
+}
+
+export async function putCloudProject(
+  project: Project,
+  sharing?: { readonly isPublic?: boolean; readonly allowFork?: boolean },
+): Promise<PutProjectResponse> {
+  return apiJson<PutProjectResponse>(`/api/projects/${encodeURIComponent(project.id)}`, {
+    method: 'PUT',
+    body: {
+      project,
+      ...(sharing?.isPublic !== undefined ? { isPublic: sharing.isPublic } : {}),
+      ...(sharing?.allowFork !== undefined ? { allowFork: sharing.allowFork } : {}),
+    },
+  })
+}
+
+export async function deleteCloudProject(projectId: string): Promise<void> {
+  await apiJson<{ ok: boolean }>(`/api/projects/${encodeURIComponent(projectId)}`, {
+    method: 'DELETE',
+  })
+}
+
+export async function fetchPublicProject(
+  projectId: string,
+): Promise<CloudProjectRecord | null> {
+  const response = await fetch(`/api/public/projects/${encodeURIComponent(projectId)}`, {
+    method: 'GET',
+    credentials: 'same-origin',
+  })
+  if (response.status === 404 || response.status === 400) {
+    return null
+  }
+  if (!response.ok) {
+    throw new CloudApiError(response.status, await parseErrorMessage(response))
+  }
+  const contentType = response.headers.get('Content-Type') ?? ''
+  if (!contentType.includes('application/json')) {
+    return null
+  }
+  const data = (await response.json()) as { project?: CloudProjectRecord }
+  return data.project ?? null
+}
+
+export async function fetchAssetMeta(assetId: string): Promise<CloudAssetMeta | null> {
+  const response = await fetch(`/api/assets/${encodeURIComponent(assetId)}/meta`, {
+    method: 'GET',
+    credentials: 'same-origin',
+  })
+  if (response.status === 404 || response.status === 403) {
+    return null
+  }
+  if (!response.ok) {
+    throw new CloudApiError(response.status, await parseErrorMessage(response))
+  }
+  const contentType = response.headers.get('Content-Type') ?? ''
+  if (!contentType.includes('application/json')) {
+    return null
+  }
+  return (await response.json()) as CloudAssetMeta
+}
+
+export async function uploadRecordingAsset(record: RecordingAssetRecord): Promise<void> {
+  const existing = await fetchAssetMeta(record.assetId)
+  if (existing && existing.byteLength === record.wavBlob.size) {
+    return
+  }
+
+  const totalBytes = record.wavBlob.size
+  const ranges = sliceBlobToChunkRanges(totalBytes, DEFAULT_CLOUD_CHUNK_BYTES)
+  if (ranges.length === 0) {
+    return
+  }
+
+  const encodedId = encodeURIComponent(record.assetId)
+  for (const range of ranges) {
+    const slice = record.wavBlob.slice(range.start, range.end)
+    const response = await fetch(`/api/assets/${encodedId}/chunks/${range.index}`, {
+      method: 'PUT',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'X-StudioFork-Client': '1',
+      },
+      body: slice,
+    })
+    if (!response.ok) {
+      throw new CloudApiError(response.status, await parseErrorMessage(response))
+    }
+  }
+
+  await apiJson<{ ok: boolean }>(`/api/assets/${encodedId}/complete`, {
+    method: 'POST',
+    body: {
+      mimeType: record.wavBlob.type || 'audio/wav',
+      sampleRate: record.sampleRate,
+      durationSec: record.durationSec,
+      byteLength: totalBytes,
+      chunkCount: ranges.length,
+      peaks: record.peaks,
+    },
+  })
+}
+
+export async function downloadRecordingAsset(
+  assetId: string,
+): Promise<RecordingAssetRecord | null> {
+  const meta = await fetchAssetMeta(assetId)
+  if (!meta) {
+    return null
+  }
+  const response = await fetch(`/api/assets/${encodeURIComponent(assetId)}`, {
+    method: 'GET',
+    credentials: 'same-origin',
+  })
+  if (!response.ok) {
+    return null
+  }
+  const rawBlob = await response.blob()
+  const wavBlob =
+    rawBlob.type === meta.mimeType
+      ? rawBlob
+      : new Blob([rawBlob], { type: meta.mimeType || 'audio/wav' })
+
+  return {
+    assetId: meta.assetId,
+    wavBlob,
+    peaks: meta.peaks,
+    durationSec: meta.durationSec,
+    sampleRate: meta.sampleRate,
+    byteLength: wavBlob.size,
+    createdAt: meta.createdAt,
+  }
+}

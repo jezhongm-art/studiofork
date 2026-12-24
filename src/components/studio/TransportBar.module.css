@@ -356,6 +356,49 @@
   border-color: var(--accent-primary);
 }
 
+.syncBtn,
+.authBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.authBtn {
+  border: 1px solid var(--border-default);
+  background-color: var(--bg-surface);
+  color: var(--text-secondary);
+}
+
+.authBtn:hover {
+  background-color: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.syncBtnOk {
+  border: 1px solid rgba(16, 185, 129, 0.38);
+  background-color: rgba(16, 185, 129, 0.14);
+  color: #6ee7b7;
+}
+
+.syncBtnWarn {
+  border: 1px solid rgba(245, 158, 11, 0.38);
+  background-color: var(--status-warn-soft);
+  color: #fbbf24;
+}
+
+.syncBtnError {
+  border: 1px solid rgba(239, 68, 68, 0.5);
+  background-color: var(--status-rec-soft);
+  color: #fca5a5;
+}
+
 .recStrip {
   order: 10;
   flex: 1 0 100%;
@@ -500,10 +543,13 @@
   }
 
   .zoomGroup,
-  .exportText {
+  .exportText,
+  .syncText {
     display: none;
   }
 
+  .syncBtn,
+  .authBtn,
   .exportBtn {
     min-width: 44px;
     min-height: 44px;

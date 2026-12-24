@@ -35,11 +35,36 @@
 
 .storageMeta {
   margin: 0;
-  display: inline-flex;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   font-size: var(--text-sm);
   color: var(--text-muted);
+}
+
+.inlineActionBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  font-weight: 500;
+}
+
+.inlineActionBtn:hover:not(:disabled) {
+  background-color: var(--bg-hover);
+}
+
+.syncErrorText {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: #fca5a5;
 }
 
 .headerActions {

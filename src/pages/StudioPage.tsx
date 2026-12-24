@@ -1,5 +1,7 @@
 import {
   AlertCircle,
+  GitFork,
+  Globe,
   PanelBottom,
   PanelRight,
   Plus,
@@ -7,8 +9,9 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import { useEffect, useSyncExternalStore } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
+import { fetchPublicProject } from '../cloud/cloudClient.ts'
 import { ExportShareModal } from '../components/modals/ExportShareModal.tsx'
 import { ModalFrame } from '../components/modals/ModalFrame.tsx'
 import { NewTrackModal } from '../components/modals/NewTrackModal.tsx'
@@ -16,10 +19,12 @@ import { BottomDock, TrackDetailSheet } from '../components/studio/BottomDock.ts
 import { RightDrawer } from '../components/studio/RightDrawer.tsx'
 import { TimelineGrid } from '../components/studio/TimelineGrid.tsx'
 import { TransportBar } from '../components/studio/TransportBar.tsx'
+import { useAuthSync } from '../state/authSyncContext.ts'
 import { useProjects } from '../state/projectsContext.ts'
 import { StudioSessionProvider } from '../state/StudioSessionProvider.tsx'
 import { useStudioSession } from '../state/studioSessionContext.ts'
-import type { TrackKind } from '../types/studio.ts'
+import { sanitizeProject } from '../storage/projectStore.ts'
+import type { Project, TrackKind } from '../types/studio.ts'
 import styles from './StudioPage.module.css'
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -367,7 +372,63 @@ function StudioWorkspace() {
 export function StudioPage() {
   const { projectId } = useParams<{ projectId: string }>()
   const navigate = useNavigate()
-  const { projects, hydrated, createProject } = useProjects()
+  const { projects, hydrated, createProject, forkProjectObject } = useProjects()
+  const { setPublicViewingActive } = useAuthSync()
+
+  const localProject = projectId ? projects[projectId] : undefined
+
+  const [publicLookup, setPublicLookup] = useState<{
+    readonly requestedId: string
+    readonly project: Project | null
+    readonly ownerUsername: string | null
+    readonly allowFork: boolean
+  } | null>(null)
+
+  useEffect(() => {
+    if (!hydrated || !projectId || localProject) {
+      setPublicViewingActive(false)
+      return
+    }
+    let active = true
+
+    void fetchPublicProject(projectId)
+      .then((record) => {
+        if (!active) return
+        const sanitized = record ? sanitizeProject(record.payload) : null
+        if (record && sanitized) {
+          setPublicViewingActive(true)
+          setPublicLookup({
+            requestedId: projectId,
+            project: { ...sanitized, id: record.id },
+            ownerUsername: record.ownerUsername ?? null,
+            allowFork: record.allowFork,
+          })
+        } else {
+          setPublicViewingActive(false)
+          setPublicLookup({
+            requestedId: projectId,
+            project: null,
+            ownerUsername: null,
+            allowFork: false,
+          })
+        }
+      })
+      .catch(() => {
+        if (!active) return
+        setPublicViewingActive(false)
+        setPublicLookup({
+          requestedId: projectId,
+          project: null,
+          ownerUsername: null,
+          allowFork: false,
+        })
+      })
+
+    return () => {
+      active = false
+      setPublicViewingActive(false)
+    }
+  }, [hydrated, projectId, localProject, setPublicViewingActive])
 
   if (!hydrated) {
     return (
@@ -377,39 +438,81 @@ export function StudioPage() {
     )
   }
 
-  const project = projectId ? projects[projectId] : undefined
-
-  if (!project) {
+  if (localProject) {
     return (
-      <main className={styles.fallbackContainer}>
-        <div className={styles.notFoundCard}>
-          <h1 className={styles.notFoundTitle}>プロジェクトが見つかりません</h1>
-          <p className={styles.fallbackText}>
-            指定されたプロジェクト ID（{projectId ?? '未指定'}）はローカル保存内に存在しません。
-          </p>
-          <div className={styles.notFoundActions}>
-            <Link to="/projects" className={styles.secondaryBtn}>
-              マイプロジェクトへ戻る
-            </Link>
+      <StudioSessionProvider key={localProject.id} project={localProject}>
+        <StudioWorkspace />
+      </StudioSessionProvider>
+    )
+  }
+
+  const isCheckingPublic =
+    Boolean(projectId) && (!publicLookup || publicLookup.requestedId !== projectId)
+
+  if (isCheckingPublic) {
+    return (
+      <div className={styles.fallbackContainer}>
+        <p className={styles.fallbackText}>公開プロジェクトを確認しています...</p>
+      </div>
+    )
+  }
+
+  if (publicLookup && publicLookup.requestedId === projectId && publicLookup.project) {
+    const publicProject = publicLookup.project
+    return (
+      <div className={styles.publicStudioWrap}>
+        <div className={styles.publicBanner} role="status">
+          <div className={styles.publicBannerMeta}>
+            <Globe size={15} aria-hidden="true" />
+            <span>
+              公開プロジェクトを閲覧中
+              {publicLookup.ownerUsername ? `（@${publicLookup.ownerUsername}）` : ''}
+            </span>
+          </div>
+          {publicLookup.allowFork && (
             <button
               type="button"
-              className={styles.primaryBtn}
+              className={styles.publicForkBtn}
               onClick={() => {
-                const created = createProject()
-                navigate(`/studio/${created.id}`)
+                const forked = forkProjectObject(publicProject)
+                navigate(`/studio/${forked.id}`)
               }}
             >
-              新規プロジェクトを作成
+              <GitFork size={14} aria-hidden="true" />
+              <span>複製して編集（Fork）</span>
             </button>
-          </div>
+          )}
         </div>
-      </main>
+        <StudioSessionProvider key={publicProject.id} project={publicProject}>
+          <StudioWorkspace />
+        </StudioSessionProvider>
+      </div>
     )
   }
 
   return (
-    <StudioSessionProvider key={project.id} project={project}>
-      <StudioWorkspace />
-    </StudioSessionProvider>
+    <main className={styles.fallbackContainer}>
+      <div className={styles.notFoundCard}>
+        <h1 className={styles.notFoundTitle}>プロジェクトが見つかりません</h1>
+        <p className={styles.fallbackText}>
+          指定されたプロジェクト ID（{projectId ?? '未指定'}）はローカル保存・公開リンクのいずれにも存在しません。
+        </p>
+        <div className={styles.notFoundActions}>
+          <Link to="/projects" className={styles.secondaryBtn}>
+            マイプロジェクトへ戻る
+          </Link>
+          <button
+            type="button"
+            className={styles.primaryBtn}
+            onClick={() => {
+              const created = createProject()
+              navigate(`/studio/${created.id}`)
+            }}
+          >
+            新規プロジェクトを作成
+          </button>
+        </div>
+      </div>
+    </main>
   )
 }

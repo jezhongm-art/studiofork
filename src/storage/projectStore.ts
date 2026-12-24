@@ -137,7 +137,7 @@ function sanitizeClip(rawClip: Record<string, unknown>, isSeedDemo: boolean): Cl
   }
 }
 
-function sanitizeProject(raw: unknown): Project | null {
+export function sanitizeProject(raw: unknown): Project | null {
   if (!isRecord(raw)) return null
   if (typeof raw.id !== 'string' || raw.id.length === 0) return null
   if (typeof raw.title !== 'string') return null

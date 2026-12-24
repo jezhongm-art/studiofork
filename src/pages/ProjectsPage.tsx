@@ -1,15 +1,36 @@
 import {
   ChevronRight,
+  Cloud,
+  CloudOff,
   GitFork,
   HardDrive,
+  LogIn,
+  LogOut,
   Plus,
+  RefreshCw,
   RotateCcw,
 } from 'lucide-react'
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { ModalFrame } from '../components/modals/ModalFrame.tsx'
+import { useAuthSync, type SyncStatus } from '../state/authSyncContext.ts'
 import { useProjects } from '../state/projectsContext.ts'
 import styles from './ProjectsPage.module.css'
+
+function syncStatusText(status: SyncStatus): string {
+  switch (status) {
+    case 'synced':
+      return 'クラウド同期済'
+    case 'syncing':
+      return '同期中…'
+    case 'offline':
+      return 'オフライン待機'
+    case 'error':
+      return '同期エラー'
+    case 'local':
+      return 'ローカル保存'
+  }
+}
 
 function formatUpdatedAt(ms: number): string {
   return new Intl.DateTimeFormat('ja-JP', {
@@ -30,6 +51,7 @@ export function ProjectsPage() {
     createProject,
     resetSeedDemos,
   } = useProjects()
+  const { user, syncStatus, syncError, openAuthModal, syncNow, logout } = useAuthSync()
 
   const [resetDialogOpen, setResetDialogOpen] = useState(false)
   const [resetMessage, setResetMessage] = useState<string | null>(null)
@@ -54,10 +76,55 @@ export function ProjectsPage() {
       <div className={styles.header}>
         <div className={styles.titleBlock}>
           <h1 className={styles.heading}>マイプロジェクト</h1>
-          <p className={styles.storageMeta}>
-            <HardDrive size={14} aria-hidden="true" />
-            <span>ローカル保存（ブラウザ内 localStorage）</span>
-          </p>
+          <div className={styles.storageMeta}>
+            {user ? (
+              <>
+                {syncStatus === 'offline' || syncStatus === 'error' ? (
+                  <CloudOff size={14} aria-hidden="true" />
+                ) : (
+                  <Cloud size={14} aria-hidden="true" />
+                )}
+                <span>
+                  @{user.username} · {syncStatusText(syncStatus)}
+                </span>
+                <button
+                  type="button"
+                  className={styles.inlineActionBtn}
+                  onClick={() => void syncNow()}
+                  disabled={syncStatus === 'syncing'}
+                >
+                  <RefreshCw size={13} aria-hidden="true" />
+                  <span>今すぐ同期</span>
+                </button>
+                <button
+                  type="button"
+                  className={styles.inlineActionBtn}
+                  onClick={() => void logout()}
+                >
+                  <LogOut size={13} aria-hidden="true" />
+                  <span>ログアウト</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <HardDrive size={14} aria-hidden="true" />
+                <span>ローカル保存（ブラウザ内 localStorage）</span>
+                <button
+                  type="button"
+                  className={styles.inlineActionBtn}
+                  onClick={openAuthModal}
+                >
+                  <LogIn size={13} aria-hidden="true" />
+                  <span>ログイン</span>
+                </button>
+              </>
+            )}
+          </div>
+          {syncError && user && (
+            <p className={styles.syncErrorText} role="alert">
+              {syncError}
+            </p>
+          )}
         </div>
 
         <div className={styles.headerActions}>
@@ -145,7 +212,9 @@ export function ProjectsPage() {
                 </div>
 
                 <div className={styles.rowRight}>
-                  <span className={styles.storageLabel}>ローカル保存</span>
+                  <span className={styles.storageLabel}>
+                    {user && !project.isSeedDemo ? syncStatusText(syncStatus) : 'ローカル保存'}
+                  </span>
                   <ChevronRight size={16} aria-hidden="true" className={styles.chevron} />
                 </div>
               </Link>

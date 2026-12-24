@@ -4,6 +4,7 @@ import { ErrorBoundary } from './components/ErrorBoundary.tsx'
 import { HomePage } from './pages/HomePage.tsx'
 import { ProjectsPage } from './pages/ProjectsPage.tsx'
 import { StudioPage } from './pages/StudioPage.tsx'
+import { AuthSyncProvider } from './state/AuthSyncProvider.tsx'
 import { ProjectsProvider } from './state/ProjectsProvider.tsx'
 
 function NotFoundPage() {
@@ -65,14 +66,16 @@ export default function App() {
     <ErrorBoundary>
       <BrowserRouter>
         <ProjectsProvider>
-          <Routes>
-            <Route element={<AppShell />}>
-              <Route path="/" element={<HomePage />} />
-              <Route path="/projects" element={<ProjectsPage />} />
-              <Route path="/studio/:projectId" element={<StudioPage />} />
-              <Route path="*" element={<NotFoundPage />} />
-            </Route>
-          </Routes>
+          <AuthSyncProvider>
+            <Routes>
+              <Route element={<AppShell />}>
+                <Route path="/" element={<HomePage />} />
+                <Route path="/projects" element={<ProjectsPage />} />
+                <Route path="/studio/:projectId" element={<StudioPage />} />
+                <Route path="*" element={<NotFoundPage />} />
+              </Route>
+            </Routes>
+          </AuthSyncProvider>
         </ProjectsProvider>
       </BrowserRouter>
     </ErrorBoundary>

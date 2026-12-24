@@ -240,6 +240,19 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
     return forked
   }, [])
 
+  const forkProjectObject = useCallback((source: Project): Project => {
+    const forked = forkProject(source, Date.now())
+    dispatch({ type: 'UPSERT_PROJECT', project: forked })
+    return forked
+  }, [])
+
+  const mergeCloudProjects = useCallback((mergedProjects: Record<string, Project>) => {
+    if (readOnlyRef.current) {
+      return
+    }
+    dispatch({ type: 'MERGE_CLOUD_PROJECTS', projects: mergedProjects })
+  }, [])
+
   const resetSeedDemos = useCallback(() => {
     if (readOnlyRef.current) {
       return
@@ -530,6 +543,8 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
       dismissStorageNotice,
       createProject,
       forkExistingProject,
+      forkProjectObject,
+      mergeCloudProjects,
       resetSeedDemos,
       addTrack,
       toggleMute,
@@ -562,6 +577,8 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
       dismissStorageNotice,
       createProject,
       forkExistingProject,
+      forkProjectObject,
+      mergeCloudProjects,
       resetSeedDemos,
       addTrack,
       toggleMute,
