@@ -9,6 +9,13 @@ import {
   sliceBlobToChunkRanges,
   type CloudProjectRecord,
 } from '../domain/cloudSync.ts'
+import type {
+  ProjectCollabSnapshot,
+  ProjectComment,
+  ProjectInvitePreview,
+  ProjectRole,
+  PublicFeedItem,
+} from '../domain/collab.ts'
 import type { Project, RecordingAssetRecord } from '../types/studio.ts'
 
 export interface CloudUser {
@@ -40,24 +47,38 @@ export interface PutProjectResponse {
 
 export class CloudApiError extends Error {
   readonly status: number
+  readonly data?: Record<string, unknown>
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, data?: Record<string, unknown>) {
     super(message)
     this.name = 'CloudApiError'
     this.status = status
+    this.data = data
   }
 }
 
-async function parseErrorMessage(response: Response): Promise<string> {
+async function parseErrorResponse(
+  response: Response,
+): Promise<{ readonly message: string; readonly data?: Record<string, unknown> }> {
   try {
-    const data = (await response.json()) as { error?: unknown }
-    if (typeof data?.error === 'string' && data.error.length > 0) {
-      return data.error
+    const parsed = (await response.json()) as unknown
+    if (parsed && typeof parsed === 'object') {
+      const record = parsed as Record<string, unknown>
+      const message =
+        typeof record.error === 'string' && record.error.length > 0
+          ? record.error
+          : `通信エラー (${response.status})`
+      return { message, data: record }
     }
   } catch {
     // ignore non-json error body
   }
-  return `通信エラー (${response.status})`
+  return { message: `通信エラー (${response.status})` }
+}
+
+async function parseErrorMessage(response: Response): Promise<string> {
+  const parsed = await parseErrorResponse(response)
+  return parsed.message
 }
 
 async function apiJson<T>(
@@ -84,7 +105,8 @@ async function apiJson<T>(
   })
 
   if (!response.ok) {
-    throw new CloudApiError(response.status, await parseErrorMessage(response))
+    const err = await parseErrorResponse(response)
+    throw new CloudApiError(response.status, err.message, err.data)
   }
   return (await response.json()) as T
 }
@@ -138,15 +160,143 @@ export async function listCloudProjects(): Promise<readonly CloudProjectRecord[]
 
 export async function putCloudProject(
   project: Project,
-  sharing?: { readonly isPublic?: boolean; readonly allowFork?: boolean },
+  options?: {
+    readonly isPublic?: boolean
+    readonly allowFork?: boolean
+    readonly expectedVersion?: number
+  },
 ): Promise<PutProjectResponse> {
   return apiJson<PutProjectResponse>(`/api/projects/${encodeURIComponent(project.id)}`, {
     method: 'PUT',
     body: {
       project,
-      ...(sharing?.isPublic !== undefined ? { isPublic: sharing.isPublic } : {}),
-      ...(sharing?.allowFork !== undefined ? { allowFork: sharing.allowFork } : {}),
+      ...(options?.isPublic !== undefined ? { isPublic: options.isPublic } : {}),
+      ...(options?.allowFork !== undefined ? { allowFork: options.allowFork } : {}),
+      ...(options?.expectedVersion !== undefined
+        ? { expectedVersion: options.expectedVersion }
+        : {}),
     },
+  })
+}
+
+export async function createProjectInvite(projectId: string): Promise<{
+  readonly token: string
+  readonly projectId: string
+  readonly role: ProjectRole
+  readonly expiresAt: number
+}> {
+  return apiJson(`/api/projects/${encodeURIComponent(projectId)}/invites`, {
+    method: 'POST',
+  })
+}
+
+export async function fetchInvitePreview(token: string): Promise<ProjectInvitePreview | null> {
+  const response = await fetch(`/api/invites/${encodeURIComponent(token)}`, {
+    method: 'GET',
+    credentials: 'same-origin',
+  })
+  if (response.status === 404 || response.status === 400) {
+    return null
+  }
+  if (!response.ok) {
+    throw new CloudApiError(response.status, await parseErrorMessage(response))
+  }
+  const contentType = response.headers.get('Content-Type') ?? ''
+  if (!contentType.includes('application/json')) {
+    return null
+  }
+  const data = (await response.json()) as { invite?: ProjectInvitePreview }
+  return data.invite ?? null
+}
+
+export async function acceptProjectInvite(token: string): Promise<{
+  readonly ok: boolean
+  readonly projectId: string
+  readonly role: ProjectRole
+  readonly alreadyMember?: boolean
+}> {
+  return apiJson(`/api/invites/${encodeURIComponent(token)}/accept`, {
+    method: 'POST',
+  })
+}
+
+export async function fetchProjectCollab(projectId: string): Promise<ProjectCollabSnapshot> {
+  return apiJson<ProjectCollabSnapshot>(`/api/projects/${encodeURIComponent(projectId)}/collab`)
+}
+
+export async function removeProjectCollaborator(
+  projectId: string,
+  userId: string,
+): Promise<void> {
+  await apiJson<{ ok: boolean }>(
+    `/api/projects/${encodeURIComponent(projectId)}/collaborators/${encodeURIComponent(userId)}`,
+    { method: 'DELETE' },
+  )
+}
+
+export async function createProjectComment(
+  projectId: string,
+  body: string,
+  tick: number,
+): Promise<ProjectComment> {
+  const data = await apiJson<{ comment: ProjectComment }>(
+    `/api/projects/${encodeURIComponent(projectId)}/comments`,
+    {
+      method: 'POST',
+      body: { body, tick },
+    },
+  )
+  return data.comment
+}
+
+export async function deleteProjectComment(
+  projectId: string,
+  commentId: string,
+): Promise<void> {
+  await apiJson<{ ok: boolean }>(
+    `/api/projects/${encodeURIComponent(projectId)}/comments/${encodeURIComponent(commentId)}`,
+    { method: 'DELETE' },
+  )
+}
+
+export async function fetchPublicFeed(): Promise<readonly PublicFeedItem[]> {
+  const response = await fetch('/api/public/feed', {
+    method: 'GET',
+    credentials: 'same-origin',
+  })
+  if (!response.ok) {
+    throw new CloudApiError(response.status, await parseErrorMessage(response))
+  }
+  const contentType = response.headers.get('Content-Type') ?? ''
+  if (!contentType.includes('application/json')) {
+    return []
+  }
+  const data = (await response.json()) as { items?: PublicFeedItem[] }
+  return data.items ?? []
+}
+
+export async function togglePublicProjectLike(projectId: string): Promise<{
+  readonly ok: boolean
+  readonly projectId: string
+  readonly likeCount: number
+  readonly likedByMe: boolean
+}> {
+  return apiJson(`/api/public/projects/${encodeURIComponent(projectId)}/like`, {
+    method: 'POST',
+  })
+}
+
+export async function cloudForkPublicProject(projectId: string): Promise<{
+  readonly ok: boolean
+  readonly id: string
+  readonly version: number
+  readonly updatedAt: number
+  readonly isPublic: boolean
+  readonly allowFork: boolean
+  readonly project: unknown
+}> {
+  return apiJson(`/api/public/projects/${encodeURIComponent(projectId)}/fork`, {
+    method: 'POST',
   })
 }
 

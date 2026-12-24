@@ -8,7 +8,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react'
-import { useEffect, useRef, useSyncExternalStore, type ComponentType } from 'react'
+import { lazy, Suspense, useEffect, useRef, useSyncExternalStore, type ComponentType } from 'react'
 import { isTrackAudible } from '../../domain/audible.ts'
 import {
   formatPan,
@@ -20,12 +20,37 @@ import { useProjects } from '../../state/projectsContext.ts'
 import { useStudioSession } from '../../state/studioSessionContext.ts'
 import type { DockTab } from '../../types/studio.ts'
 import styles from './BottomDock.module.css'
-import { AiToolsPanel } from './dock/AiToolsPanel.tsx'
-import { FxAutoPitchPanel } from './dock/FxAutoPitchPanel.tsx'
 import { InstrumentPanel } from './dock/InstrumentPanel.tsx'
 import { MixerPanel } from './dock/MixerPanel.tsx'
-import { PianoRollPanel } from './dock/PianoRollPanel.tsx'
 import { SequencerPanel } from './dock/SequencerPanel.tsx'
+
+const AiToolsPanel = lazy(() =>
+  import('./dock/AiToolsPanel.tsx').then((m) => ({ default: m.AiToolsPanel })),
+)
+const FxAutoPitchPanel = lazy(() =>
+  import('./dock/FxAutoPitchPanel.tsx').then((m) => ({ default: m.FxAutoPitchPanel })),
+)
+const PianoRollPanel = lazy(() =>
+  import('./dock/PianoRollPanel.tsx').then((m) => ({ default: m.PianoRollPanel })),
+)
+
+function DockPanelFallback() {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      style={{
+        display: 'grid',
+        placeItems: 'center',
+        minHeight: '120px',
+        color: 'var(--text-secondary)',
+        fontSize: 'var(--text-sm)',
+      }}
+    >
+      パネルを読み込み中…
+    </div>
+  )
+}
 
 interface DockTabDefinition {
   readonly id: DockTab
@@ -188,11 +213,13 @@ export function BottomDock() {
           aria-labelledby={`dock-tab-${ui.activeDockTab}`}
           className={styles.body}
         >
-          {ui.activeDockTab === 'instrument' && <InstrumentPanel />}
-          {ui.activeDockTab === 'sequencer' && <ContextAdaptiveEditor />}
-          {ui.activeDockTab === 'fx' && <FxAutoPitchPanel />}
-          {ui.activeDockTab === 'ai' && <AiToolsPanel />}
-          {ui.activeDockTab === 'mixer' && <MixerPanel />}
+          <Suspense fallback={<DockPanelFallback />}>
+            {ui.activeDockTab === 'instrument' && <InstrumentPanel />}
+            {ui.activeDockTab === 'sequencer' && <ContextAdaptiveEditor />}
+            {ui.activeDockTab === 'fx' && <FxAutoPitchPanel />}
+            {ui.activeDockTab === 'ai' && <AiToolsPanel />}
+            {ui.activeDockTab === 'mixer' && <MixerPanel />}
+          </Suspense>
         </div>
       )}
     </section>

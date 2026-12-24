@@ -1,11 +1,38 @@
+import { lazy, Suspense } from 'react'
 import { BrowserRouter, Link, Route, Routes } from 'react-router-dom'
 import { AppShell } from './components/AppShell.tsx'
 import { ErrorBoundary } from './components/ErrorBoundary.tsx'
 import { HomePage } from './pages/HomePage.tsx'
 import { ProjectsPage } from './pages/ProjectsPage.tsx'
-import { StudioPage } from './pages/StudioPage.tsx'
 import { AuthSyncProvider } from './state/AuthSyncProvider.tsx'
 import { ProjectsProvider } from './state/ProjectsProvider.tsx'
+
+const StudioPage = lazy(() =>
+  import('./pages/StudioPage.tsx').then((m) => ({ default: m.StudioPage })),
+)
+const InvitePage = lazy(() =>
+  import('./pages/InvitePage.tsx').then((m) => ({ default: m.InvitePage })),
+)
+
+function RouteLoadingFallback() {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      style={{
+        flex: 1,
+        minHeight: '60vh',
+        display: 'grid',
+        placeItems: 'center',
+        backgroundColor: 'var(--bg-canvas, #111318)',
+        color: 'var(--text-secondary)',
+        fontSize: 'var(--text-sm)',
+      }}
+    >
+      読み込み中…
+    </div>
+  )
+}
 
 function NotFoundPage() {
   return (
@@ -71,7 +98,22 @@ export default function App() {
               <Route element={<AppShell />}>
                 <Route path="/" element={<HomePage />} />
                 <Route path="/projects" element={<ProjectsPage />} />
-                <Route path="/studio/:projectId" element={<StudioPage />} />
+                <Route
+                  path="/studio/:projectId"
+                  element={
+                    <Suspense fallback={<RouteLoadingFallback />}>
+                      <StudioPage />
+                    </Suspense>
+                  }
+                />
+                <Route
+                  path="/invite/:token"
+                  element={
+                    <Suspense fallback={<RouteLoadingFallback />}>
+                      <InvitePage />
+                    </Suspense>
+                  }
+                />
                 <Route path="*" element={<NotFoundPage />} />
               </Route>
             </Routes>

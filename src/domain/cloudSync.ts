@@ -14,6 +14,8 @@ export interface CloudProjectRecord {
   readonly version: number
   readonly payload: unknown
   readonly ownerUsername?: string
+  readonly role?: 'owner' | 'editor'
+  readonly collaboratorCount?: number
 }
 
 export interface MergeCloudProjectsResult {

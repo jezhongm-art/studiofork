@@ -3,6 +3,7 @@ import {
   sanitizeSongstarterBlueprint,
   type SongstarterRequest,
 } from '../src/domain/aiSongstarterCore.ts'
+import { detectVersionConflict } from '../src/domain/collab.ts'
 import {
   buildClearSessionCookie,
   buildSessionCookie,
@@ -16,6 +17,18 @@ import {
   verifyCsrf,
   verifyPassword,
 } from './auth.ts'
+import {
+  handleAcceptInvite,
+  handleCloudForkPublicProject,
+  handleCreateComment,
+  handleCreateInvite,
+  handleDeleteComment,
+  handleGetInvitePreview,
+  handleGetProjectCollab,
+  handleGetPublicFeed,
+  handleRemoveCollaborator,
+  handleTogglePublicLike,
+} from './collab.ts'
 import type { Env } from './env.ts'
 import {
   completeAssetUpload,
@@ -128,13 +141,31 @@ async function canAccessAsset(
     return true
   }
   const quotedAssetId = JSON.stringify(assetId)
+  if (viewerUserId) {
+    const row = await env.DB.prepare(
+      `SELECT 1 AS found
+       FROM projects p
+       LEFT JOIN project_collaborators pc ON pc.project_id = p.id AND pc.user_id = ?
+       WHERE p.deleted_at IS NULL
+         AND instr(p.payload_json, ?) > 0
+         AND (p.is_public = 1 OR p.owner_id = ? OR pc.user_id IS NOT NULL)
+         AND (p.owner_id = ? OR EXISTS (SELECT 1 FROM project_collaborators pc_owner WHERE pc_owner.project_id = p.id AND pc_owner.user_id = ?))
+       LIMIT 1`,
+    )
+      .bind(viewerUserId, quotedAssetId, viewerUserId, assetOwnerId, assetOwnerId)
+      .first<{ found: number }>()
+    return row !== null
+  }
   const row = await env.DB.prepare(
     `SELECT 1 AS found
-     FROM projects
-     WHERE owner_id = ? AND is_public = 1 AND deleted_at IS NULL AND instr(payload_json, ?) > 0
+     FROM projects p
+     WHERE p.is_public = 1
+       AND p.deleted_at IS NULL
+       AND instr(p.payload_json, ?) > 0
+       AND (p.owner_id = ? OR EXISTS (SELECT 1 FROM project_collaborators pc_owner WHERE pc_owner.project_id = p.id AND pc_owner.user_id = ?))
      LIMIT 1`,
   )
-    .bind(assetOwnerId, quotedAssetId)
+    .bind(quotedAssetId, assetOwnerId, assetOwnerId)
     .first<{ found: number }>()
   return row !== null
 }
@@ -262,13 +293,24 @@ async function handleLogout(request: Request, env: Env): Promise<Response> {
 
 async function handleListProjects(user: AuthedUser, env: Env): Promise<Response> {
   const { results } = await env.DB.prepare(
-    `SELECT id, title, bpm, updated_at, is_public, allow_fork, version, payload_json
-     FROM projects
-     WHERE owner_id = ? AND deleted_at IS NULL
-     ORDER BY updated_at DESC`,
+    `SELECT p.id, p.owner_id, p.title, p.bpm, p.updated_at, p.is_public, p.allow_fork, p.version, p.payload_json,
+            u.username AS owner_username,
+            CASE WHEN p.owner_id = ? THEN 'owner' ELSE 'editor' END AS my_role,
+            (SELECT COUNT(*) FROM project_collaborators pc2 WHERE pc2.project_id = p.id) AS collaborator_count
+     FROM projects p
+     JOIN users u ON u.id = p.owner_id
+     LEFT JOIN project_collaborators pc ON pc.project_id = p.id AND pc.user_id = ?
+     WHERE p.deleted_at IS NULL AND (p.owner_id = ? OR pc.user_id IS NOT NULL)
+     ORDER BY p.updated_at DESC`,
   )
-    .bind(user.id)
-    .all<ProjectRow>()
+    .bind(user.id, user.id, user.id)
+    .all<
+      ProjectRow & {
+        owner_username: string
+        my_role: string
+        collaborator_count: number
+      }
+    >()
 
   const projects = (results ?? []).map((row) => ({
     id: row.id,
@@ -278,6 +320,9 @@ async function handleListProjects(user: AuthedUser, env: Env): Promise<Response>
     isPublic: row.is_public === 1,
     allowFork: row.allow_fork === 1,
     version: row.version,
+    ownerUsername: row.owner_username,
+    role: row.my_role === 'owner' ? ('owner' as const) : ('editor' as const),
+    collaboratorCount: Number(row.collaborator_count ?? 0),
     payload: parseProjectPayload(row.payload_json),
   }))
 
@@ -318,9 +363,13 @@ async function handlePutProject(
   }
 
   const existing = await env.DB.prepare(
-    'SELECT owner_id, updated_at, deleted_at, is_public, allow_fork, version FROM projects WHERE id = ?',
+    `SELECT p.owner_id, p.updated_at, p.deleted_at, p.is_public, p.allow_fork, p.version, p.payload_json,
+            pc.role AS collab_role
+     FROM projects p
+     LEFT JOIN project_collaborators pc ON pc.project_id = p.id AND pc.user_id = ?
+     WHERE p.id = ?`,
   )
-    .bind(projectId)
+    .bind(user.id, projectId)
     .first<{
       owner_id: string
       updated_at: number
@@ -328,18 +377,49 @@ async function handlePutProject(
       is_public: number
       allow_fork: number
       version: number
+      payload_json: string
+      collab_role: string | null
     }>()
 
-  if (existing && existing.owner_id !== user.id) {
+  const isOwner = !existing || existing.owner_id === user.id
+  const isEditor = existing !== null && existing.deleted_at === null && existing.collab_role === 'editor'
+
+  if (existing && !isOwner && !isEditor) {
     return jsonResponse({ error: 'このプロジェクトを更新する権限がありません。' }, 403)
   }
 
   const hasExplicitSharing =
     typeof record?.isPublic === 'boolean' || typeof record?.allowFork === 'boolean'
 
+  if (hasExplicitSharing && !isOwner) {
+    return jsonResponse({ error: '公開設定を変更できるのはプロジェクトのオーナーのみです。' }, 403)
+  }
+
+  const expectedVersion =
+    typeof record?.expectedVersion === 'number' ? record.expectedVersion : undefined
+
   if (
     existing &&
     existing.deleted_at === null &&
+    detectVersionConflict(expectedVersion, existing.version)
+  ) {
+    return jsonResponse(
+      {
+        error: '他のメンバーによってプロジェクトが更新されています。最新版の取り込みまたは上書きを選択してください。',
+        conflict: true,
+        id: projectId,
+        version: existing.version,
+        updatedAt: existing.updated_at,
+        project: parseProjectPayload(existing.payload_json),
+      },
+      409,
+    )
+  }
+
+  if (
+    existing &&
+    existing.deleted_at === null &&
+    expectedVersion === undefined &&
     project.updatedAt < existing.updated_at &&
     !hasExplicitSharing
   ) {
@@ -355,13 +435,13 @@ async function handlePutProject(
   }
 
   const nextIsPublic =
-    typeof record?.isPublic === 'boolean'
+    isOwner && typeof record?.isPublic === 'boolean'
       ? record.isPublic
         ? 1
         : 0
       : (existing?.is_public ?? 0)
   const nextAllowFork =
-    typeof record?.allowFork === 'boolean'
+    isOwner && typeof record?.allowFork === 'boolean'
       ? record.allowFork
         ? 1
         : 0
@@ -369,12 +449,16 @@ async function handlePutProject(
   const nextVersion = existing ? existing.version + 1 : 1
   const nextUpdatedAt = Math.max(Math.round(project.updatedAt), existing?.updated_at ?? 0)
   const clampedBpm = Math.min(240, Math.max(40, Math.round(project.bpm)))
+  const forkedFromId =
+    typeof project.forkedFromId === 'string' && project.forkedFromId.length > 0
+      ? project.forkedFromId
+      : null
 
   if (existing) {
-    await env.DB.prepare(
+    const updateRes = await env.DB.prepare(
       `UPDATE projects
-       SET title = ?, bpm = ?, updated_at = ?, deleted_at = NULL, is_public = ?, allow_fork = ?, version = ?, payload_json = ?
-       WHERE id = ? AND owner_id = ?`,
+       SET title = ?, bpm = ?, updated_at = ?, deleted_at = NULL, is_public = ?, allow_fork = ?, version = ?, payload_json = ?, forked_from_id = COALESCE(forked_from_id, ?)
+       WHERE id = ? AND version = ?`,
     )
       .bind(
         project.title.slice(0, 200),
@@ -384,15 +468,35 @@ async function handlePutProject(
         nextAllowFork,
         nextVersion,
         payloadJson,
+        forkedFromId,
         projectId,
-        user.id,
+        existing.version,
       )
       .run()
+
+    if (!updateRes.meta || updateRes.meta.changes === 0) {
+      const latest = await env.DB.prepare(
+        'SELECT version, updated_at, payload_json FROM projects WHERE id = ?',
+      )
+        .bind(projectId)
+        .first<{ version: number; updated_at: number; payload_json: string }>()
+      return jsonResponse(
+        {
+          error: '他のメンバーによってプロジェクトが更新されています。',
+          conflict: true,
+          id: projectId,
+          version: latest?.version ?? existing.version,
+          updatedAt: latest?.updated_at ?? existing.updated_at,
+          project: latest ? parseProjectPayload(latest.payload_json) : parseProjectPayload(existing.payload_json),
+        },
+        409,
+      )
+    }
   } else {
     await env.DB.prepare(
       `INSERT INTO projects
-       (id, owner_id, title, bpm, updated_at, deleted_at, is_public, allow_fork, version, payload_json)
-       VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`,
+       (id, owner_id, title, bpm, updated_at, deleted_at, is_public, allow_fork, version, payload_json, forked_from_id)
+       VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`,
     )
       .bind(
         projectId,
@@ -404,6 +508,7 @@ async function handlePutProject(
         nextAllowFork,
         nextVersion,
         payloadJson,
+        forkedFromId,
       )
       .run()
   }
@@ -789,10 +894,89 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     return jsonResponse({ user })
   }
 
+  // Public social feed & public project actions
+  if (method === 'GET' && path === '/api/public/feed') {
+    const viewer = await getAuthenticatedUser(request, env)
+    return handleGetPublicFeed(viewer, env)
+  }
+
+  const publicLikeMatch = /^\/api\/public\/projects\/([^/]+)\/like$/.exec(path)
+  if (method === 'POST' && publicLikeMatch) {
+    const user = await getAuthenticatedUser(request, env)
+    if (!user) return jsonResponse({ error: 'ログインが必要です。' }, 401)
+    return handleTogglePublicLike(decodeURIComponent(publicLikeMatch[1]), user, env)
+  }
+
+  const publicForkMatch = /^\/api\/public\/projects\/([^/]+)\/fork$/.exec(path)
+  if (method === 'POST' && publicForkMatch) {
+    const user = await getAuthenticatedUser(request, env)
+    if (!user) return jsonResponse({ error: 'ログインが必要です。' }, 401)
+    return handleCloudForkPublicProject(decodeURIComponent(publicForkMatch[1]), user, env)
+  }
+
   // Public project
   const publicProjectMatch = /^\/api\/public\/projects\/([^/]+)$/.exec(path)
   if (method === 'GET' && publicProjectMatch) {
     return handleGetPublicProject(decodeURIComponent(publicProjectMatch[1]), env)
+  }
+
+  // Invites
+  const inviteAcceptMatch = /^\/api\/invites\/([^/]+)\/accept$/.exec(path)
+  if (method === 'POST' && inviteAcceptMatch) {
+    const user = await getAuthenticatedUser(request, env)
+    if (!user) return jsonResponse({ error: 'ログインが必要です。' }, 401)
+    return handleAcceptInvite(decodeURIComponent(inviteAcceptMatch[1]), user, env)
+  }
+
+  const invitePreviewMatch = /^\/api\/invites\/([^/]+)$/.exec(path)
+  if (method === 'GET' && invitePreviewMatch) {
+    return handleGetInvitePreview(decodeURIComponent(invitePreviewMatch[1]), env)
+  }
+
+  // Collaboration & comments on a project (auth required)
+  const projectInvitesMatch = /^\/api\/projects\/([^/]+)\/invites$/.exec(path)
+  if (method === 'POST' && projectInvitesMatch) {
+    const user = await getAuthenticatedUser(request, env)
+    if (!user) return jsonResponse({ error: 'ログインが必要です。' }, 401)
+    return handleCreateInvite(decodeURIComponent(projectInvitesMatch[1]), user, env)
+  }
+
+  const projectCollabMatch = /^\/api\/projects\/([^/]+)\/collab$/.exec(path)
+  if (method === 'GET' && projectCollabMatch) {
+    const user = await getAuthenticatedUser(request, env)
+    if (!user) return jsonResponse({ error: 'ログインが必要です。' }, 401)
+    return handleGetProjectCollab(decodeURIComponent(projectCollabMatch[1]), user, env)
+  }
+
+  const projectCollaboratorMatch = /^\/api\/projects\/([^/]+)\/collaborators\/([^/]+)$/.exec(path)
+  if (method === 'DELETE' && projectCollaboratorMatch) {
+    const user = await getAuthenticatedUser(request, env)
+    if (!user) return jsonResponse({ error: 'ログインが必要です。' }, 401)
+    return handleRemoveCollaborator(
+      decodeURIComponent(projectCollaboratorMatch[1]),
+      decodeURIComponent(projectCollaboratorMatch[2]),
+      user,
+      env,
+    )
+  }
+
+  const projectCommentDeleteMatch = /^\/api\/projects\/([^/]+)\/comments\/([^/]+)$/.exec(path)
+  if (method === 'DELETE' && projectCommentDeleteMatch) {
+    const user = await getAuthenticatedUser(request, env)
+    if (!user) return jsonResponse({ error: 'ログインが必要です。' }, 401)
+    return handleDeleteComment(
+      decodeURIComponent(projectCommentDeleteMatch[1]),
+      decodeURIComponent(projectCommentDeleteMatch[2]),
+      user,
+      env,
+    )
+  }
+
+  const projectCommentsMatch = /^\/api\/projects\/([^/]+)\/comments$/.exec(path)
+  if (method === 'POST' && projectCommentsMatch) {
+    const user = await getAuthenticatedUser(request, env)
+    if (!user) return jsonResponse({ error: 'ログインが必要です。' }, 401)
+    return handleCreateComment(decodeURIComponent(projectCommentsMatch[1]), user, request, env)
   }
 
   // Projects (auth required)

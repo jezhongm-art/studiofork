@@ -9,12 +9,21 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { fetchPublicProject, type SongstarterResult } from '../cloud/cloudClient.ts'
-import { ExportShareModal } from '../components/modals/ExportShareModal.tsx'
+import {
+  fetchProjectCollab,
+  fetchPublicProject,
+  type SongstarterResult,
+} from '../cloud/cloudClient.ts'
 import { ModalFrame } from '../components/modals/ModalFrame.tsx'
 import { NewTrackModal, type SongstarterApplyMode } from '../components/modals/NewTrackModal.tsx'
+
+const ExportShareModal = lazy(() =>
+  import('../components/modals/ExportShareModal.tsx').then((m) => ({
+    default: m.ExportShareModal,
+  })),
+)
 import { BottomDock, TrackDetailSheet } from '../components/studio/BottomDock.tsx'
 import { RightDrawer } from '../components/studio/RightDrawer.tsx'
 import { TimelineGrid } from '../components/studio/TimelineGrid.tsx'
@@ -23,6 +32,7 @@ import {
   buildTracksFromBlueprint,
   createProjectFromBlueprint,
 } from '../domain/aiSongstarter.ts'
+import { COLLAB_POLL_INTERVAL_MS, shouldPollCollabProject } from '../domain/collab.ts'
 import { useAuthSync } from '../state/authSyncContext.ts'
 import { useProjects } from '../state/projectsContext.ts'
 import { StudioSessionProvider } from '../state/StudioSessionProvider.tsx'
@@ -67,6 +77,107 @@ function StudioWorkspace() {
     setNotice,
     collapseDesktopPanelsForMobile,
   } = useStudioSession()
+  const {
+    user,
+    roleByProjectId,
+    collaboratorCountByProjectId,
+    remoteVersionByProjectId,
+    conflictByProjectId,
+  } = useAuthSync()
+
+  const collabPollActive =
+    Boolean(user) &&
+    !project.isSeedDemo &&
+    shouldPollCollabProject({
+      role: roleByProjectId[project.id],
+      collaboratorCount: collaboratorCountByProjectId[project.id],
+    })
+  const knownVersionRef = useRef<number | null>(remoteVersionByProjectId[project.id] ?? null)
+  const knownCommentCountRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    const v = remoteVersionByProjectId[project.id]
+    if (v !== undefined) {
+      knownVersionRef.current = v
+    }
+  }, [project.id, remoteVersionByProjectId])
+
+  useEffect(() => {
+    if (conflictByProjectId[project.id]) {
+      setNotice('他のメンバーと編集が競合しました。右ドロワーの「コラボ」タブから解決してください。')
+    }
+  }, [conflictByProjectId, project.id, setNotice])
+
+  // Lightweight 15s poll for active collaborative projects (paused when tab is hidden)
+  useEffect(() => {
+    if (!collabPollActive) {
+      return
+    }
+    let timerId: number | null = null
+    let stopped = false
+
+    const pollOnce = async () => {
+      if (stopped || document.visibilityState !== 'visible') {
+        return
+      }
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        return
+      }
+      try {
+        const snapshot = await fetchProjectCollab(project.id)
+        if (stopped) return
+        const prevVersion = knownVersionRef.current
+        const prevComments = knownCommentCountRef.current
+        if (prevVersion !== null && snapshot.version > prevVersion) {
+          setNotice(
+            `他のメンバーがプロジェクトを更新しました（v${snapshot.version}）。コラボタブから「同期」してください。`,
+          )
+        } else if (prevComments !== null && snapshot.comments.length > prevComments) {
+          setNotice(
+            `新しいタイムスタンプコメントが ${snapshot.comments.length - prevComments} 件届いています。`,
+          )
+        }
+        knownVersionRef.current = snapshot.version
+        knownCommentCountRef.current = snapshot.comments.length
+      } catch {
+        // Ignore transient poll errors
+      }
+    }
+
+    const startTimer = () => {
+      if (timerId !== null) return
+      timerId = window.setInterval(() => {
+        void pollOnce()
+      }, COLLAB_POLL_INTERVAL_MS)
+    }
+
+    const stopTimer = () => {
+      if (timerId !== null) {
+        window.clearInterval(timerId)
+        timerId = null
+      }
+    }
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void pollOnce()
+        startTimer()
+      } else {
+        stopTimer()
+      }
+    }
+
+    if (document.visibilityState === 'visible') {
+      startTimer()
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+
+    return () => {
+      stopped = true
+      stopTimer()
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  }, [collabPollActive, project.id, setNotice])
 
   const snapshot = useSyncExternalStore(
     transport.subscribe,
@@ -355,11 +466,11 @@ function StudioWorkspace() {
         onSongstarterResult={handleSongstarterResult}
       />
 
-      <ExportShareModal
-        open={ui.activeModal === 'exportShare'}
-        project={project}
-        onClose={closeModal}
-      />
+      {ui.activeModal === 'exportShare' && (
+        <Suspense fallback={null}>
+          <ExportShareModal open={true} project={project} onClose={closeModal} />
+        </Suspense>
+      )}
 
       <ModalFrame
         open={ui.activeModal === 'deleteClip' && selectedClipEntry !== null}

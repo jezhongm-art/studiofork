@@ -18,10 +18,13 @@ import {
   registerAccount,
   uploadRecordingAsset,
   type CloudUser,
+  type PutProjectResponse,
 } from '../cloud/cloudClient.ts'
 import { mergeCloudProjects } from '../domain/cloudSync.ts'
+import type { ProjectConflictState, ProjectRole } from '../domain/collab.ts'
 import { collectReferencedAssetIds, REC_ASSET_PREFIX } from '../storage/assetGc.ts'
 import { getAssetStore } from '../storage/assetStore.ts'
+import { sanitizeProject } from '../storage/projectStore.ts'
 import type { Project } from '../types/studio.ts'
 import {
   AuthSyncContext,
@@ -41,6 +44,39 @@ function isBrowserOnline(): boolean {
   return typeof navigator === 'undefined' ? true : navigator.onLine
 }
 
+function extractConflictState(
+  projectId: string,
+  expectedVersion: number | undefined,
+  error: unknown,
+): ProjectConflictState<Project> | null {
+  if (!(error instanceof CloudApiError) || error.status !== 409 || !error.data) {
+    return null
+  }
+  const remoteProject = sanitizeProject(error.data.project)
+  if (!remoteProject) {
+    return null
+  }
+  const remoteVersion =
+    typeof error.data.version === 'number' && Number.isInteger(error.data.version)
+      ? error.data.version
+      : (expectedVersion ?? 1) + 1
+  const remoteUpdatedAt =
+    typeof error.data.updatedAt === 'number' && Number.isFinite(error.data.updatedAt)
+      ? error.data.updatedAt
+      : remoteProject.updatedAt
+  return {
+    projectId,
+    expectedVersion: expectedVersion ?? 0,
+    remoteVersion,
+    remoteUpdatedAt,
+    remoteProject: {
+      ...remoteProject,
+      id: projectId,
+      updatedAt: Math.max(remoteProject.updatedAt, remoteUpdatedAt),
+    },
+  }
+}
+
 export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
   const { projects, hydrated, isReadOnly, mergeCloudProjects: applyMergedProjects } = useProjects()
 
@@ -51,11 +87,26 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
   const [sharingByProjectId, setSharingByProjectId] = useState<
     Record<string, ProjectSharingState>
   >({})
+  const [remoteVersionByProjectId, setRemoteVersionByProjectId] = useState<
+    Record<string, number>
+  >({})
+  const [roleByProjectId, setRoleByProjectId] = useState<Record<string, ProjectRole>>({})
+  const [collaboratorCountByProjectId, setCollaboratorCountByProjectId] = useState<
+    Record<string, number>
+  >({})
+  const [ownerUsernameByProjectId, setOwnerUsernameByProjectId] = useState<
+    Record<string, string>
+  >({})
+  const [conflictByProjectId, setConflictByProjectId] = useState<
+    Record<string, ProjectConflictState<Project>>
+  >({})
   const [authModalOpen, setAuthModalOpen] = useState(false)
   const [publicViewingActive, setPublicViewingActiveState] = useState(false)
 
   const projectsRef = useRef(projects)
   const userRef = useRef(user)
+  const remoteVersionRef = useRef(remoteVersionByProjectId)
+  const conflictRef = useRef(conflictByProjectId)
   const syncInFlightRef = useRef(false)
   const lastSyncedUpdatedAtRef = useRef<Map<string, number>>(new Map())
   const uploadedAssetIdsRef = useRef<Set<string>>(new Set())
@@ -63,7 +114,9 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
   useLayoutEffect(() => {
     projectsRef.current = projects
     userRef.current = user
-  }, [projects, user])
+    remoteVersionRef.current = remoteVersionByProjectId
+    conflictRef.current = conflictByProjectId
+  }, [projects, user, remoteVersionByProjectId, conflictByProjectId])
 
   // Check session on startup (offline-first: never crash on 404 or network failure)
   useEffect(() => {
@@ -121,6 +174,65 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
     }
   }, [])
 
+  const applyPushedSuccess = useCallback((project: Project, pushed: PutProjectResponse) => {
+    lastSyncedUpdatedAtRef.current.set(project.id, Math.max(project.updatedAt, pushed.updatedAt))
+    setSharingByProjectId((prev) => ({
+      ...prev,
+      [project.id]: { isPublic: pushed.isPublic, allowFork: pushed.allowFork },
+    }))
+    setRemoteVersionByProjectId((prev) => ({
+      ...prev,
+      [project.id]: pushed.version,
+    }))
+    setRoleByProjectId((prev) => (prev[project.id] ? prev : { ...prev, [project.id]: 'owner' }))
+    setConflictByProjectId((prev) => {
+      if (!prev[project.id]) return prev
+      const next = { ...prev }
+      delete next[project.id]
+      return next
+    })
+  }, [])
+
+  const pushProjectWithLock = useCallback(
+    async (
+      project: Project,
+      options?: {
+        readonly isPublic?: boolean
+        readonly allowFork?: boolean
+        readonly expectedVersionOverride?: number
+      },
+    ): Promise<
+      | { readonly status: 'ok'; readonly response: PutProjectResponse }
+      | { readonly status: 'conflict'; readonly conflict: ProjectConflictState<Project> }
+    > => {
+      await uploadProjectRecordings(project)
+      const expectedVersion =
+        options?.expectedVersionOverride ?? remoteVersionRef.current[project.id]
+      try {
+        const pushed = await putCloudProject(project, {
+          ...(options?.isPublic !== undefined ? { isPublic: options.isPublic } : {}),
+          ...(options?.allowFork !== undefined ? { allowFork: options.allowFork } : {}),
+          ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+        })
+        applyPushedSuccess(project, pushed)
+        return { status: 'ok', response: pushed }
+      } catch (error) {
+        const conflict = extractConflictState(project.id, expectedVersion, error)
+        if (conflict) {
+          // Stop automatic retry loop until user resolves the conflict
+          lastSyncedUpdatedAtRef.current.set(project.id, project.updatedAt)
+          setConflictByProjectId((prev) => ({
+            ...prev,
+            [project.id]: conflict,
+          }))
+          return { status: 'conflict', conflict }
+        }
+        throw error
+      }
+    },
+    [applyPushedSuccess, uploadProjectRecordings],
+  )
+
   const syncNow = useCallback(async (): Promise<void> => {
     if (!userRef.current || syncInFlightRef.current) {
       return
@@ -136,13 +248,29 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
     try {
       const remoteProjects = await listCloudProjects()
       const nextSharing: Record<string, ProjectSharingState> = {}
+      const nextVersions: Record<string, number> = {}
+      const nextRoles: Record<string, ProjectRole> = {}
+      const nextCollabCounts: Record<string, number> = {}
+      const nextOwners: Record<string, string> = {}
+
       for (const remote of remoteProjects) {
         nextSharing[remote.id] = {
           isPublic: remote.isPublic,
           allowFork: remote.allowFork,
         }
+        nextVersions[remote.id] = remote.version
+        nextRoles[remote.id] = remote.role === 'editor' ? 'editor' : 'owner'
+        nextCollabCounts[remote.id] = remote.collaboratorCount ?? 0
+        if (remote.ownerUsername) {
+          nextOwners[remote.id] = remote.ownerUsername
+        }
       }
       setSharingByProjectId(nextSharing)
+      setRemoteVersionByProjectId(nextVersions)
+      remoteVersionRef.current = nextVersions
+      setRoleByProjectId(nextRoles)
+      setCollaboratorCountByProjectId(nextCollabCounts)
+      setOwnerUsernameByProjectId(nextOwners)
 
       const { merged, toPush, remoteChanged } = mergeCloudProjects(
         projectsRef.current,
@@ -161,17 +289,22 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
         applyMergedProjects(merged)
       }
 
+      let hasConflict = false
       for (const project of toPush) {
-        await uploadProjectRecordings(project)
-        const pushed = await putCloudProject(project)
-        lastSyncedUpdatedAtRef.current.set(project.id, Math.max(project.updatedAt, pushed.updatedAt))
-        setSharingByProjectId((prev) => ({
-          ...prev,
-          [project.id]: { isPublic: pushed.isPublic, allowFork: pushed.allowFork },
-        }))
+        if (conflictRef.current[project.id]) {
+          hasConflict = true
+          continue
+        }
+        const res = await pushProjectWithLock(project)
+        if (res.status === 'conflict') {
+          hasConflict = true
+        }
       }
 
-      setSyncStatus('synced')
+      setSyncStatus(hasConflict ? 'error' : 'synced')
+      if (hasConflict) {
+        setSyncError('他のメンバーと編集が競合しました。コラボパネルから解決してください。')
+      }
     } catch (error) {
       if (error instanceof CloudApiError && error.status === 401) {
         setUser(null)
@@ -186,7 +319,7 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
     } finally {
       syncInFlightRef.current = false
     }
-  }, [applyMergedProjects, isReadOnly, uploadProjectRecordings])
+  }, [applyMergedProjects, isReadOnly, pushProjectWithLock])
 
   // Initial sync upon login + local hydration
   useEffect(() => {
@@ -230,6 +363,9 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
       if (project.isSeedDemo) {
         return false
       }
+      if (conflictRef.current[project.id]) {
+        return false
+      }
       const lastSynced = lastSyncedUpdatedAtRef.current.get(project.id) ?? -1
       return project.updatedAt > lastSynced
     })
@@ -250,21 +386,21 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
         setSyncStatus('syncing')
         setSyncError(null)
         try {
+          let hasConflict = false
           for (const project of dirtyProjects) {
             const latest = projectsRef.current[project.id]
-            if (!latest || latest.isSeedDemo) continue
-            await uploadProjectRecordings(latest)
-            const pushed = await putCloudProject(latest)
-            lastSyncedUpdatedAtRef.current.set(
-              latest.id,
-              Math.max(latest.updatedAt, pushed.updatedAt),
-            )
-            setSharingByProjectId((prev) => ({
-              ...prev,
-              [latest.id]: { isPublic: pushed.isPublic, allowFork: pushed.allowFork },
-            }))
+            if (!latest || latest.isSeedDemo || conflictRef.current[latest.id]) continue
+            const res = await pushProjectWithLock(latest)
+            if (res.status === 'conflict') {
+              hasConflict = true
+            }
           }
-          setSyncStatus('synced')
+          if (hasConflict) {
+            setSyncStatus('error')
+            setSyncError('他のメンバーと編集が競合しました。コラボパネルから解決してください。')
+          } else {
+            setSyncStatus('synced')
+          }
         } catch (error) {
           if (error instanceof CloudApiError && error.status === 401) {
             setUser(null)
@@ -285,13 +421,14 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
     return () => {
       window.clearTimeout(timer)
     }
-  }, [projects, user, hydrated, isReadOnly, uploadProjectRecordings])
+  }, [projects, user, hydrated, isReadOnly, pushProjectWithLock])
 
   const login = useCallback(async (username: string, password: string) => {
     try {
       const authed = await loginAccount(username, password)
       lastSyncedUpdatedAtRef.current.clear()
       uploadedAssetIdsRef.current.clear()
+      setConflictByProjectId({})
       setUser(authed)
       setSyncError(null)
       setAuthModalOpen(false)
@@ -309,6 +446,7 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
       const authed = await registerAccount(username, password)
       lastSyncedUpdatedAtRef.current.clear()
       uploadedAssetIdsRef.current.clear()
+      setConflictByProjectId({})
       setUser(authed)
       setSyncError(null)
       setAuthModalOpen(false)
@@ -331,6 +469,11 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
     uploadedAssetIdsRef.current.clear()
     setUser(null)
     setSharingByProjectId({})
+    setRemoteVersionByProjectId({})
+    setRoleByProjectId({})
+    setCollaboratorCountByProjectId({})
+    setOwnerUsernameByProjectId({})
+    setConflictByProjectId({})
     setSyncStatus('local')
     setSyncError(null)
   }, [])
@@ -344,16 +487,13 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
         return { ok: false, error: 'オフライン中は公開設定を変更できません。' }
       }
       try {
-        await uploadProjectRecordings(project)
-        const pushed = await putCloudProject(project, sharing)
-        lastSyncedUpdatedAtRef.current.set(
-          project.id,
-          Math.max(project.updatedAt, pushed.updatedAt),
-        )
-        setSharingByProjectId((prev) => ({
-          ...prev,
-          [project.id]: { isPublic: pushed.isPublic, allowFork: pushed.allowFork },
-        }))
+        const res = await pushProjectWithLock(project, sharing)
+        if (res.status === 'conflict') {
+          return {
+            ok: false,
+            error: '他のメンバーによる更新と競合しました。先に競合を解決してください。',
+          }
+        }
         return { ok: true }
       } catch (error) {
         return {
@@ -362,7 +502,97 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
         }
       }
     },
-    [uploadProjectRecordings],
+    [pushProjectWithLock],
+  )
+
+  const resolveProjectConflict = useCallback(
+    async (
+      projectId: string,
+      strategy: 'take-remote' | 'force-local',
+    ): Promise<{ readonly ok: boolean; readonly error?: string }> => {
+      const conflict = conflictRef.current[projectId]
+      if (!conflict) {
+        return { ok: true }
+      }
+      if (strategy === 'take-remote') {
+        lastSyncedUpdatedAtRef.current.set(projectId, conflict.remoteProject.updatedAt)
+        applyMergedProjects({
+          ...projectsRef.current,
+          [projectId]: conflict.remoteProject,
+        })
+        setRemoteVersionByProjectId((prev) => ({
+          ...prev,
+          [projectId]: conflict.remoteVersion,
+        }))
+        setConflictByProjectId((prev) => {
+          const next = { ...prev }
+          delete next[projectId]
+          return next
+        })
+        setSyncStatus('synced')
+        setSyncError(null)
+        return { ok: true }
+      }
+
+      const localProject = projectsRef.current[projectId]
+      if (!localProject) {
+        return { ok: false, error: 'ローカルプロジェクトが見つかりません。' }
+      }
+      try {
+        const forcedProject: Project = {
+          ...localProject,
+          updatedAt: Math.max(Date.now(), conflict.remoteUpdatedAt + 1),
+        }
+        const res = await pushProjectWithLock(forcedProject, {
+          expectedVersionOverride: conflict.remoteVersion,
+        })
+        if (res.status === 'conflict') {
+          return {
+            ok: false,
+            error: 'さらに新しい更新が検出されました。もう一度選択してください。',
+          }
+        }
+        setSyncStatus('synced')
+        setSyncError(null)
+        return { ok: true }
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : '上書き保存に失敗しました。',
+        }
+      }
+    },
+    [applyMergedProjects, pushProjectWithLock],
+  )
+
+  const updateProjectCollabMeta = useCallback(
+    (
+      projectId: string,
+      meta: {
+        readonly version?: number
+        readonly role?: ProjectRole
+        readonly collaboratorCount?: number
+      },
+    ) => {
+      if (meta.version !== undefined) {
+        setRemoteVersionByProjectId((prev) =>
+          prev[projectId] === meta.version ? prev : { ...prev, [projectId]: meta.version! },
+        )
+      }
+      if (meta.role !== undefined) {
+        setRoleByProjectId((prev) =>
+          prev[projectId] === meta.role ? prev : { ...prev, [projectId]: meta.role! },
+        )
+      }
+      if (meta.collaboratorCount !== undefined) {
+        setCollaboratorCountByProjectId((prev) =>
+          prev[projectId] === meta.collaboratorCount
+            ? prev
+            : { ...prev, [projectId]: meta.collaboratorCount! },
+        )
+      }
+    },
+    [],
   )
 
   const openAuthModal = useCallback(() => setAuthModalOpen(true), [])
@@ -378,6 +608,11 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
       syncStatus,
       syncError,
       sharingByProjectId,
+      remoteVersionByProjectId,
+      roleByProjectId,
+      collaboratorCountByProjectId,
+      ownerUsernameByProjectId,
+      conflictByProjectId,
       authModalOpen,
       openAuthModal,
       closeAuthModal,
@@ -386,6 +621,8 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
       logout,
       syncNow,
       updateProjectSharing,
+      resolveProjectConflict,
+      updateProjectCollabMeta,
       setPublicViewingActive,
     }),
     [
@@ -394,6 +631,11 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
       syncStatus,
       syncError,
       sharingByProjectId,
+      remoteVersionByProjectId,
+      roleByProjectId,
+      collaboratorCountByProjectId,
+      ownerUsernameByProjectId,
+      conflictByProjectId,
       authModalOpen,
       openAuthModal,
       closeAuthModal,
@@ -402,6 +644,8 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
       logout,
       syncNow,
       updateProjectSharing,
+      resolveProjectConflict,
+      updateProjectCollabMeta,
       setPublicViewingActive,
     ],
   )

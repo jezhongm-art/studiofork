@@ -1,12 +1,30 @@
-import { Cloud, CloudOff, GitFork, HardDrive, Headphones, Sparkles } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import {
+  Cloud,
+  CloudOff,
+  GitFork,
+  Globe,
+  HardDrive,
+  Headphones,
+  Heart,
+  RefreshCw,
+  Sparkles,
+} from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import type { SongstarterResult } from '../cloud/cloudClient.ts'
+import {
+  cloudForkPublicProject,
+  fetchPublicFeed,
+  fetchPublicProject,
+  togglePublicProjectLike,
+  type SongstarterResult,
+} from '../cloud/cloudClient.ts'
 import { NewTrackModal } from '../components/modals/NewTrackModal.tsx'
 import { createProjectFromBlueprint } from '../domain/aiSongstarter.ts'
+import type { PublicFeedItem, PublicFeedTrackSummary } from '../domain/collab.ts'
 import { getEffectiveClipDurationTicks } from '../domain/timebase.ts'
 import { useAuthSync, type SyncStatus } from '../state/authSyncContext.ts'
 import { useProjects } from '../state/projectsContext.ts'
+import { sanitizeProject } from '../storage/projectStore.ts'
 import type { Project, TrackKind } from '../types/studio.ts'
 import styles from './HomePage.module.css'
 
@@ -88,6 +106,65 @@ function TrackPreviewBars({ project }: { readonly project: Project }) {
   )
 }
 
+function FeedTrackPreviewBars({
+  title,
+  tracks,
+  trackCount,
+  totalTicks,
+}: {
+  readonly title: string
+  readonly tracks: readonly PublicFeedTrackSummary[]
+  readonly trackCount: number
+  readonly totalTicks: number
+}) {
+  const safeTotal = Math.max(totalTicks, 1)
+  const overflowCount = Math.max(0, trackCount - tracks.length)
+
+  return (
+    <ul className={styles.trackPreview} aria-label={`${title} のトラック構成`}>
+      {tracks.map((track) => (
+        <li key={track.id} className={styles.previewLane}>
+          <span
+            className={styles.previewAccent}
+            style={{ backgroundColor: track.color }}
+            aria-hidden="true"
+          />
+          <span className={styles.previewName}>{track.name}</span>
+          <span className={styles.previewTimeline} aria-hidden="true">
+            {track.clips.map((clip) => {
+              const leftPct = Math.min(96, (clip.startTick / safeTotal) * 100)
+              const widthPct = Math.min(
+                100 - leftPct,
+                Math.max(4, (clip.durationTicks / safeTotal) * 100),
+              )
+              return (
+                <span
+                  key={clip.id}
+                  className={styles.previewClipBlock}
+                  style={{
+                    left: `${leftPct}%`,
+                    width: `${widthPct}%`,
+                    ['--clip-color' as string]: track.color,
+                  }}
+                  title={clip.name}
+                />
+              )
+            })}
+          </span>
+          <span className={`${styles.previewClips} tabular-nums`}>
+            {track.clipCount} クリップ
+          </span>
+        </li>
+      ))}
+      {overflowCount > 0 && (
+        <li className={`${styles.previewOverflow} tabular-nums`}>
+          +{overflowCount} トラック
+        </li>
+      )}
+    </ul>
+  )
+}
+
 export function HomePage() {
   const navigate = useNavigate()
   const {
@@ -95,13 +172,20 @@ export function HomePage() {
     hydrated,
     isReadOnly,
     forkExistingProject,
+    forkProjectObject,
+    mergeCloudProjects,
     createProject,
     createProjectFromSongstarter,
     resetSeedDemos,
   } = useProjects()
-  const { user, syncStatus } = useAuthSync()
+  const { user, syncStatus, openAuthModal, syncNow } = useAuthSync()
 
   const [aiModalOpen, setAiModalOpen] = useState(false)
+  const [feedItems, setFeedItems] = useState<readonly PublicFeedItem[]>([])
+  const [feedLoading, setFeedLoading] = useState(true)
+  const [feedError, setFeedError] = useState<string | null>(null)
+  const [forkingFeedId, setForkingFeedId] = useState<string | null>(null)
+  const [likingFeedId, setLikingFeedId] = useState<string | null>(null)
   const autoReseededRef = useRef(false)
 
   const demos = Object.values(projects)
@@ -116,10 +200,93 @@ export function HomePage() {
     }
   }, [hydrated, isReadOnly, demos.length, resetSeedDemos])
 
+  const loadPublicFeed = useCallback(async () => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setFeedLoading(false)
+      setFeedError('オフラインのためコミュニティ公開フィードを取得できません。オンライン復帰後に再読み込みしてください。')
+      return
+    }
+    setFeedLoading(true)
+    setFeedError(null)
+    try {
+      const items = await fetchPublicFeed()
+      setFeedItems(items)
+    } catch {
+      setFeedError('コミュニティ公開フィードを取得できませんでした。')
+    } finally {
+      setFeedLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void loadPublicFeed()
+    }, 0)
+    return () => {
+      window.clearTimeout(timer)
+    }
+  }, [loadPublicFeed, user?.id])
+
   const handleForkDemo = (demoId: string) => {
     const forked = forkExistingProject(demoId)
     if (forked) {
       navigate(`/studio/${forked.id}`)
+    }
+  }
+
+  const handleToggleFeedLike = async (item: PublicFeedItem) => {
+    if (!user) {
+      openAuthModal()
+      return
+    }
+    if (likingFeedId) return
+    setLikingFeedId(item.id)
+    try {
+      const res = await togglePublicProjectLike(item.id)
+      setFeedItems((prev) =>
+        prev.map((entry) =>
+          entry.id === item.id
+            ? { ...entry, likeCount: res.likeCount, likedByMe: res.likedByMe }
+            : entry,
+        ),
+      )
+    } catch {
+      setFeedError('いいねの更新に失敗しました。')
+    } finally {
+      setLikingFeedId(null)
+    }
+  }
+
+  const handleForkFeedItem = async (item: PublicFeedItem) => {
+    if (!item.allowFork || isReadOnly || forkingFeedId) return
+    setForkingFeedId(item.id)
+    setFeedError(null)
+    try {
+      if (user) {
+        const res = await cloudForkPublicProject(item.id)
+        const sanitized = sanitizeProject(res.project)
+        if (sanitized) {
+          mergeCloudProjects({
+            ...projects,
+            [res.id]: { ...sanitized, id: res.id },
+          })
+        }
+        await syncNow()
+        navigate(`/studio/${res.id}`)
+      } else {
+        const record = await fetchPublicProject(item.id)
+        const sanitized = record ? sanitizeProject(record.payload) : null
+        if (!sanitized) {
+          setFeedError('公開プロジェクトの読み込みに失敗しました。')
+          return
+        }
+        const forked = forkProjectObject({ ...sanitized, id: item.id })
+        navigate(`/studio/${forked.id}`)
+      }
+    } catch (error) {
+      setFeedError(error instanceof Error ? error.message : 'Fork に失敗しました。')
+    } finally {
+      setForkingFeedId(null)
     }
   }
 
@@ -146,8 +313,8 @@ export function HomePage() {
           <h1 className={styles.heading}>デモ楽曲を Fork して制作を始める</h1>
           <p className={styles.subtitle}>
             {isLoggedIn
-              ? '気になるデモを自分用に複製（Fork）して制作を始められます。作成・編集したプロジェクトはクラウドへ自動同期されます。'
-              : '気になるデモを自分用に複製（Fork）して制作を始められます。変更はこのブラウザへローカル保存され、ログインするとクラウド同期できます。'}
+              ? '気になるデモや公開プロジェクトを自分用に複製（Fork）して制作を始められます。作成・編集したプロジェクトはクラウドへ自動同期されます。'
+              : '気になるデモや公開プロジェクトを自分用に複製（Fork）して制作を始められます。変更はこのブラウザへローカル保存され、ログインするとクラウド同期できます。'}
           </p>
         </div>
 
@@ -262,6 +429,118 @@ export function HomePage() {
                   >
                     <Headphones size={15} aria-hidden="true" />
                     <span>そのまま試聴・確認</span>
+                  </Link>
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className={styles.feedSection} aria-label="コミュニティ公開フィード">
+        <div className={styles.sectionHeader}>
+          <div className={styles.sectionHeadingGroup}>
+            <div className={styles.sectionTitleRow}>
+              <Globe size={17} aria-hidden="true" className={styles.feedIcon} />
+              <h2 className={styles.sectionTitle}>コミュニティ公開フィード</h2>
+            </div>
+            <p className={styles.sectionNote}>
+              公開設定された楽曲を試聴・いいね・Fork できます（ログイン時はクラウド上に複製保存）。
+            </p>
+          </div>
+          <button
+            type="button"
+            className={styles.refreshBtn}
+            onClick={() => void loadPublicFeed()}
+            disabled={feedLoading}
+            aria-label="公開フィードを再読み込み"
+          >
+            <RefreshCw size={14} aria-hidden="true" />
+            <span>更新</span>
+          </button>
+        </div>
+
+        {feedError && (
+          <p className={styles.feedNotice} role="status">
+            {feedError}
+          </p>
+        )}
+
+        {feedLoading ? (
+          <p className={styles.loadingText}>コミュニティ公開フィードを読み込んでいます...</p>
+        ) : feedItems.length === 0 ? (
+          <div className={styles.emptyState}>
+            <p className={styles.emptyText}>
+              まだ公開されているプロジェクトはありません。スタジオの「Export / 共有」から自分の楽曲を公開するとここに表示されます。
+            </p>
+          </div>
+        ) : (
+          <div className={styles.cardGrid}>
+            {feedItems.map((item) => (
+              <article key={item.id} className={styles.card}>
+                <div className={styles.cardTop}>
+                  <div className={styles.cardTitleRow}>
+                    <h3 className={styles.cardTitle}>{item.title}</h3>
+                    <span className={styles.authorTag}>@{item.ownerUsername}</span>
+                  </div>
+                  <p className={`${styles.cardMeta} tabular-nums`}>
+                    {item.bpm} BPM · {item.trackCount} トラック
+                  </p>
+                </div>
+
+                <FeedTrackPreviewBars
+                  title={item.title}
+                  tracks={item.tracks}
+                  trackCount={item.trackCount}
+                  totalTicks={item.totalTicks}
+                />
+
+                <div className={styles.socialRow}>
+                  <button
+                    type="button"
+                    className={`${styles.likeBtn} ${item.likedByMe ? styles.likeBtnActive : ''}`}
+                    onClick={() => void handleToggleFeedLike(item)}
+                    disabled={likingFeedId === item.id}
+                    aria-pressed={item.likedByMe}
+                    aria-label={`${item.title} にいいね（現在 ${item.likeCount} 件）`}
+                  >
+                    <Heart
+                      size={14}
+                      aria-hidden="true"
+                      fill={item.likedByMe ? 'currentColor' : 'none'}
+                    />
+                    <span className="tabular-nums">{item.likeCount}</span>
+                  </button>
+                  <span className={`${styles.forkStat} tabular-nums`}>
+                    <GitFork size={13} aria-hidden="true" />
+                    <span>{item.forkCount} Fork</span>
+                  </span>
+                </div>
+
+                <div className={styles.cardActions}>
+                  {item.allowFork ? (
+                    <button
+                      type="button"
+                      className={styles.primaryBtn}
+                      onClick={() => void handleForkFeedItem(item)}
+                      disabled={isReadOnly || forkingFeedId === item.id}
+                      aria-label={`${item.title} を複製して制作（Fork）`}
+                    >
+                      <GitFork size={15} aria-hidden="true" />
+                      <span>
+                        {forkingFeedId === item.id ? '複製中…' : '複製して制作（Fork）'}
+                      </span>
+                    </button>
+                  ) : (
+                    <span className={styles.forkDisabledNote}>Fork 不可</span>
+                  )}
+                  <Link
+                    to={`/studio/${item.id}`}
+                    className={styles.secondaryLink}
+                    aria-label={`${item.title} を試聴・確認`}
+                  >
+                    <Headphones size={15} aria-hidden="true" />
+                    <span>試聴・確認</span>
                   </Link>
                 </div>
               </article>

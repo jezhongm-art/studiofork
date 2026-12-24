@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react'
 import type { CloudUser } from '../cloud/cloudClient.ts'
+import type { ProjectConflictState, ProjectRole } from '../domain/collab.ts'
 import type { Project } from '../types/studio.ts'
 
 export type SyncStatus = 'local' | 'synced' | 'syncing' | 'offline' | 'error'
@@ -15,6 +16,11 @@ export interface AuthSyncContextValue {
   readonly syncStatus: SyncStatus
   readonly syncError: string | null
   readonly sharingByProjectId: Readonly<Record<string, ProjectSharingState>>
+  readonly remoteVersionByProjectId: Readonly<Record<string, number>>
+  readonly roleByProjectId: Readonly<Record<string, ProjectRole>>
+  readonly collaboratorCountByProjectId: Readonly<Record<string, number>>
+  readonly ownerUsernameByProjectId: Readonly<Record<string, string>>
+  readonly conflictByProjectId: Readonly<Record<string, ProjectConflictState<Project>>>
   readonly authModalOpen: boolean
   readonly openAuthModal: () => void
   readonly closeAuthModal: () => void
@@ -26,6 +32,18 @@ export interface AuthSyncContextValue {
     project: Project,
     sharing: ProjectSharingState,
   ) => Promise<{ readonly ok: boolean; readonly error?: string }>
+  readonly resolveProjectConflict: (
+    projectId: string,
+    strategy: 'take-remote' | 'force-local',
+  ) => Promise<{ readonly ok: boolean; readonly error?: string }>
+  readonly updateProjectCollabMeta: (
+    projectId: string,
+    meta: {
+      readonly version?: number
+      readonly role?: ProjectRole
+      readonly collaboratorCount?: number
+    },
+  ) => void
   readonly setPublicViewingActive: (active: boolean) => void
 }
 
