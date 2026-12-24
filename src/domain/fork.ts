@@ -1,13 +1,40 @@
-import type { Clip, MidiNote, Project, StepPattern, Track } from '../types/studio.ts'
+import type {
+  AutomationLane,
+  Clip,
+  MidiNote,
+  Project,
+  StepPattern,
+  Track,
+  TrackAutomation,
+} from '../types/studio.ts'
 import { createId } from './uuid.ts'
 
 function cloneNotes(notes: readonly MidiNote[]): readonly MidiNote[] {
   return notes.map((note) => ({
+    id: createId(),
     startTick: note.startTick,
     durationTicks: note.durationTicks,
     pitch: note.pitch,
     ...(note.velocity !== undefined ? { velocity: note.velocity } : {}),
   }))
+}
+
+function cloneAutomationLane(lane: AutomationLane): AutomationLane {
+  return {
+    enabled: lane.enabled,
+    points: lane.points.map((point) => ({
+      id: createId(),
+      tick: point.tick,
+      value: point.value,
+    })),
+  }
+}
+
+function cloneAutomation(automation: TrackAutomation): TrackAutomation {
+  return {
+    ...(automation.volume ? { volume: cloneAutomationLane(automation.volume) } : {}),
+    ...(automation.pan ? { pan: cloneAutomationLane(automation.pan) } : {}),
+  }
 }
 
 function clonePattern(pattern: StepPattern): StepPattern {
@@ -56,6 +83,7 @@ function cloneTrack(track: Track): Track {
       ...(track.fx.amp ? { amp: { ...track.fx.amp } } : {}),
       ...(track.fx.autoPitch ? { autoPitch: { ...track.fx.autoPitch } } : {}),
     },
+    ...(track.automation ? { automation: cloneAutomation(track.automation) } : {}),
     clips: track.clips.map(cloneClip),
   }
 }

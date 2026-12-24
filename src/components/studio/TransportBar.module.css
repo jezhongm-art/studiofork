@@ -447,9 +447,13 @@
 @media (max-width: 767px) {
   .bar {
     flex-direction: column;
+    flex-wrap: nowrap;
     align-items: stretch;
     gap: 6px;
     padding: 6px 8px;
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
   }
 
   .topRow {
@@ -592,9 +596,26 @@
 
   .recStrip {
     order: 3;
+    flex: 0 0 auto;
     flex-direction: column;
+    flex-wrap: nowrap;
     align-items: stretch;
     gap: 4px;
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  .recStripLeft {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .countInBadge,
+  .recStateText,
+  .headphoneHint {
+    max-width: 100%;
+    overflow-wrap: anywhere;
   }
 
   .recLevelTrack {

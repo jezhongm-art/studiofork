@@ -1,4 +1,7 @@
+import { midiPitchToHz } from '../domain/midi.ts'
 import type { SynthVoiceKind } from '../domain/seedProjects.ts'
+
+export { midiPitchToHz }
 
 const noiseBufferCache = new WeakMap<BaseAudioContext, AudioBuffer>()
 
@@ -18,10 +21,6 @@ function getNoiseBuffer(ctx: BaseAudioContext): AudioBuffer {
   }
   noiseBufferCache.set(ctx, buffer)
   return buffer
-}
-
-export function midiPitchToHz(pitch: number): number {
-  return 440 * Math.pow(2, (pitch - 69) / 12)
 }
 
 function scheduleKick(

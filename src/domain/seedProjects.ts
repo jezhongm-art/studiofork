@@ -1,5 +1,6 @@
-import type { MidiNote, Project, StepPattern, Track, TrackKind } from '../types/studio.ts'
+import type { Clip, MidiNote, Project, StepPattern, Tick, Track, TrackKind } from '../types/studio.ts'
 import { PPQ } from '../types/studio.ts'
+import { createId } from './uuid.ts'
 
 export type SynthVoiceKind = 'sawtooth' | 'triangle' | 'sine'
 
@@ -27,42 +28,42 @@ const B = 4 * PPQ
 export const DEFAULT_SEED_MIDI_NOTES: Readonly<Record<string, readonly MidiNote[]>> = {
   'seed-mg-clip-midi-1': [
     // 4-bar C minor sub bass pocket
-    { startTick: 0, durationTicks: E + S, pitch: 36, velocity: 0.9 },
-    { startTick: Q + E, durationTicks: E, pitch: 36, velocity: 0.72 },
-    { startTick: 2 * Q, durationTicks: Q, pitch: 39, velocity: 0.82 },
-    { startTick: 3 * Q + E, durationTicks: E, pitch: 34, velocity: 0.78 },
-    { startTick: B, durationTicks: E + S, pitch: 36, velocity: 0.88 },
-    { startTick: B + Q + E, durationTicks: E, pitch: 43, velocity: 0.74 },
-    { startTick: B + 2 * Q, durationTicks: Q, pitch: 41, velocity: 0.82 },
-    { startTick: B + 3 * Q, durationTicks: Q - S, pitch: 39, velocity: 0.75 },
-    { startTick: 2 * B, durationTicks: E + S, pitch: 32, velocity: 0.9 },
-    { startTick: 2 * B + Q + E, durationTicks: E, pitch: 32, velocity: 0.72 },
-    { startTick: 2 * B + 2 * Q, durationTicks: Q, pitch: 34, velocity: 0.82 },
-    { startTick: 2 * B + 3 * Q + E, durationTicks: E, pitch: 36, velocity: 0.78 },
-    { startTick: 3 * B, durationTicks: Q, pitch: 31, velocity: 0.88 },
-    { startTick: 3 * B + Q, durationTicks: Q, pitch: 34, velocity: 0.8 },
-    { startTick: 3 * B + 2 * Q, durationTicks: E, pitch: 36, velocity: 0.85 },
-    { startTick: 3 * B + 2 * Q + E, durationTicks: E, pitch: 39, velocity: 0.76 },
-    { startTick: 3 * B + 3 * Q, durationTicks: Q - S, pitch: 43, velocity: 0.72 },
+    { id: 'seed-mg-note-01', startTick: 0, durationTicks: E + S, pitch: 36, velocity: 0.9 },
+    { id: 'seed-mg-note-02', startTick: Q + E, durationTicks: E, pitch: 36, velocity: 0.72 },
+    { id: 'seed-mg-note-03', startTick: 2 * Q, durationTicks: Q, pitch: 39, velocity: 0.82 },
+    { id: 'seed-mg-note-04', startTick: 3 * Q + E, durationTicks: E, pitch: 34, velocity: 0.78 },
+    { id: 'seed-mg-note-05', startTick: B, durationTicks: E + S, pitch: 36, velocity: 0.88 },
+    { id: 'seed-mg-note-06', startTick: B + Q + E, durationTicks: E, pitch: 43, velocity: 0.74 },
+    { id: 'seed-mg-note-07', startTick: B + 2 * Q, durationTicks: Q, pitch: 41, velocity: 0.82 },
+    { id: 'seed-mg-note-08', startTick: B + 3 * Q, durationTicks: Q - S, pitch: 39, velocity: 0.75 },
+    { id: 'seed-mg-note-09', startTick: 2 * B, durationTicks: E + S, pitch: 32, velocity: 0.9 },
+    { id: 'seed-mg-note-10', startTick: 2 * B + Q + E, durationTicks: E, pitch: 32, velocity: 0.72 },
+    { id: 'seed-mg-note-11', startTick: 2 * B + 2 * Q, durationTicks: Q, pitch: 34, velocity: 0.82 },
+    { id: 'seed-mg-note-12', startTick: 2 * B + 3 * Q + E, durationTicks: E, pitch: 36, velocity: 0.78 },
+    { id: 'seed-mg-note-13', startTick: 3 * B, durationTicks: Q, pitch: 31, velocity: 0.88 },
+    { id: 'seed-mg-note-14', startTick: 3 * B + Q, durationTicks: Q, pitch: 34, velocity: 0.8 },
+    { id: 'seed-mg-note-15', startTick: 3 * B + 2 * Q, durationTicks: E, pitch: 36, velocity: 0.85 },
+    { id: 'seed-mg-note-16', startTick: 3 * B + 2 * Q + E, durationTicks: E, pitch: 39, velocity: 0.76 },
+    { id: 'seed-mg-note-17', startTick: 3 * B + 3 * Q, durationTicks: Q - S, pitch: 43, velocity: 0.72 },
   ],
   'seed-ah-clip-midi-1': [
     // 4-bar poly synth chord progression (Am7 -> Fmaj7 -> Cmaj7 -> G6)
-    { startTick: 0, durationTicks: 3 * Q + E, pitch: 57, velocity: 0.55 },
-    { startTick: 0, durationTicks: 3 * Q + E, pitch: 60, velocity: 0.5 },
-    { startTick: 0, durationTicks: 3 * Q + E, pitch: 64, velocity: 0.5 },
-    { startTick: 0, durationTicks: 3 * Q + E, pitch: 67, velocity: 0.48 },
-    { startTick: B, durationTicks: 3 * Q + E, pitch: 53, velocity: 0.55 },
-    { startTick: B, durationTicks: 3 * Q + E, pitch: 57, velocity: 0.5 },
-    { startTick: B, durationTicks: 3 * Q + E, pitch: 60, velocity: 0.5 },
-    { startTick: B, durationTicks: 3 * Q + E, pitch: 64, velocity: 0.48 },
-    { startTick: 2 * B, durationTicks: 3 * Q + E, pitch: 60, velocity: 0.55 },
-    { startTick: 2 * B, durationTicks: 3 * Q + E, pitch: 64, velocity: 0.5 },
-    { startTick: 2 * B, durationTicks: 3 * Q + E, pitch: 67, velocity: 0.5 },
-    { startTick: 2 * B, durationTicks: 3 * Q + E, pitch: 71, velocity: 0.48 },
-    { startTick: 3 * B, durationTicks: 3 * Q + E, pitch: 55, velocity: 0.55 },
-    { startTick: 3 * B, durationTicks: 3 * Q + E, pitch: 59, velocity: 0.5 },
-    { startTick: 3 * B, durationTicks: 3 * Q + E, pitch: 62, velocity: 0.5 },
-    { startTick: 3 * B, durationTicks: 3 * Q + E, pitch: 64, velocity: 0.48 },
+    { id: 'seed-ah-note-01', startTick: 0, durationTicks: 3 * Q + E, pitch: 57, velocity: 0.55 },
+    { id: 'seed-ah-note-02', startTick: 0, durationTicks: 3 * Q + E, pitch: 60, velocity: 0.5 },
+    { id: 'seed-ah-note-03', startTick: 0, durationTicks: 3 * Q + E, pitch: 64, velocity: 0.5 },
+    { id: 'seed-ah-note-04', startTick: 0, durationTicks: 3 * Q + E, pitch: 67, velocity: 0.48 },
+    { id: 'seed-ah-note-05', startTick: B, durationTicks: 3 * Q + E, pitch: 53, velocity: 0.55 },
+    { id: 'seed-ah-note-06', startTick: B, durationTicks: 3 * Q + E, pitch: 57, velocity: 0.5 },
+    { id: 'seed-ah-note-07', startTick: B, durationTicks: 3 * Q + E, pitch: 60, velocity: 0.5 },
+    { id: 'seed-ah-note-08', startTick: B, durationTicks: 3 * Q + E, pitch: 64, velocity: 0.48 },
+    { id: 'seed-ah-note-09', startTick: 2 * B, durationTicks: 3 * Q + E, pitch: 60, velocity: 0.55 },
+    { id: 'seed-ah-note-10', startTick: 2 * B, durationTicks: 3 * Q + E, pitch: 64, velocity: 0.5 },
+    { id: 'seed-ah-note-11', startTick: 2 * B, durationTicks: 3 * Q + E, pitch: 67, velocity: 0.5 },
+    { id: 'seed-ah-note-12', startTick: 2 * B, durationTicks: 3 * Q + E, pitch: 71, velocity: 0.48 },
+    { id: 'seed-ah-note-13', startTick: 3 * B, durationTicks: 3 * Q + E, pitch: 55, velocity: 0.55 },
+    { id: 'seed-ah-note-14', startTick: 3 * B, durationTicks: 3 * Q + E, pitch: 59, velocity: 0.5 },
+    { id: 'seed-ah-note-15', startTick: 3 * B, durationTicks: 3 * Q + E, pitch: 62, velocity: 0.5 },
+    { id: 'seed-ah-note-16', startTick: 3 * B, durationTicks: 3 * Q + E, pitch: 64, velocity: 0.48 },
   ],
 }
 
@@ -364,6 +365,18 @@ export function createDefaultStepPattern(): StepPattern {
       { id: 'row-hihat', label: 'Hi-Hat', steps: makeSteps([0, 2, 4, 6, 8, 10, 12, 14]) },
       { id: 'row-clap', label: 'Clap', steps: makeSteps([12]) },
     ],
+  }
+}
+
+export function createDefaultMidiClip(name: string, startTick: Tick, id?: string): Clip {
+  return {
+    id: id ?? createId(),
+    kind: 'midi',
+    name,
+    startTick: Math.max(0, Math.round(startTick)),
+    durationTicks: 2 * 4 * PPQ, // 2 bars = 3840 ticks
+    assetId: null,
+    notes: [],
   }
 }
 

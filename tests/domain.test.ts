@@ -236,7 +236,16 @@ describe('fork', () => {
     assert.ok(srcMidi.notes && dstMidi.notes)
     assert.notEqual(dstMidi.notes, srcMidi.notes)
     assert.notEqual(dstMidi.notes[0], srcMidi.notes[0])
-    assert.deepEqual(dstMidi.notes, srcMidi.notes)
+    assert.equal(dstMidi.notes.length, srcMidi.notes.length)
+    // M2 Phase 2: fork re-issues MidiNote IDs while preserving musical note fields
+    for (let i = 0; i < srcMidi.notes.length; i++) {
+      assert.ok(dstMidi.notes[i].id && dstMidi.notes[i].id!.length > 0)
+      assert.notEqual(dstMidi.notes[i].id, srcMidi.notes[i].id)
+      assert.equal(dstMidi.notes[i].startTick, srcMidi.notes[i].startTick)
+      assert.equal(dstMidi.notes[i].durationTicks, srcMidi.notes[i].durationTicks)
+      assert.equal(dstMidi.notes[i].pitch, srcMidi.notes[i].pitch)
+      assert.equal(dstMidi.notes[i].velocity, srcMidi.notes[i].velocity)
+    }
 
     const dstDemoAudio = forked.tracks[2].clips[0]
     assert.equal(dstDemoAudio.sourceBpm, 118)
@@ -246,6 +255,47 @@ describe('fork', () => {
     assert.equal(dstRecAudio.assetId, 'asset:rec:shared-1')
     assert.equal(dstRecAudio.durationSec, 2.5)
     assert.equal(dstRecAudio.recordedBpm, 118)
+  })
+
+  it('deep-copies track automation and re-issues automation point IDs on forkProject', () => {
+    const now = 1_700_000_000_000
+    const base = createSeedProjects(now)[SEED_DEMO_IDS[0]]
+    const source = {
+      ...base,
+      tracks: base.tracks.map((track, idx) =>
+        idx === 1
+          ? {
+              ...track,
+              automation: {
+                volume: {
+                  enabled: true,
+                  points: [
+                    { id: 'pt-v1', tick: 0, value: 0.4 },
+                    { id: 'pt-v2', tick: 1920, value: 1 },
+                  ],
+                },
+                pan: {
+                  enabled: true,
+                  points: [{ id: 'pt-p1', tick: 480, value: -0.5 }],
+                },
+              },
+            }
+          : track,
+      ),
+    }
+
+    const forked = forkProject(source, now + 900)
+    const srcAuto = source.tracks[1].automation
+    const dstAuto = forked.tracks[1].automation
+    assert.ok(srcAuto?.volume && dstAuto?.volume)
+    assert.ok(srcAuto?.pan && dstAuto?.pan)
+    assert.notEqual(dstAuto, srcAuto)
+    assert.notEqual(dstAuto.volume, srcAuto.volume)
+    assert.notEqual(dstAuto.volume.points[0].id, srcAuto.volume.points[0].id)
+    assert.equal(dstAuto.volume.points[0].tick, 0)
+    assert.equal(dstAuto.volume.points[0].value, 0.4)
+    assert.notEqual(dstAuto.pan.points[0].id, srcAuto.pan.points[0].id)
+    assert.equal(dstAuto.pan.points[0].value, -0.5)
   })
 })
 
@@ -439,11 +489,82 @@ describe('storage & demo reset', () => {
     assert.equal(sanitized.tracks[2].clips[0].durationSec, undefined)
     assert.equal(sanitized.tracks[2].clips[0].recordedBpm, undefined)
     assert.equal(sanitized.tracks[2].clips[0].sourceBpm, 118)
-    // Arm normalization: non-audio false, only first audio true
+    // Arm normalization (M2 Phase 2): drum false, first armable (audio|midi) stays true, subsequent false
     assert.equal(sanitized.tracks[0].armed, false)
-    assert.equal(sanitized.tracks[1].armed, false)
-    assert.equal(sanitized.tracks[2].armed, true)
+    assert.equal(sanitized.tracks[1].armed, true)
+    assert.equal(sanitized.tracks[2].armed, false)
     assert.equal(sanitized.tracks[3].armed, false)
+  })
+
+  it('backfills missing MidiNote.id once and sanitizes corrupt automation per-item without recoverCorrupt', async () => {
+    const now = 1_700_000_000_000
+    const base = createSeedProjects(now)[SEED_DEMO_IDS[0]]
+    const legacyPayload = JSON.stringify({
+      schemaVersion: STORAGE_SCHEMA_VERSION,
+      updatedAt: now,
+      projects: {
+        [base.id]: {
+          ...base,
+          tracks: base.tracks.map((track, idx) =>
+            idx === 1
+              ? {
+                  ...track,
+                  clips: [
+                    {
+                      ...track.clips[0],
+                      notes: [
+                        { startTick: 0, durationTicks: 240, pitch: 60 },
+                        { id: 'keep-me', startTick: 480, durationTicks: 240, pitch: 64 },
+                      ],
+                    },
+                  ],
+                  automation: {
+                    volume: {
+                      enabled: true,
+                      points: [
+                        { id: 'p2', tick: 960, value: 1.8 },
+                        { id: 'p1', tick: 0, value: 0.5 },
+                        { id: 'p1-override', tick: 0, value: 0.75 },
+                        { id: 'bad', tick: 'nope', value: 0.5 },
+                      ],
+                    },
+                    pan: {
+                      enabled: 'yes',
+                      points: [{ tick: 480, value: -2 }],
+                    },
+                  },
+                }
+              : track,
+          ),
+        },
+      },
+    })
+    const mem = createMemoryStorage({ [STORE_KEY]: legacyPayload })
+    const store = createLocalProjectStore(mem)
+    const loaded = await store.load()
+    assert.equal(loaded.status, 'ok')
+    assert.equal(mem.map.has(CORRUPT_BACKUP_KEY), false)
+
+    const midiTrack = loaded.projects[base.id].tracks[1]
+    const notes = midiTrack.clips[0].notes
+    assert.ok(notes && notes.length === 2)
+    assert.ok(typeof notes[0].id === 'string' && notes[0].id.length > 0)
+    assert.equal(notes[1].id, 'keep-me')
+
+    // Re-loading preserves the assigned IDs
+    await store.save(loaded.projects)
+    const reloaded = await store.load()
+    assert.equal(reloaded.projects[base.id].tracks[1].clips[0].notes?.[0].id, notes[0].id)
+
+    // Automation sanitized per-item: sorted, clamped, duplicate tick last-write-wins
+    assert.equal(midiTrack.automation?.volume?.enabled, true)
+    assert.equal(midiTrack.automation?.volume?.points.length, 2)
+    assert.equal(midiTrack.automation?.volume?.points[0].tick, 0)
+    assert.equal(midiTrack.automation?.volume?.points[0].value, 0.75)
+    assert.equal(midiTrack.automation?.volume?.points[1].tick, 960)
+    assert.equal(midiTrack.automation?.volume?.points[1].value, 1)
+    assert.equal(midiTrack.automation?.pan?.enabled, false)
+    assert.equal(midiTrack.automation?.pan?.points[0].value, -1)
   })
 })
 
@@ -495,7 +616,7 @@ describe('audible', () => {
 })
 
 describe('projectReducer (Phase 2: Arm exclusivity & DELETE_CLIP)', () => {
-  it('allows TOGGLE_ARM only on audio tracks and enforces single exclusive arm', () => {
+  it('allows TOGGLE_ARM on audio and midi tracks with single exclusivity and rejects drum', () => {
     const now = 1_700_000_000_000
     const seeds = createSeedProjects(now)
     const base = seeds[SEED_DEMO_IDS[0]]
@@ -533,7 +654,7 @@ describe('projectReducer (Phase 2: Arm exclusivity & DELETE_CLIP)', () => {
     assert.equal(midiTrack.kind, 'midi')
     assert.equal(firstAudioTrack.kind, 'audio')
 
-    // Non-audio tracks must ignore TOGGLE_ARM
+    // Drum track must ignore TOGGLE_ARM
     state = projectReducer(state, {
       type: 'TOGGLE_ARM',
       projectId: projectWithTwoAudio.id,
@@ -542,21 +663,23 @@ describe('projectReducer (Phase 2: Arm exclusivity & DELETE_CLIP)', () => {
     })
     assert.equal(state.projects[projectWithTwoAudio.id].tracks[0].armed, false)
 
+    // MIDI track can be armed
     state = projectReducer(state, {
       type: 'TOGGLE_ARM',
       projectId: projectWithTwoAudio.id,
       trackId: midiTrack.id,
       now: now + 20,
     })
-    assert.equal(state.projects[projectWithTwoAudio.id].tracks[1].armed, false)
+    assert.equal(state.projects[projectWithTwoAudio.id].tracks[1].armed, true)
 
-    // Arm first audio track
+    // Arm first audio track -> MIDI automatically disarms
     state = projectReducer(state, {
       type: 'TOGGLE_ARM',
       projectId: projectWithTwoAudio.id,
       trackId: firstAudioTrack.id,
       now: now + 30,
     })
+    assert.equal(state.projects[projectWithTwoAudio.id].tracks[1].armed, false)
     assert.equal(state.projects[projectWithTwoAudio.id].tracks[2].armed, true)
     assert.equal(state.projects[projectWithTwoAudio.id].tracks[3].armed, false)
 

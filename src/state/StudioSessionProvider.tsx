@@ -9,12 +9,25 @@ import {
 } from 'react'
 import { createMicRecorder, formatMicErrorNotice } from '../audio/micRecorder.ts'
 import { createWebAudioEngine } from '../audio/webAudioEngine.ts'
+import {
+  createInitialWebMidiStatus,
+  createWebMidiAdapter,
+  type WebMidiAdapter,
+} from '../audio/webMidiAdapter.ts'
+import { isTrackAudible } from '../domain/audible.ts'
+import {
+  countProjectMidiNotes,
+  createMidiRecordingSession,
+  formatMidiPitch,
+  type MidiRecordingSession,
+} from '../domain/midi.ts'
 import { createId } from '../domain/uuid.ts'
 import { getAssetStore } from '../storage/assetStore.ts'
 import {
   MIN_CLIP_TICKS,
   type ActiveModal,
   type AssetPeaksResult,
+  type AutomationLaneKind,
   type AutoPitchTrackStatus,
   type Clip,
   type DockTab,
@@ -24,10 +37,12 @@ import {
   type RecordingAssetRecord,
   type StudioUiState,
   type Tick,
+  type WebMidiStatus,
 } from '../types/studio.ts'
 import { useProjects } from './projectsContext.ts'
 import {
   StudioSessionContext,
+  type LiveMidiTarget,
   type StudioSessionContextValue,
 } from './studioSessionContext.ts'
 
@@ -57,7 +72,13 @@ function formatFlushErrorNotice(
 }
 
 export function StudioSessionProvider({ project, children }: StudioSessionProviderProps) {
-  const { commitRecordingAndFlush, deleteClip, isReadOnly } = useProjects()
+  const {
+    commitRecordingAndFlush,
+    deleteClip,
+    deleteMidiNote,
+    deleteAutomationPoint,
+    isReadOnly,
+  } = useProjects()
 
   const [assetStore] = useState(() => getAssetStore())
   const [engine] = useState(() =>
@@ -86,9 +107,17 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
   const recordStartTickRef = useRef<Tick | null>(null)
   const recordTrackIdRef = useRef<string | null>(null)
   const recordBpmRef = useRef<number | null>(null)
+  const recordKindRef = useRef<'audio' | 'midi' | null>(null)
+  const midiSessionRef = useRef<MidiRecordingSession | null>(null)
+  const midiAdapterRef = useRef<WebMidiAdapter | null>(null)
+  const activeMidiSourceKeysRef = useRef<Set<string>>(new Set())
+  const lastMidiNoteRef = useRef<string | null>(null)
+  const lastMidiNoteListenersRef = useRef<Set<(label: string | null) => void>>(new Set())
   const committingRef = useRef(false)
   const wasPlayingRef = useRef(false)
 
+  const [recordingKind, setRecordingKind] = useState<'audio' | 'midi' | null>(null)
+  const [midiStatus, setMidiStatus] = useState<WebMidiStatus>(() => createInitialWebMidiStatus())
   const [peaksMap, setPeaksMap] = useState<Readonly<Record<string, AssetPeaksResult>>>({})
   const [autoPitchStatusByTrack, setAutoPitchStatusByTrack] = useState<
     Readonly<Record<string, AutoPitchTrackStatus>>
@@ -97,6 +126,10 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
   const [ui, setUi] = useState<StudioUiState>(() => ({
     selectedTrackId: project.tracks[0]?.id ?? null,
     selectedClipId: null,
+    selectedNoteId: null,
+    selectedAutomationPointId: null,
+    automationTrackId: null,
+    activeAutomationLane: 'volume',
     pxPerBeat: DEFAULT_PX_PER_BEAT,
     dockOpen: false,
     activeDockTab: 'sequencer',
@@ -122,9 +155,43 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
         ? ui.selectedClipId
         : null
 
+    const validAutomationTrack =
+      ui.automationTrackId &&
+      project.tracks.some((track) => track.id === ui.automationTrackId)
+        ? ui.automationTrackId
+        : null
+
+    const selectedTrackObj =
+      project.tracks.find((track) => track.id === validSelectedTrack) ?? null
+
+    const validSelectedNote =
+      ui.selectedNoteId &&
+      selectedTrackObj &&
+      selectedTrackObj.clips.some(
+        (clip) =>
+          clip.kind === 'midi' &&
+          clip.notes?.some((note) => note.id === ui.selectedNoteId),
+      )
+        ? ui.selectedNoteId
+        : null
+
+    const autoCheckTrack =
+      project.tracks.find(
+        (track) => track.id === (validAutomationTrack ?? validSelectedTrack),
+      ) ?? null
+    const autoLane = autoCheckTrack?.automation?.[ui.activeAutomationLane]
+    const validSelectedAutoPoint =
+      ui.selectedAutomationPointId &&
+      autoLane?.points.some((pt) => pt.id === ui.selectedAutomationPointId)
+        ? ui.selectedAutomationPointId
+        : null
+
     if (
       validSelectedTrack === ui.selectedTrackId &&
-      validSelectedClip === ui.selectedClipId
+      validSelectedClip === ui.selectedClipId &&
+      validAutomationTrack === ui.automationTrackId &&
+      validSelectedNote === ui.selectedNoteId &&
+      validSelectedAutoPoint === ui.selectedAutomationPointId
     ) {
       return ui
     }
@@ -132,8 +199,34 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       ...ui,
       selectedTrackId: validSelectedTrack,
       selectedClipId: validSelectedClip,
+      automationTrackId: validAutomationTrack,
+      selectedNoteId: validSelectedNote,
+      selectedAutomationPointId: validSelectedAutoPoint,
     }
   }, [ui, project.tracks])
+
+  const liveMidiTarget = useMemo<LiveMidiTarget>(() => {
+    const armedMidi = project.tracks.find(
+      (track) => track.kind === 'midi' && track.armed,
+    )
+    const selectedTrack =
+      project.tracks.find((track) => track.id === resolvedUi.selectedTrackId) ?? null
+    const candidate =
+      armedMidi ?? (selectedTrack?.kind === 'midi' ? selectedTrack : null)
+    if (!candidate) {
+      return { track: null, isMutedFallback: false }
+    }
+    const audible = isTrackAudible(candidate, project.tracks)
+    return { track: candidate, isMutedFallback: !audible }
+  }, [project.tracks, resolvedUi.selectedTrackId])
+
+  const liveMidiRouteTrackIdRef = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    liveMidiRouteTrackIdRef.current =
+      liveMidiTarget.track && !liveMidiTarget.isMutedFallback
+        ? liveMidiTarget.track.id
+        : null
+  }, [liveMidiTarget])
 
   const clearCountInTimer = useCallback(() => {
     if (countInTimerRef.current !== null) {
@@ -146,6 +239,9 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
     recordStartTickRef.current = null
     recordTrackIdRef.current = null
     recordBpmRef.current = null
+    recordKindRef.current = null
+    midiSessionRef.current = null
+    setRecordingKind(null)
   }, [])
 
   const cancelCountIn = useCallback(() => {
@@ -155,8 +251,11 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
     }
     sessionGenRef.current += 1
     clearCountInTimer()
+    const wasAudio = recordKindRef.current === 'audio'
     clearRecordingRefs()
-    micRecorder.abort()
+    if (wasAudio) {
+      micRecorder.abort()
+    }
     transport.setRecording(false)
     transport.setPhase('idle', null)
   }, [transport, micRecorder, clearCountInTimer, clearRecordingRefs])
@@ -167,9 +266,14 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
         return
       }
       clearCountInTimer()
-      recordStartTickRef.current = transport.getCurrentTick()
+      const startTick = transport.getCurrentTick()
+      recordStartTickRef.current = startTick
       recordBpmRef.current = projectRef.current.bpm
-      micRecorder.start()
+      if (recordKindRef.current === 'midi') {
+        midiSessionRef.current?.beginRecording(startTick, performance.now())
+      } else {
+        micRecorder.start()
+      }
       transport.setRecording(true)
       // Do not call setPhase('recording') before play(): play() checks isPlayingState() and transitions itself
       transport.play()
@@ -222,15 +326,99 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
 
       committingRef.current = true
       const myGen = sessionGenRef.current
-      const assetId = `asset:rec:${createId()}`
+      const recKind = recordKindRef.current ?? 'audio'
       const rawStartTick = recordStartTickRef.current ?? transport.getCurrentTick()
       const trackId = recordTrackIdRef.current
       const bpm = recordBpmRef.current ?? projectRef.current.bpm
+      const endTick = transport.getCurrentTick()
 
       if (snap.isPlaying) {
         transport.pause()
       }
       transport.setPhase('committing', null)
+
+      if (recKind === 'midi') {
+        try {
+          const midiSession = midiSessionRef.current
+          if (!midiSession || !trackId) {
+            return
+          }
+          const midiResult = midiSession.finalize(endTick)
+          if (myGen !== sessionGenRef.current) {
+            return
+          }
+          if (midiResult.notes.length === 0) {
+            setUi((prev) => ({
+              ...prev,
+              notice: 'MIDI ノートが入力されなかったためクリップを作成しませんでした。',
+            }))
+            return
+          }
+
+          const currentProject = projectRef.current
+          const targetTrack = currentProject.tracks.find((track) => track.id === trackId)
+          if (!targetTrack) {
+            setUi((prev) => ({
+              ...prev,
+              notice: '録音先トラックが見つからないため保存できませんでした。',
+            }))
+            return
+          }
+
+          const clip: Clip = {
+            id: createId(),
+            kind: 'midi',
+            name: `MIDI Take ${targetTrack.clips.length + 1}`,
+            startTick: midiResult.startTick,
+            durationTicks: Math.max(MIN_CLIP_TICKS, midiResult.durationTicks),
+            assetId: null,
+            notes: midiResult.notes,
+          }
+
+          const flushResult = await commitRecordingAndFlush(currentProject.id, [
+            { trackId, clip },
+          ])
+
+          if (!flushResult.ok) {
+            setUi((prev) => ({
+              ...prev,
+              notice: formatFlushErrorNotice(flushResult.errorCode),
+            }))
+            return
+          }
+
+          setUi((prev) => ({
+            ...prev,
+            selectedTrackId: trackId,
+            selectedClipId: clip.id,
+            selectedNoteId: null,
+            notice: midiResult.limitReached
+              ? 'MIDI ノート数上限（1クリップ 1,024 / プロジェクト 4,096）に達したため一部ノートを省略しました。'
+              : null,
+          }))
+        } catch (error) {
+          console.warn('[midi]', {
+            event: 'finalize-failed',
+            error: String(error),
+          })
+          if (myGen === sessionGenRef.current) {
+            setUi((prev) => ({
+              ...prev,
+              notice: 'MIDI 録音の確定処理中にエラーが発生しました。',
+            }))
+          }
+        } finally {
+          committingRef.current = false
+          clearRecordingRefs()
+          if (myGen === sessionGenRef.current) {
+            transport.setRecording(false)
+            transport.setPhase('idle', null)
+          }
+        }
+        return
+      }
+
+      const assetId = `asset:rec:${createId()}`
 
       let markedPending = false
       try {
@@ -450,6 +638,121 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
     })
   }, [transport, finalizeRecording])
 
+  // Web MIDI adapter lifecycle (explicit connect only, StrictMode-safe dispose/remount)
+  useEffect(() => {
+    const activeMidiKeys = activeMidiSourceKeysRef.current
+    const adapter = createWebMidiAdapter({
+      onNoteOn(inputId, channel, pitch, velocity) {
+        const sourceKey = `midi:${inputId}:${channel}:${pitch}`
+        activeMidiKeys.add(sourceKey)
+        try {
+          audioEngine.triggerKeyNoteOn(
+            sourceKey,
+            pitch,
+            velocity,
+            liveMidiRouteTrackIdRef.current,
+          )
+        } catch {
+          // ignore live synth error
+        }
+        const label = formatMidiPitch(pitch)
+        lastMidiNoteRef.current = label
+        for (const listener of lastMidiNoteListenersRef.current) {
+          listener(label)
+        }
+
+        if (recordKindRef.current === 'midi' && midiSessionRef.current) {
+          const snap = transport.getSnapshot()
+          if (snap.phase === 'countIn') {
+            midiSessionRef.current.recordPrerollNoteOn(
+              sourceKey,
+              pitch,
+              velocity,
+              performance.now(),
+            )
+          } else if (snap.phase === 'recording') {
+            midiSessionRef.current.noteOn(
+              sourceKey,
+              pitch,
+              velocity,
+              transport.getCurrentTick(),
+            )
+          }
+        }
+      },
+      onNoteOff(inputId, channel, pitch) {
+        const sourceKey = `midi:${inputId}:${channel}:${pitch}`
+        activeMidiKeys.delete(sourceKey)
+        try {
+          audioEngine.triggerKeyNoteOff(sourceKey)
+        } catch {
+          // ignore
+        }
+        if (recordKindRef.current === 'midi' && midiSessionRef.current) {
+          const snap = transport.getSnapshot()
+          if (snap.phase === 'countIn') {
+            midiSessionRef.current.recordPrerollNoteOff(sourceKey)
+          } else if (snap.phase === 'recording') {
+            midiSessionRef.current.noteOff(sourceKey, transport.getCurrentTick())
+          }
+        }
+      },
+      onInputDisconnected(inputId) {
+        const prefix = `midi:${inputId}:`
+        for (const key of Array.from(activeMidiKeys)) {
+          if (key.startsWith(prefix)) {
+            activeMidiKeys.delete(key)
+            try {
+              audioEngine.triggerKeyNoteOff(key)
+            } catch {
+              // ignore
+            }
+          }
+        }
+        if (recordKindRef.current === 'midi' && midiSessionRef.current) {
+          midiSessionRef.current.releaseBySourcePrefix(
+            prefix,
+            transport.getCurrentTick(),
+          )
+        }
+      },
+      onStatusChange(nextStatus) {
+        setMidiStatus(nextStatus)
+      },
+    })
+    midiAdapterRef.current = adapter
+    setMidiStatus(adapter.getStatus())
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        if (recordKindRef.current === 'midi' && midiSessionRef.current) {
+          const tick = transport.getCurrentTick()
+          midiSessionRef.current.releaseBySourcePrefix('midi:', tick)
+          midiSessionRef.current.releaseBySourcePrefix('ui:', tick)
+        }
+        activeMidiKeys.clear()
+      }
+    }
+    document.addEventListener('visibilitychange', handleVisibility)
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility)
+      adapter.dispose()
+      if (midiAdapterRef.current === adapter) {
+        midiAdapterRef.current = null
+      }
+      activeMidiKeys.clear()
+    }
+  }, [audioEngine, transport])
+
+  const connectMidi = useCallback(async () => {
+    await midiAdapterRef.current?.connect()
+  }, [])
+
+  const disconnectMidi = useCallback(() => {
+    midiAdapterRef.current?.disconnect()
+  }, [])
+
   // Unmount cleanup: invalidate session generation & synchronously release mic tracks ONLY (never commit async on unmount)
   useEffect(() => {
     const unsubAutoPitch = audioEngine.subscribeAutoPitchStatus((statusMap) => {
@@ -544,12 +847,12 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
     }
 
     const armedTrack = projectRef.current.tracks.find(
-      (track) => track.kind === 'audio' && track.armed,
+      (track) => (track.kind === 'audio' || track.kind === 'midi') && track.armed,
     )
     if (!armedTrack) {
       setUi((prev) => ({
         ...prev,
-        notice: '録音する Audio トラックの R（Arm）をオンにしてください',
+        notice: '録音する Audio または MIDI トラックの R（Arm）をオンにしてください',
       }))
       return
     }
@@ -568,6 +871,24 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
     recordBpmRef.current = projectRef.current.bpm
 
     setUi((prev) => (prev.notice ? { ...prev, notice: null } : prev))
+
+    if (armedTrack.kind === 'midi') {
+      // MIDI recording never requests microphone permission
+      recordKindRef.current = 'midi'
+      setRecordingKind('midi')
+      midiSessionRef.current = createMidiRecordingSession({
+        existingProjectNoteCount: countProjectMidiNotes(projectRef.current),
+      })
+      if (transport.getSnapshot().countInEnabled) {
+        startCountIn(myGen)
+      } else {
+        beginRecording(myGen)
+      }
+      return
+    }
+
+    recordKindRef.current = 'audio'
+    setRecordingKind('audio')
     transport.setPhase('preparingMic', null)
 
     void (async () => {
@@ -645,15 +966,39 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
   const triggerKeyNoteOn = useCallback(
     (noteId: string, pitch: number, velocity = 0.8) => {
       try {
-        audioEngine.triggerKeyNoteOn(noteId, pitch, velocity)
+        audioEngine.triggerKeyNoteOn(
+          noteId,
+          pitch,
+          velocity,
+          liveMidiRouteTrackIdRef.current,
+        )
       } catch {
         setUi((prev) => ({
           ...prev,
           notice: '試聴音の発音に失敗しました。',
         }))
       }
+      if (recordKindRef.current === 'midi' && midiSessionRef.current) {
+        const snap = transport.getSnapshot()
+        const sourceKey = `ui:${noteId}`
+        if (snap.phase === 'countIn') {
+          midiSessionRef.current.recordPrerollNoteOn(
+            sourceKey,
+            pitch,
+            velocity,
+            performance.now(),
+          )
+        } else if (snap.phase === 'recording') {
+          midiSessionRef.current.noteOn(
+            sourceKey,
+            pitch,
+            velocity,
+            transport.getCurrentTick(),
+          )
+        }
+      }
     },
-    [audioEngine],
+    [audioEngine, transport],
   )
 
   const triggerKeyNoteOff = useCallback(
@@ -663,8 +1008,17 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       } catch {
         // ignore release error
       }
+      if (recordKindRef.current === 'midi' && midiSessionRef.current) {
+        const snap = transport.getSnapshot()
+        const sourceKey = `ui:${noteId}`
+        if (snap.phase === 'countIn') {
+          midiSessionRef.current.recordPrerollNoteOff(sourceKey)
+        } else if (snap.phase === 'recording') {
+          midiSessionRef.current.noteOff(sourceKey, transport.getCurrentTick())
+        }
+      }
     },
-    [audioEngine],
+    [audioEngine, transport],
   )
 
   const triggerPad = useCallback(
@@ -703,19 +1057,104 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
 
   const selectTrack = useCallback((trackId: string | null) => {
     setUi((prev) =>
-      prev.selectedTrackId === trackId && prev.selectedClipId === null
+      prev.selectedTrackId === trackId &&
+      prev.selectedClipId === null &&
+      prev.selectedNoteId === null &&
+      prev.selectedAutomationPointId === null
         ? prev
-        : { ...prev, selectedTrackId: trackId, selectedClipId: null },
+        : {
+            ...prev,
+            selectedTrackId: trackId,
+            selectedClipId: null,
+            selectedNoteId: null,
+            selectedAutomationPointId: null,
+          },
     )
   }, [])
 
   const selectClip = useCallback((trackId: string, clipId: string | null) => {
     setUi((prev) =>
-      prev.selectedTrackId === trackId && prev.selectedClipId === clipId
+      prev.selectedTrackId === trackId &&
+      prev.selectedClipId === clipId &&
+      prev.selectedNoteId === null
         ? prev
-        : { ...prev, selectedTrackId: trackId, selectedClipId: clipId },
+        : {
+            ...prev,
+            selectedTrackId: trackId,
+            selectedClipId: clipId,
+            selectedNoteId: null,
+          },
     )
   }, [])
+
+  const selectNote = useCallback((noteId: string | null) => {
+    setUi((prev) =>
+      prev.selectedNoteId === noteId
+        ? prev
+        : { ...prev, selectedNoteId: noteId, selectedAutomationPointId: null },
+    )
+  }, [])
+
+  const selectAutomationPoint = useCallback((pointId: string | null) => {
+    setUi((prev) =>
+      prev.selectedAutomationPointId === pointId
+        ? prev
+        : { ...prev, selectedAutomationPointId: pointId, selectedNoteId: null },
+    )
+  }, [])
+
+  const deleteSelectedNote = useCallback((): boolean => {
+    const noteId = resolvedUi.selectedNoteId
+    if (!noteId || isReadOnlyRef.current || transport.getSnapshot().isInputLocked) {
+      return false
+    }
+    const currentProject = projectRef.current
+    const track =
+      currentProject.tracks.find((item) => item.id === resolvedUi.selectedTrackId) ?? null
+    if (!track) {
+      return false
+    }
+    const targetClip = track.clips.find(
+      (clip) => clip.kind === 'midi' && clip.notes?.some((note) => note.id === noteId),
+    )
+    if (!targetClip) {
+      setUi((prev) => ({ ...prev, selectedNoteId: null }))
+      return false
+    }
+    deleteMidiNote(currentProject.id, track.id, targetClip.id, noteId)
+    setUi((prev) => ({ ...prev, selectedNoteId: null }))
+    return true
+  }, [resolvedUi.selectedNoteId, resolvedUi.selectedTrackId, transport, deleteMidiNote])
+
+  const deleteSelectedAutomationPoint = useCallback((): boolean => {
+    const pointId = resolvedUi.selectedAutomationPointId
+    if (!pointId || isReadOnlyRef.current || transport.getSnapshot().isInputLocked) {
+      return false
+    }
+    const currentProject = projectRef.current
+    const targetTrackId = resolvedUi.automationTrackId ?? resolvedUi.selectedTrackId
+    const track =
+      currentProject.tracks.find((item) => item.id === targetTrackId) ?? null
+    if (!track) {
+      return false
+    }
+    const lane = resolvedUi.activeAutomationLane
+    const hasPoint = track.automation?.[lane]?.points.some((pt) => pt.id === pointId)
+    if (!hasPoint) {
+      setUi((prev) => ({ ...prev, selectedAutomationPointId: null }))
+      return false
+    }
+    deleteAutomationPoint(currentProject.id, track.id, lane, pointId)
+    setUi((prev) => ({ ...prev, selectedAutomationPointId: null }))
+    return true
+  }, [
+    resolvedUi.selectedAutomationPointId,
+    resolvedUi.automationTrackId,
+    resolvedUi.selectedTrackId,
+    resolvedUi.activeAutomationLane,
+    transport,
+    deleteAutomationPoint,
+  ])
 
   const deleteSelectedClip = useCallback(() => {
     const targetClipId = resolvedUi.selectedClipId
@@ -743,22 +1182,51 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
     setUi((prev) => (prev.pxPerBeat === clamped ? prev : { ...prev, pxPerBeat: clamped }))
   }, [])
 
-  const toggleDock = useCallback((tab?: DockTab) => {
-    setUi((prev) => {
-      if (tab) {
-        const shouldClose = prev.dockOpen && prev.activeDockTab === tab
-        return {
-          ...prev,
-          dockOpen: !shouldClose,
-          activeDockTab: tab,
-        }
+  const subscribeLastMidiNote = useCallback(
+    (listener: (label: string | null) => void) => {
+      const listeners = lastMidiNoteListenersRef.current
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
       }
-      return { ...prev, dockOpen: !prev.dockOpen }
+    },
+    [],
+  )
+
+  const toggleDock = useCallback((tab?: DockTab) => {
+    const isMobile =
+      typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches
+    setUi((prev) => {
+      const nextDockOpen = tab ? !(prev.dockOpen && prev.activeDockTab === tab) : !prev.dockOpen
+      const nextTab = tab ?? prev.activeDockTab
+      const clearNote = !nextDockOpen || nextTab !== 'sequencer'
+      const clearAutoPoint =
+        isMobile && nextTab !== 'mixer' && prev.automationTrackId === null
+      return {
+        ...prev,
+        dockOpen: nextDockOpen,
+        activeDockTab: nextTab,
+        ...(clearNote ? { selectedNoteId: null } : {}),
+        ...(clearAutoPoint ? { selectedAutomationPointId: null } : {}),
+      }
     })
   }, [])
 
   const setActiveDockTab = useCallback((tab: DockTab) => {
-    setUi((prev) => ({ ...prev, activeDockTab: tab, dockOpen: true }))
+    const isMobile =
+      typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches
+    setUi((prev) => {
+      const clearNote = tab !== 'sequencer'
+      const clearAutoPoint =
+        isMobile && tab !== 'mixer' && prev.automationTrackId === null
+      return {
+        ...prev,
+        activeDockTab: tab,
+        dockOpen: true,
+        ...(clearNote ? { selectedNoteId: null } : {}),
+        ...(clearAutoPoint ? { selectedAutomationPointId: null } : {}),
+      }
+    })
   }, [])
 
   const openTrackFx = useCallback((trackId: string) => {
@@ -769,8 +1237,47 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       selectedTrackId: trackId,
       activeDockTab: 'fx',
       dockOpen: true,
+      selectedNoteId: null,
+      ...(isMobile && prev.automationTrackId === null
+        ? { selectedAutomationPointId: null }
+        : {}),
       ...(isMobile ? { mobileOverlay: 'dock' as const } : {}),
     }))
+  }, [])
+
+  const openTrackAutomation = useCallback(
+    (trackId: string, lane?: AutomationLaneKind) => {
+      const isMobile =
+        typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches
+      setUi((prev) => ({
+        ...prev,
+        selectedTrackId: trackId,
+        activeDockTab: 'mixer',
+        dockOpen: true,
+        ...(lane ? { activeAutomationLane: lane } : {}),
+        ...(isMobile
+          ? { mobileOverlay: 'dock' as const }
+          : { automationTrackId: trackId }),
+      }))
+    },
+    [],
+  )
+
+  const toggleAutomationOverlay = useCallback((trackId: string) => {
+    setUi((prev) => ({
+      ...prev,
+      selectedTrackId: trackId,
+      automationTrackId: prev.automationTrackId === trackId ? null : trackId,
+      selectedAutomationPointId: null,
+    }))
+  }, [])
+
+  const setActiveAutomationLane = useCallback((lane: AutomationLaneKind) => {
+    setUi((prev) =>
+      prev.activeAutomationLane === lane
+        ? prev
+        : { ...prev, activeAutomationLane: lane, selectedAutomationPointId: null },
+    )
   }, [])
 
   const toggleDrawer = useCallback((tab?: DrawerTab) => {
@@ -792,7 +1299,21 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
   }, [])
 
   const setMobileOverlay = useCallback((overlay: MobileOverlay) => {
-    setUi((prev) => (prev.mobileOverlay === overlay ? prev : { ...prev, mobileOverlay: overlay }))
+    setUi((prev) => {
+      if (prev.mobileOverlay === overlay) {
+        return prev
+      }
+      const closingDock = overlay !== 'dock'
+      const clearNote = closingDock && prev.selectedNoteId !== null
+      const clearAutoPoint =
+        closingDock && prev.automationTrackId === null && prev.selectedAutomationPointId !== null
+      return {
+        ...prev,
+        mobileOverlay: overlay,
+        ...(clearNote ? { selectedNoteId: null } : {}),
+        ...(clearAutoPoint ? { selectedAutomationPointId: null } : {}),
+      }
+    })
   }, [])
 
   const openModal = useCallback((modal: Exclude<ActiveModal, 'none'>) => {
@@ -831,6 +1352,12 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       project,
       transport,
       ui: resolvedUi,
+      recordingKind,
+      midiStatus,
+      subscribeLastMidiNote,
+      liveMidiTarget,
+      connectMidi,
+      disconnectMidi,
       togglePlay,
       stop,
       rewind,
@@ -846,9 +1373,16 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       getAssetPeaks,
       autoPitchStatusByTrack,
       openTrackFx,
+      openTrackAutomation,
+      toggleAutomationOverlay,
+      setActiveAutomationLane,
       seek,
       selectTrack,
       selectClip,
+      selectNote,
+      selectAutomationPoint,
+      deleteSelectedNote,
+      deleteSelectedAutomationPoint,
       deleteSelectedClip,
       setPxPerBeat,
       toggleDock,
@@ -865,6 +1399,12 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       project,
       transport,
       resolvedUi,
+      recordingKind,
+      midiStatus,
+      subscribeLastMidiNote,
+      liveMidiTarget,
+      connectMidi,
+      disconnectMidi,
       togglePlay,
       stop,
       rewind,
@@ -880,9 +1420,16 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       getAssetPeaks,
       autoPitchStatusByTrack,
       openTrackFx,
+      openTrackAutomation,
+      toggleAutomationOverlay,
+      setActiveAutomationLane,
       seek,
       selectTrack,
       selectClip,
+      selectNote,
+      selectAutomationPoint,
+      deleteSelectedNote,
+      deleteSelectedAutomationPoint,
       deleteSelectedClip,
       setPxPerBeat,
       toggleDock,

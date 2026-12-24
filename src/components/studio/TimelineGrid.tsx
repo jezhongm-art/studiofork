@@ -1,6 +1,10 @@
 import { AudioWaveform, Drum, Music2, Plus } from 'lucide-react'
 import { useEffect, useMemo, useRef, useSyncExternalStore, type MouseEvent } from 'react'
 import { isTrackAudible } from '../../domain/audible.ts'
+import {
+  isPanAutomationActive,
+  isVolumeAutomationActive,
+} from '../../domain/automation.ts'
 import { isTrackFxNeutral } from '../../domain/fx.ts'
 import {
   getEffectiveClipDurationTicks,
@@ -19,6 +23,7 @@ import {
   type Track,
   type TrackKind,
 } from '../../types/studio.ts'
+import { AutomationOverlay } from './AutomationOverlay.tsx'
 import styles from './TimelineGrid.module.css'
 import { WaveformCanvas } from './WaveformCanvas.tsx'
 
@@ -121,7 +126,16 @@ function ClipVisual({
 }
 
 export function TimelineGrid() {
-  const { toggleMute, toggleSolo, toggleArm, setTrackVolume, isReadOnly } = useProjects()
+  const {
+    toggleMute,
+    toggleSolo,
+    toggleArm,
+    setTrackVolume,
+    setAutomationEnabled,
+    upsertAutomationPoint,
+    deleteAutomationPoint,
+    isReadOnly,
+  } = useProjects()
   const {
     project,
     transport,
@@ -130,7 +144,10 @@ export function TimelineGrid() {
     seek,
     selectTrack,
     selectClip,
+    selectAutomationPoint,
     openTrackFx,
+    toggleAutomationOverlay,
+    setActiveAutomationLane,
     setMobileOverlay,
     openModal,
   } = useStudioSession()
@@ -270,6 +287,10 @@ export function TimelineGrid() {
           const audible = isTrackAudible(track, project.tracks)
           const selected = ui.selectedTrackId === track.id
           const gridRow = rowIndex + 2
+          const isArmable = track.kind === 'audio' || track.kind === 'midi'
+          const isEditingAuto = ui.automationTrackId === track.id
+          const hasActiveAuto =
+            isVolumeAutomationActive(track) || isPanAutomationActive(track)
 
           return (
             <div key={track.id} className={styles.rowFragment}>
@@ -325,18 +346,18 @@ export function TimelineGrid() {
                       className={`${styles.controlToggle} ${styles.armBtn} ${
                         track.armed ? styles.armActive : ''
                       }`}
-                      disabled={track.kind !== 'audio' || isReadOnly || isInputLocked}
+                      disabled={!isArmable || isReadOnly || isInputLocked}
                       title={
-                        track.kind !== 'audio'
-                          ? 'MIDI / Drum 録音は M2 対応予定です'
+                        !isArmable
+                          ? 'Drum 録音は非対応（シーケンサーで編集）'
                           : isReadOnly
                             ? '読み取り専用モード中は録音待機できません'
-                            : '録音待機（Audio トラック単一排他）'
+                            : '録音待機（Audio / MIDI 単一排他）'
                       }
                       onClick={() => toggleArm(project.id, track.id)}
                       aria-label={
-                        track.kind !== 'audio'
-                          ? `${track.name} は録音非対応（MIDI録音はM2予定）`
+                        !isArmable
+                          ? `${track.name} は Drum 録音非対応（シーケンサーで編集）`
                           : `${track.name} の録音待機（Arm）を切替`
                       }
                       aria-pressed={track.armed}
@@ -387,6 +408,23 @@ export function TimelineGrid() {
                         AP
                       </button>
                     )}
+                    <button
+                      type="button"
+                      className={`${styles.fxBadgeBtn} ${
+                        isEditingAuto
+                          ? styles.auBadgeEditing
+                          : hasActiveAuto
+                            ? styles.auBadgeActive
+                            : ''
+                      }`}
+                      onClick={() => toggleAutomationOverlay(track.id)}
+                      title={`${track.name} のオートメーション編集を切替`}
+                      aria-label={`${track.name} のオートメーション編集を切替`}
+                      aria-pressed={isEditingAuto}
+                      data-testid={`track-au-btn-${track.id}`}
+                    >
+                      Au
+                    </button>
                   </div>
                 </div>
               </div>
@@ -396,7 +434,7 @@ export function TimelineGrid() {
                   rowIndex % 2 === 1 ? styles.trackLaneAlt : ''
                 } ${selected ? styles.trackLaneSelected : ''} ${
                   !audible ? styles.trackLaneMuted : ''
-                }`}
+                } ${isEditingAuto ? styles.trackLaneAutoEditing : ''}`}
                 style={{ gridRow }}
                 onClick={() => selectTrack(track.id)}
               >
@@ -453,6 +491,30 @@ export function TimelineGrid() {
                     </div>
                   )
                 })}
+
+                <AutomationOverlay
+                  track={track}
+                  totalTicks={totalTicks}
+                  timelineWidthPx={timelineWidthPx}
+                  pxPerBeat={ui.pxPerBeat}
+                  isEditing={isEditingAuto}
+                  activeLane={ui.activeAutomationLane}
+                  selectedPointId={isEditingAuto ? ui.selectedAutomationPointId : null}
+                  isReadOnly={isReadOnly}
+                  isInputLocked={isInputLocked}
+                  onSelectLane={setActiveAutomationLane}
+                  onToggleEnabled={(lane, enabled) =>
+                    setAutomationEnabled(project.id, track.id, lane, enabled)
+                  }
+                  onUpsertPoint={(lane, point) =>
+                    upsertAutomationPoint(project.id, track.id, lane, point)
+                  }
+                  onSelectPoint={selectAutomationPoint}
+                  onDeletePoint={(lane, pointId) =>
+                    deleteAutomationPoint(project.id, track.id, lane, pointId)
+                  }
+                  onClose={() => toggleAutomationOverlay(track.id)}
+                />
               </div>
             </div>
           )

@@ -27,7 +27,13 @@ export function SequencerPanel() {
     project.tracks.find((track) => track.id === ui.selectedTrackId) ?? project.tracks[0] ?? null
 
   const patternClip: Clip | null =
-    selectedTrack?.clips.find((clip) => clip.kind === 'pattern' && clip.pattern) ?? null
+    (ui.selectedClipId
+      ? selectedTrack?.clips.find(
+          (clip) => clip.id === ui.selectedClipId && clip.kind === 'pattern' && clip.pattern,
+        )
+      : null) ??
+    selectedTrack?.clips.find((clip) => clip.kind === 'pattern' && clip.pattern) ??
+    null
 
   // Direct DOM step indicator updates via rAF subscription (0 React re-renders during playback)
   useEffect(() => {

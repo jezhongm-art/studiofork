@@ -34,6 +34,7 @@ export interface StepPattern {
 }
 
 export interface MidiNote {
+  readonly id?: string // M2: optional for M1 compat, backfilled once in sanitizeProject()
   readonly startTick: Tick // クリップ先頭からの相対 tick
   readonly durationTicks: Tick
   readonly pitch: number // MIDI ノート番号 (0..127)
@@ -102,6 +103,38 @@ export interface TrackFxSummary {
   readonly autoPitch?: TrackAutoPitchParams
 }
 
+export type AutomationLaneKind = 'volume' | 'pan'
+
+export interface AutomationPoint {
+  readonly id: string
+  readonly tick: Tick // 0 .. MAX_PROJECT_TICKS (integer)
+  readonly value: number // volume: 0..1, pan: -1..1 (2 decimal places)
+}
+
+export interface AutomationLane {
+  readonly enabled: boolean
+  readonly points: readonly AutomationPoint[] // max 128
+}
+
+export interface TrackAutomation {
+  readonly volume?: AutomationLane
+  readonly pan?: AutomationLane
+}
+
+export type WebMidiConnectionState =
+  | 'unsupported'
+  | 'disconnected'
+  | 'connecting'
+  | 'connected'
+  | 'denied'
+  | 'error'
+
+export interface WebMidiStatus {
+  readonly state: WebMidiConnectionState
+  readonly inputNames: readonly string[]
+  readonly message?: string
+}
+
 export interface Track {
   readonly id: string
   readonly name: string
@@ -113,6 +146,7 @@ export interface Track {
   readonly solo: boolean
   readonly armed: boolean
   readonly fx: TrackFxSummary
+  readonly automation?: TrackAutomation
   readonly clips: readonly Clip[]
 }
 
@@ -231,7 +265,12 @@ export interface AudioEnginePort {
   syncProject(project: Project): void
   getAudioContext(): AudioContext | null
   resumeAudio(): Promise<AudioEngineStatus>
-  triggerKeyNoteOn(noteId: string, pitch: number, velocity?: number): void
+  triggerKeyNoteOn(
+    noteId: string,
+    pitch: number,
+    velocity?: number,
+    targetTrackId?: string | null,
+  ): void
   triggerKeyNoteOff(noteId: string): void
   triggerPad(padIndex: number, velocity?: number): void
   playCountInClick(isAccent: boolean): void
@@ -303,6 +342,10 @@ export type ActiveModal = 'none' | 'newTrack' | 'exportShare' | 'deleteClip'
 export interface StudioUiState {
   readonly selectedTrackId: string | null
   readonly selectedClipId: string | null
+  readonly selectedNoteId: string | null
+  readonly selectedAutomationPointId: string | null
+  readonly automationTrackId: string | null
+  readonly activeAutomationLane: AutomationLaneKind
   readonly pxPerBeat: number
   readonly dockOpen: boolean
   readonly activeDockTab: DockTab

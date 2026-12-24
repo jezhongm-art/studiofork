@@ -9,7 +9,9 @@ import {
   type StorageLike,
   type Track,
 } from '../types/studio.ts'
+import { sanitizeTrackAutomation } from '../domain/automation.ts'
 import { sanitizeTrackFxSummary } from '../domain/fx.ts'
+import { MAX_MIDI_NOTES_PER_CLIP } from '../domain/midi.ts'
 import {
   BUILTIN_AUDIO_RECIPES,
   createSeedProjects,
@@ -24,14 +26,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function sanitizeMidiNotes(rawNotes: unknown): MidiNote[] | undefined {
+function sanitizeMidiNotes(rawNotes: unknown, clipId: string): MidiNote[] | undefined {
   if (!Array.isArray(rawNotes)) {
     return undefined
   }
   const result: MidiNote[] = []
-  for (const entry of rawNotes) {
+  const usedIds = new Set<string>()
+  const prefix = clipId.length > 0 ? clipId : 'clip'
+
+  for (let idx = 0; idx < rawNotes.length && result.length < MAX_MIDI_NOTES_PER_CLIP; idx++) {
+    const entry = rawNotes[idx]
     if (!isRecord(entry)) continue
-    const { startTick, durationTicks, pitch, velocity } = entry
+    const { id, startTick, durationTicks, pitch, velocity } = entry
     if (
       typeof startTick !== 'number' ||
       !Number.isFinite(startTick) ||
@@ -56,7 +62,19 @@ function sanitizeMidiNotes(rawNotes: unknown): MidiNote[] | undefined {
       typeof velocity === 'number' && Number.isFinite(velocity) && velocity >= 0 && velocity <= 1
         ? velocity
         : undefined
+    let safeId =
+      typeof id === 'string' && id.trim().length > 0 ? id.trim() : `${prefix}:note:${idx}`
+    if (usedIds.has(safeId)) {
+      let suffix = 1
+      while (usedIds.has(`${safeId}:${suffix}`)) {
+        suffix += 1
+      }
+      safeId = `${safeId}:${suffix}`
+    }
+    usedIds.add(safeId)
+
     result.push({
+      id: safeId,
       startTick,
       durationTicks,
       pitch: clampedPitch,
@@ -79,7 +97,8 @@ function sanitizeClip(rawClip: Record<string, unknown>, isSeedDemo: boolean): Cl
   void _rawRecBpm
   void _rawSrcBpm
 
-  let notes = sanitizeMidiNotes(rawClip.notes)
+  const clipId = typeof base.id === 'string' ? base.id : ''
+  let notes = sanitizeMidiNotes(rawClip.notes, clipId)
   if (
     isSeedDemo &&
     base.kind === 'midi' &&
@@ -138,7 +157,7 @@ function sanitizeProject(raw: unknown): Project | null {
   }
 
   const isSeedDemo = raw.isSeedDemo === true
-  let foundArmedAudio = false
+  let foundArmedTrack = false
   const tracks: Track[] = []
 
   for (const rawTrack of raw.tracks) {
@@ -154,15 +173,24 @@ function sanitizeProject(raw: unknown): Project | null {
 
     const baseTrack = rawTrack as unknown as Track
     let armed = false
-    if (baseTrack.kind === 'audio' && baseTrack.armed === true && !foundArmedAudio) {
+    if (
+      (baseTrack.kind === 'audio' || baseTrack.kind === 'midi') &&
+      baseTrack.armed === true &&
+      !foundArmedTrack
+    ) {
       armed = true
-      foundArmedAudio = true
+      foundArmedTrack = true
     }
 
+    const automation = sanitizeTrackAutomation(rawTrack.automation)
+    const { automation: _rawAuto, ...trackRest } = baseTrack
+    void _rawAuto
+
     tracks.push({
-      ...baseTrack,
+      ...trackRest,
       armed,
       fx: sanitizeTrackFxSummary(rawTrack.fx),
+      ...(automation ? { automation } : {}),
       clips,
     })
   }

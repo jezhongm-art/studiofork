@@ -43,6 +43,8 @@ function StudioWorkspace() {
     cancelCountIn,
     selectTrack,
     selectClip,
+    deleteSelectedNote,
+    deleteSelectedAutomationPoint,
     deleteSelectedClip,
     setMobileOverlay,
     openModal,
@@ -100,8 +102,31 @@ function StudioWorkspace() {
           event.altKey ||
           hasOpenDialog ||
           isEditableElement(event.target) ||
-          !canDeleteSelectedClip
+          isReadOnly ||
+          isInputLocked
         ) {
+          return
+        }
+        // Priority guard: selectedNoteId -> selectedAutomationPointId -> selectedClipId (delete modal)
+        const isMobile = window.matchMedia('(max-width: 767px)').matches
+        const isPianoRollVisible = isMobile
+          ? ui.mobileOverlay === 'dock' && ui.activeDockTab === 'sequencer'
+          : ui.dockOpen && ui.activeDockTab === 'sequencer'
+        const isAutomationEditorVisible = isMobile
+          ? ui.mobileOverlay === 'dock' && ui.activeDockTab === 'mixer'
+          : ui.automationTrackId !== null
+
+        if (ui.selectedNoteId && isPianoRollVisible) {
+          event.preventDefault()
+          deleteSelectedNote()
+          return
+        }
+        if (ui.selectedAutomationPointId && isAutomationEditorVisible) {
+          event.preventDefault()
+          deleteSelectedAutomationPoint()
+          return
+        }
+        if (!canDeleteSelectedClip) {
           return
         }
         event.preventDefault()
@@ -134,7 +159,16 @@ function StudioWorkspace() {
     cancelCountIn,
     togglePlay,
     ui.mobileOverlay,
+    ui.dockOpen,
+    ui.activeDockTab,
+    ui.automationTrackId,
+    ui.selectedNoteId,
+    ui.selectedAutomationPointId,
     setMobileOverlay,
+    isReadOnly,
+    isInputLocked,
+    deleteSelectedNote,
+    deleteSelectedAutomationPoint,
     canDeleteSelectedClip,
     openModal,
   ])

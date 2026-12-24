@@ -21,8 +21,11 @@ import { collectReferencedAssetIds } from '../storage/assetGc.ts'
 import { getAssetStore } from '../storage/assetStore.ts'
 import { createLocalProjectStore } from '../storage/projectStore.ts'
 import type {
+  AutomationLaneKind,
+  AutomationPoint,
   Clip,
   LoopRange,
+  MidiNote,
   Project,
   ProjectStorePort,
   Track,
@@ -417,6 +420,106 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
     [store, handleSaveResult],
   )
 
+  const setAutomationEnabled = useCallback(
+    (projectId: string, trackId: string, lane: AutomationLaneKind, enabled: boolean) => {
+      if (readOnlyRef.current) return
+      dispatch({
+        type: 'SET_AUTOMATION_ENABLED',
+        projectId,
+        trackId,
+        lane,
+        enabled,
+        now: Date.now(),
+      })
+    },
+    [],
+  )
+
+  const upsertAutomationPoint = useCallback(
+    (projectId: string, trackId: string, lane: AutomationLaneKind, point: AutomationPoint) => {
+      if (readOnlyRef.current) return
+      dispatch({
+        type: 'UPSERT_AUTOMATION_POINT',
+        projectId,
+        trackId,
+        lane,
+        point,
+        now: Date.now(),
+      })
+    },
+    [],
+  )
+
+  const deleteAutomationPoint = useCallback(
+    (projectId: string, trackId: string, lane: AutomationLaneKind, pointId: string) => {
+      if (readOnlyRef.current) return
+      dispatch({
+        type: 'DELETE_AUTOMATION_POINT',
+        projectId,
+        trackId,
+        lane,
+        pointId,
+        now: Date.now(),
+      })
+    },
+    [],
+  )
+
+  const clearAutomationLane = useCallback(
+    (projectId: string, trackId: string, lane: AutomationLaneKind) => {
+      if (readOnlyRef.current) return
+      dispatch({
+        type: 'CLEAR_AUTOMATION_LANE',
+        projectId,
+        trackId,
+        lane,
+        now: Date.now(),
+      })
+    },
+    [],
+  )
+
+  const createMidiClip = useCallback((projectId: string, trackId: string, clip: Clip) => {
+    if (readOnlyRef.current) return
+    dispatch({
+      type: 'CREATE_MIDI_CLIP',
+      projectId,
+      trackId,
+      clip,
+      now: Date.now(),
+    })
+  }, [])
+
+  const upsertMidiNote = useCallback(
+    (projectId: string, trackId: string, clipId: string, note: MidiNote) => {
+      if (readOnlyRef.current) return
+      dispatch({
+        type: 'UPSERT_MIDI_NOTE',
+        projectId,
+        trackId,
+        clipId,
+        note,
+        now: Date.now(),
+      })
+    },
+    [],
+  )
+
+  const deleteMidiNote = useCallback(
+    (projectId: string, trackId: string, clipId: string, noteId: string) => {
+      if (readOnlyRef.current) return
+      dispatch({
+        type: 'DELETE_MIDI_NOTE',
+        projectId,
+        trackId,
+        clipId,
+        noteId,
+        now: Date.now(),
+      })
+    },
+    [],
+  )
+
   const value = useMemo<ProjectsContextValue>(
     () => ({
       projects: state.projects,
@@ -443,6 +546,13 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
       createPatternClip,
       toggleStep,
       commitRecordingAndFlush,
+      setAutomationEnabled,
+      upsertAutomationPoint,
+      deleteAutomationPoint,
+      clearAutomationLane,
+      createMidiClip,
+      upsertMidiNote,
+      deleteMidiNote,
     }),
     [
       state.projects,
@@ -468,6 +578,13 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
       createPatternClip,
       toggleStep,
       commitRecordingAndFlush,
+      setAutomationEnabled,
+      upsertAutomationPoint,
+      deleteAutomationPoint,
+      clearAutomationLane,
+      createMidiClip,
+      upsertMidiNote,
+      deleteMidiNote,
     ],
   )
 

@@ -1,11 +1,23 @@
 import type {
+  AutomationLaneKind,
+  AutomationPoint,
   Clip,
   LoopRange,
+  MidiNote,
   Project,
   ProjectStoreLoadResult,
   Track,
 } from '../types/studio.ts'
+import {
+  deleteAutomationPointInLane,
+  upsertAutomationPointInLane,
+} from './automation.ts'
 import { mergeTrackFxPatch, type TrackFxPatch } from './fx.ts'
+import {
+  countProjectMidiNotes,
+  deleteMidiNoteInClip,
+  upsertMidiNoteInClip,
+} from './midi.ts'
 import { clampBpm, clampTick } from './timebase.ts'
 
 export interface ProjectsState {
@@ -135,6 +147,60 @@ export type ProjectAction =
       readonly entries: readonly { readonly trackId: string; readonly clip: Clip }[]
       readonly now: number
     }
+  | {
+      readonly type: 'SET_AUTOMATION_ENABLED'
+      readonly projectId: string
+      readonly trackId: string
+      readonly lane: AutomationLaneKind
+      readonly enabled: boolean
+      readonly now: number
+    }
+  | {
+      readonly type: 'UPSERT_AUTOMATION_POINT'
+      readonly projectId: string
+      readonly trackId: string
+      readonly lane: AutomationLaneKind
+      readonly point: AutomationPoint
+      readonly now: number
+    }
+  | {
+      readonly type: 'DELETE_AUTOMATION_POINT'
+      readonly projectId: string
+      readonly trackId: string
+      readonly lane: AutomationLaneKind
+      readonly pointId: string
+      readonly now: number
+    }
+  | {
+      readonly type: 'CLEAR_AUTOMATION_LANE'
+      readonly projectId: string
+      readonly trackId: string
+      readonly lane: AutomationLaneKind
+      readonly now: number
+    }
+  | {
+      readonly type: 'CREATE_MIDI_CLIP'
+      readonly projectId: string
+      readonly trackId: string
+      readonly clip: Clip
+      readonly now: number
+    }
+  | {
+      readonly type: 'UPSERT_MIDI_NOTE'
+      readonly projectId: string
+      readonly trackId: string
+      readonly clipId: string
+      readonly note: MidiNote
+      readonly now: number
+    }
+  | {
+      readonly type: 'DELETE_MIDI_NOTE'
+      readonly projectId: string
+      readonly trackId: string
+      readonly clipId: string
+      readonly noteId: string
+      readonly now: number
+    }
 
 function updateProject(
   state: ProjectsState,
@@ -243,7 +309,7 @@ export function projectReducer(
     case 'TOGGLE_ARM':
       return updateProject(state, action.projectId, action.now, (project) => {
         const target = project.tracks.find((track) => track.id === action.trackId)
-        if (!target || target.kind !== 'audio') {
+        if (!target || (target.kind !== 'audio' && target.kind !== 'midi')) {
           return project
         }
         const nextArmed = !target.armed
@@ -422,5 +488,132 @@ export function projectReducer(
         return changed ? { ...project, tracks } : project
       })
     }
+
+    case 'SET_AUTOMATION_ENABLED':
+      return updateTrack(state, action.projectId, action.trackId, action.now, (track) => {
+        const existingLane = track.automation?.[action.lane]
+        const nextLane = {
+          enabled: action.enabled,
+          points: existingLane?.points ?? [],
+        }
+        if (existingLane && existingLane.enabled === action.enabled) {
+          return track
+        }
+        return {
+          ...track,
+          automation: {
+            ...track.automation,
+            [action.lane]: nextLane,
+          },
+        }
+      })
+
+    case 'UPSERT_AUTOMATION_POINT':
+      return updateTrack(state, action.projectId, action.trackId, action.now, (track) => {
+        const existingLane = track.automation?.[action.lane]
+        const nextLane = upsertAutomationPointInLane(existingLane, action.point, action.lane)
+        if (nextLane === existingLane) {
+          return track
+        }
+        return {
+          ...track,
+          automation: {
+            ...track.automation,
+            [action.lane]: nextLane,
+          },
+        }
+      })
+
+    case 'DELETE_AUTOMATION_POINT':
+      return updateTrack(state, action.projectId, action.trackId, action.now, (track) => {
+        const existingLane = track.automation?.[action.lane]
+        const nextLane = deleteAutomationPointInLane(existingLane, action.pointId)
+        if (!nextLane || nextLane === existingLane) {
+          return track
+        }
+        return {
+          ...track,
+          automation: {
+            ...track.automation,
+            [action.lane]: nextLane,
+          },
+        }
+      })
+
+    case 'CLEAR_AUTOMATION_LANE':
+      return updateTrack(state, action.projectId, action.trackId, action.now, (track) => {
+        const existingLane = track.automation?.[action.lane]
+        if (!existingLane || (existingLane.points.length === 0 && !existingLane.enabled)) {
+          return track
+        }
+        return {
+          ...track,
+          automation: {
+            ...track.automation,
+            [action.lane]: {
+              enabled: false,
+              points: [],
+            },
+          },
+        }
+      })
+
+    case 'CREATE_MIDI_CLIP':
+      return updateTrack(state, action.projectId, action.trackId, action.now, (track) => ({
+        ...track,
+        clips: [
+          ...track.clips,
+          {
+            ...action.clip,
+            kind: 'midi',
+            assetId: null,
+            notes: action.clip.notes ?? [],
+          },
+        ],
+      }))
+
+    case 'UPSERT_MIDI_NOTE':
+      return updateProject(state, action.projectId, action.now, (project) => {
+        const currentTotalNotes = countProjectMidiNotes(project)
+        let changed = false
+        const tracks = project.tracks.map((track) => {
+          if (track.id !== action.trackId) {
+            return track
+          }
+          let trackChanged = false
+          const clips = track.clips.map((clip) => {
+            if (clip.id !== action.clipId || clip.kind !== 'midi') {
+              return clip
+            }
+            const nextClip = upsertMidiNoteInClip(clip, action.note, currentTotalNotes)
+            if (nextClip !== clip) {
+              trackChanged = true
+            }
+            return nextClip
+          })
+          if (!trackChanged) {
+            return track
+          }
+          changed = true
+          return { ...track, clips }
+        })
+        return changed ? { ...project, tracks } : project
+      })
+
+    case 'DELETE_MIDI_NOTE':
+      return updateTrack(state, action.projectId, action.trackId, action.now, (track) => {
+        let changed = false
+        const clips = track.clips.map((clip) => {
+          if (clip.id !== action.clipId || clip.kind !== 'midi') {
+            return clip
+          }
+          const nextClip = deleteMidiNoteInClip(clip, action.noteId)
+          if (nextClip !== clip) {
+            changed = true
+          }
+          return nextClip
+        })
+        return changed ? { ...track, clips } : track
+      })
   }
 }

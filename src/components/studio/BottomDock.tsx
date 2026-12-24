@@ -10,6 +10,11 @@ import {
 } from 'lucide-react'
 import { useEffect, useRef, useSyncExternalStore, type ComponentType } from 'react'
 import { isTrackAudible } from '../../domain/audible.ts'
+import {
+  formatPan,
+  isPanAutomationActive,
+  isVolumeAutomationActive,
+} from '../../domain/automation.ts'
 import { isTrackFxNeutral } from '../../domain/fx.ts'
 import { useProjects } from '../../state/projectsContext.ts'
 import { useStudioSession } from '../../state/studioSessionContext.ts'
@@ -18,6 +23,7 @@ import styles from './BottomDock.module.css'
 import { FxAutoPitchPanel } from './dock/FxAutoPitchPanel.tsx'
 import { InstrumentPanel } from './dock/InstrumentPanel.tsx'
 import { MixerPanel } from './dock/MixerPanel.tsx'
+import { PianoRollPanel } from './dock/PianoRollPanel.tsx'
 import { SequencerPanel } from './dock/SequencerPanel.tsx'
 import { Tier2PreviewPanel } from './dock/Tier2PreviewPanel.tsx'
 
@@ -29,18 +35,62 @@ interface DockTabDefinition {
 
 const DOCK_TABS: readonly DockTabDefinition[] = [
   { id: 'instrument', label: 'Instrument', icon: Piano },
-  { id: 'sequencer', label: 'Sequencer', icon: Grid3x3 },
+  { id: 'sequencer', label: 'Editor', icon: Grid3x3 },
   { id: 'fx', label: 'FX・AutoPitch', icon: SlidersHorizontal },
   { id: 'ai', label: 'AI Tools', icon: Sparkles },
   { id: 'mixer', label: 'Mixer', icon: Sliders },
 ]
 
-function formatPan(pan: number): string {
-  const rounded = Math.round(pan * 100)
-  if (rounded === 0) {
-    return 'C'
+function ContextAdaptiveEditor() {
+  const { project, ui, selectTrack } = useStudioSession()
+  const selectedTrack =
+    project.tracks.find((track) => track.id === ui.selectedTrackId) ?? project.tracks[0] ?? null
+
+  if (!selectedTrack) {
+    return <SequencerPanel />
   }
-  return rounded < 0 ? `L${Math.abs(rounded)}` : `R${rounded}`
+  if (selectedTrack.kind === 'drum') {
+    return <SequencerPanel />
+  }
+  if (selectedTrack.kind === 'midi') {
+    return <PianoRollPanel />
+  }
+
+  const firstMidi = project.tracks.find((t) => t.kind === 'midi') ?? null
+  const firstDrum = project.tracks.find((t) => t.kind === 'drum') ?? null
+
+  return (
+    <div className={styles.audioEditorNotice}>
+      <p className={styles.audioEditorTitle}>
+        Audio トラックはタイムライン上で編集します
+      </p>
+      <p className={styles.audioEditorDesc}>
+        MIDI トラックを選択するとピアノロール、Drum トラックを選択するとステップシーケンサーが開きます。
+      </p>
+      {(firstMidi || firstDrum) && (
+        <div className={styles.audioEditorActions}>
+          {firstMidi && (
+            <button
+              type="button"
+              className={styles.audioEditorBtn}
+              onClick={() => selectTrack(firstMidi.id)}
+            >
+              {firstMidi.name}（ピアノロール）を開く
+            </button>
+          )}
+          {firstDrum && (
+            <button
+              type="button"
+              className={styles.audioEditorBtn}
+              onClick={() => selectTrack(firstDrum.id)}
+            >
+              {firstDrum.name}（シーケンサー）を開く
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  )
 }
 
 export function BottomDock() {
@@ -139,7 +189,7 @@ export function BottomDock() {
           className={styles.body}
         >
           {ui.activeDockTab === 'instrument' && <InstrumentPanel />}
-          {ui.activeDockTab === 'sequencer' && <SequencerPanel />}
+          {ui.activeDockTab === 'sequencer' && <ContextAdaptiveEditor />}
           {ui.activeDockTab === 'fx' && <FxAutoPitchPanel />}
           {ui.activeDockTab === 'ai' && <Tier2PreviewPanel />}
           {ui.activeDockTab === 'mixer' && <MixerPanel />}
@@ -150,10 +200,24 @@ export function BottomDock() {
 }
 
 export function TrackDetailSheet() {
-  const { toggleMute, toggleSolo, toggleArm, setTrackVolume, setTrackPan, isReadOnly } =
-    useProjects()
-  const { project, transport, ui, autoPitchStatusByTrack, openTrackFx, setMobileOverlay } =
-    useStudioSession()
+  const {
+    toggleMute,
+    toggleSolo,
+    toggleArm,
+    setTrackVolume,
+    setTrackPan,
+    setAutomationEnabled,
+    isReadOnly,
+  } = useProjects()
+  const {
+    project,
+    transport,
+    ui,
+    autoPitchStatusByTrack,
+    openTrackFx,
+    openTrackAutomation,
+    setMobileOverlay,
+  } = useStudioSession()
 
   const snapshot = useSyncExternalStore(
     transport.subscribe,
@@ -190,6 +254,9 @@ export function TrackDetailSheet() {
   }
 
   const audible = isTrackAudible(track, project.tracks)
+  const isArmable = track.kind === 'audio' || track.kind === 'midi'
+  const panAutoActive = isPanAutomationActive(track)
+  const volAutoActive = isVolumeAutomationActive(track)
 
   return (
     <section
@@ -241,18 +308,18 @@ export function TrackDetailSheet() {
           <button
             type="button"
             className={`${styles.sheetToggleBtn} ${track.armed ? styles.armActive : ''}`}
-            disabled={track.kind !== 'audio' || isReadOnly || isInputLocked}
+            disabled={!isArmable || isReadOnly || isInputLocked}
             title={
-              track.kind !== 'audio'
-                ? 'MIDI / Drum 録音は M2 対応予定です'
+              !isArmable
+                ? 'Drum 録音は非対応（シーケンサーで編集）'
                 : isReadOnly
                   ? '読み取り専用モード中は録音待機できません'
-                  : '録音待機（Audio トラック単一排他）'
+                  : '録音待機（Audio / MIDI 単一排他）'
             }
             onClick={() => toggleArm(project.id, track.id)}
             aria-label={
-              track.kind !== 'audio'
-                ? `${track.name} は録音非対応（MIDI録音はM2予定）`
+              !isArmable
+                ? `${track.name} は Drum 録音非対応（シーケンサーで編集）`
                 : `${track.name} の録音待機（Arm）を切替`
             }
             aria-pressed={track.armed}
@@ -278,10 +345,25 @@ export function TrackDetailSheet() {
           />
         </label>
 
-        <label className={styles.sheetSliderField}>
+        <div className={styles.sheetSliderField}>
           <div className={styles.sheetSliderHeader}>
             <span>Pan</span>
-            <span className="tabular-nums">{formatPan(track.pan)}</span>
+            {panAutoActive ? (
+              <span className={styles.sheetPanAutoGroup}>
+                <span className={styles.sheetPanAutoBadge}>Auto</span>
+                <button
+                  type="button"
+                  className={styles.sheetPanReleaseBtn}
+                  disabled={isReadOnly || isInputLocked}
+                  onClick={() => setAutomationEnabled(project.id, track.id, 'pan', false)}
+                  aria-label={`${track.name} の Pan オートメーションを解除`}
+                >
+                  Auto 解除
+                </button>
+              </span>
+            ) : (
+              <span className="tabular-nums">{formatPan(track.pan)}</span>
+            )}
           </div>
           <input
             type="range"
@@ -289,11 +371,12 @@ export function TrackDetailSheet() {
             max={1}
             step={0.05}
             value={track.pan}
+            disabled={panAutoActive}
             onChange={(e) => setTrackPan(project.id, track.id, Number(e.target.value))}
             className={styles.sheetRange}
             aria-label={`${track.name} のパン`}
           />
-        </label>
+        </div>
 
         <div className={styles.sheetFxRow}>
           <div className={styles.sheetFxMeta}>
@@ -318,6 +401,23 @@ export function TrackDetailSheet() {
             aria-label={`${track.name} の FX・AutoPitch を開く`}
           >
             FX / AP 編集
+          </button>
+        </div>
+
+        <div className={styles.sheetFxRow}>
+          <div className={styles.sheetFxMeta}>
+            <span className={styles.sheetFxLabel}>Automation</span>
+            <span className={styles.sheetFxStatus}>
+              Vol: {volAutoActive ? 'ON' : 'OFF'} · Pan: {panAutoActive ? 'ON' : 'OFF'}
+            </span>
+          </div>
+          <button
+            type="button"
+            className={styles.sheetFxJumpBtn}
+            onClick={() => openTrackAutomation(track.id)}
+            aria-label={`${track.name} のオートメーション編集を下部ドックで開く`}
+          >
+            Auto 編集
           </button>
         </div>
       </div>

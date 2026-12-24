@@ -1,5 +1,17 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import { splitWindowSegments } from '../src/audio/scheduler.ts'
+import {
+  AUTOMATION_LOOP_RAMP_SEC,
+  evaluateAutomation,
+  formatPan,
+  isPanAutomationActive,
+  isVolumeAutomationActive,
+  MAX_AUTOMATION_POINTS,
+  planAutomationRamps,
+  sanitizeAutomationLane,
+  upsertAutomationPointInLane,
+} from '../src/domain/automation.ts'
 import {
   analyzeMonophonicPitch,
   AUTOPITCH_CLARITY_THRESHOLD,
@@ -32,7 +44,20 @@ import {
   mergeTrackFxPatch,
   sanitizeTrackFxSummary,
 } from '../src/domain/fx.ts'
-import type { AutoPitchScale, TrackFxSummary } from '../src/types/studio.ts'
+import {
+  createMidiRecordingSession,
+  deleteMidiNoteInClip,
+  formatMidiPitch,
+  MAX_MIDI_NOTES_PER_CLIP,
+  MAX_MIDI_NOTES_PER_PROJECT,
+  midiPitchToHz,
+  MIN_MIDI_NOTE_TICKS,
+  parseMidiMessage,
+  upsertMidiNoteInClip,
+} from '../src/domain/midi.ts'
+import { initialProjectsState, projectReducer } from '../src/domain/projectReducer.ts'
+import { createDefaultMidiClip, createSeedProjects, SEED_DEMO_IDS } from '../src/domain/seedProjects.ts'
+import type { AutoPitchScale, Clip, Track, TrackFxSummary } from '../src/types/studio.ts'
 
 function generateSine(freqHz: number, sampleRate: number, durationSec: number, amp = 0.6): Float32Array {
   const len = Math.round(sampleRate * durationSec)
@@ -389,5 +414,340 @@ describe('autoPitchDsp domain (M2 Phase 1)', () => {
     assert.equal(results[1]?.status, 'ready')
     assert.equal(results[1]?.hasOut, true)
     assert.equal(controller.getStatus('t2'), 'ready')
+  })
+})
+
+describe('automation domain (M2 Phase 2)', () => {
+  it('evaluates empty, single-point, clamped, and linearly interpolated values', () => {
+    assert.equal(evaluateAutomation([], 480, 1), 1)
+    assert.equal(evaluateAutomation([], 480, 0), 0)
+
+    const single = [{ id: 'p1', tick: 960, value: 0.5 }]
+    assert.equal(evaluateAutomation(single, 0, 1), 0.5)
+    assert.equal(evaluateAutomation(single, 960, 1), 0.5)
+    assert.equal(evaluateAutomation(single, 3840, 1), 0.5)
+
+    const curve = [
+      { id: 'p1', tick: 480, value: 0.2 },
+      { id: 'p2', tick: 1440, value: 0.8 },
+    ]
+    assert.equal(evaluateAutomation(curve, 0, 1), 0.2)
+    assert.ok(Math.abs(evaluateAutomation(curve, 960, 1) - 0.5) < 1e-9)
+    assert.equal(evaluateAutomation(curve, 2000, 1), 0.8)
+  })
+
+  it('plans linear ramps with windowEnd clamp, loop wrap 4ms micro-ramp, and no time inversion at 180 BPM', () => {
+    const base = createSeedProjects(1_700_000_000_000)[SEED_DEMO_IDS[0]]
+    const loopProject = {
+      ...base,
+      loop: { enabled: true, startTick: 0, endTick: 1920 },
+    }
+    const lane = {
+      enabled: true,
+      points: [
+        { id: 'a', tick: 0, value: 0.2 },
+        // Point 1 tick after loop start (~0.7ms at 180 BPM, inside 4ms micro-ramp!)
+        { id: 'b', tick: 1, value: 0.9 },
+        { id: 'c', tick: 120, value: 0.6 },
+        { id: 'd', tick: 1920, value: 1.0 },
+      ],
+    }
+
+    // Window crosses loop end 1920 -> wraps to 0..240
+    const segments = splitWindowSegments(loopProject, 1800, 2160, false, false)
+    assert.equal(segments.length, 2)
+
+    const ops = planAutomationRamps(lane, 'volume', segments, 180, 10.0)
+    assert.ok(ops.length >= 4)
+
+    // Strictly non-decreasing timestamps (no Safari/WebAudio time inversion)
+    for (let i = 1; i < ops.length; i++) {
+      assert.ok(
+        ops[i].timeSec >= ops[i - 1].timeSec,
+        `time inversion at ${i}: ${ops[i].timeSec} < ${ops[i - 1].timeSec}`,
+      )
+    }
+
+    // First op is set anchor; wrap op ramps over 4ms micro-ramp
+    assert.equal(ops[0].kind, 'set')
+    assert.equal(ops[0].timeSec, 10.0)
+    const seg1EndSec = 10.0 + (120 / (180 / 60 * 480))
+    const wrapOp = ops.find(
+      (op) => Math.abs(op.timeSec - (seg1EndSec + AUTOMATION_LOOP_RAMP_SEC)) < 1e-6,
+    )
+    assert.ok(wrapOp && wrapOp.kind === 'linear' && wrapOp.value === 0.2)
+    // Interior point at tick=1 (0.7ms < 4ms) must be skipped rather than reversing time
+    assert.equal(ops.some((op) => op.value === 0.9), false)
+    // Interior point at tick=120 (~83ms > 4ms) must be included
+    assert.equal(ops.some((op) => op.value === 0.6), true)
+  })
+
+  it('sanitizes automation lanes (128-point cap, duplicate tick last-write-wins, sorted) and formats pan', () => {
+    const rawPoints = Array.from({ length: 140 }, (_, i) => ({
+      id: `p-${i}`,
+      tick: (140 - i) * 10,
+      value: i / 140,
+    }))
+    rawPoints.push({ id: 'override', tick: 100, value: 0.99 })
+
+    const sanitized = sanitizeAutomationLane({ enabled: true, points: rawPoints }, 'volume')
+    assert.ok(sanitized)
+    assert.equal(sanitized.points.length, MAX_AUTOMATION_POINTS)
+    for (let i = 1; i < sanitized.points.length; i++) {
+      assert.ok(sanitized.points[i].tick > sanitized.points[i - 1].tick)
+    }
+    const at100 = sanitized.points.find((p) => p.tick === 100)
+    assert.equal(at100?.value, 0.99)
+
+    assert.equal(formatPan(0), 'C')
+    assert.equal(formatPan(-0.5), 'L50')
+    assert.equal(formatPan(1), 'R100')
+
+    const baseTrack: Track = createSeedProjects(1_700_000_000_000)[SEED_DEMO_IDS[0]].tracks[0]
+    assert.equal(isPanAutomationActive(baseTrack), false)
+    assert.equal(isVolumeAutomationActive(baseTrack), false)
+    const withPan: Track = {
+      ...baseTrack,
+      automation: {
+        pan: { enabled: true, points: [{ id: 'p1', tick: 0, value: -0.5 }] },
+      },
+    }
+    assert.equal(isPanAutomationActive(withPan), true)
+  })
+
+  it('enforces the 128-point cap on upsertAutomationPointInLane while allowing updates to existing id or tick', () => {
+    const fullPoints = Array.from({ length: MAX_AUTOMATION_POINTS }, (_, i) => ({
+      id: `pt-${i}`,
+      tick: i * 10,
+      value: 0.5,
+    }))
+    const fullLane = { enabled: true, points: fullPoints }
+
+    // Updating existing id stays at 128 points
+    const updatedById = upsertAutomationPointInLane(
+      fullLane,
+      { id: 'pt-0', tick: 0, value: 0.9 },
+      'volume',
+    )
+    assert.equal(updatedById.points.length, MAX_AUTOMATION_POINTS)
+    assert.equal(updatedById.points.find((p) => p.id === 'pt-0')?.value, 0.9)
+
+    // Overwriting existing tick with a different id stays at 128 points
+    const updatedByTick = upsertAutomationPointInLane(
+      fullLane,
+      { id: 'pt-replacement', tick: 20, value: 0.25 },
+      'volume',
+    )
+    assert.equal(updatedByTick.points.length, MAX_AUTOMATION_POINTS)
+    assert.equal(updatedByTick.points.find((p) => p.tick === 20)?.value, 0.25)
+
+    // Adding a 129th point with new id and new tick is rejected unchanged
+    const rejected = upsertAutomationPointInLane(
+      fullLane,
+      { id: 'pt-overflow', tick: 9999, value: 0.8 },
+      'volume',
+    )
+    assert.equal(rejected, fullLane)
+    assert.equal(rejected.points.length, MAX_AUTOMATION_POINTS)
+  })
+})
+
+describe('midi domain & reducer (M2 Phase 2)', () => {
+  it('converts pitch to Hz, formats names, and parses Web MIDI messages safely', () => {
+    assert.equal(midiPitchToHz(69), 440)
+    assert.ok(Math.abs(midiPitchToHz(60) - 261.625565) < 1e-4)
+    assert.equal(formatMidiPitch(60), 'C4')
+    assert.equal(formatMidiPitch(69), 'A4')
+    assert.equal(formatMidiPitch(61), 'C#4')
+
+    const noteOn = parseMidiMessage([0x90, 60, 100])
+    assert.ok(noteOn && noteOn.type === 'noteon' && noteOn.pitch === 60 && noteOn.channel === 0)
+    assert.ok(noteOn.velocity > 0.7 && noteOn.velocity < 0.85)
+
+    // 0x9n with velocity 0 must be parsed as Note-Off
+    const velZeroOff = parseMidiMessage([0x92, 64, 0])
+    assert.deepEqual(velZeroOff, { type: 'noteoff', channel: 2, pitch: 64 })
+
+    const explicitOff = parseMidiMessage([0x81, 67, 64])
+    assert.deepEqual(explicitOff, { type: 'noteoff', channel: 1, pitch: 67 })
+
+    // CC, PitchBend, SysEx, malformed -> null
+    assert.equal(parseMidiMessage([0xb0, 7, 100]), null)
+    assert.equal(parseMidiMessage([0xe0, 0, 64]), null)
+    assert.equal(parseMidiMessage([0xf0, 0x7e]), null)
+    assert.equal(parseMidiMessage([0x90]), null)
+  })
+
+  it('runs linear MIDI recording FSM (source isolation, re-trigger, 120ms preroll, stuck-note close, caps)', () => {
+    let seq = 0
+    const session = createMidiRecordingSession({
+      existingProjectNoteCount: 0,
+      idFactory: () => `rec-n-${++seq}`,
+    })
+
+    // Preroll notes: one too early (250ms before start -> ignored), one within 120ms (80ms -> snaps to tick 0)
+    session.recordPrerollNoteOn('midi:dev1:0:60', 60, 0.8, 1000)
+    session.recordPrerollNoteOn('midi:dev1:0:64', 64, 0.75, 1170)
+    session.beginRecording(960, 1250)
+    assert.equal(session.getActiveCount(), 1) // only pitch 64 promoted
+
+    // Release preroll note at tick 1200 -> relStart 0, dur 240
+    session.noteOff('midi:dev1:0:64', 1200)
+
+    // Two distinct sources play same pitch 67 concurrently without clobbering each other
+    session.noteOn('midi:dev1:0:67', 67, 0.9, 1440)
+    session.noteOn('ui:G4', 67, 0.8, 1500)
+    assert.equal(session.getActiveCount(), 2)
+
+    // Re-trigger same source key -> auto-closes prior note
+    session.noteOn('midi:dev1:0:67', 67, 0.85, 1680)
+    assert.equal(session.getActiveCount(), 2)
+
+    // Disconnect USB device -> releases midi:dev1:* stuck notes cleanly
+    session.releaseBySourcePrefix('midi:dev1:', 1920)
+    assert.equal(session.getActiveCount(), 1) // only ui:G4 remains held
+
+    // Finalize at tick 1920 -> auto-closes remaining ui:G4 stuck note
+    const finalResult = session.finalize(1920)
+    assert.equal(finalResult.startTick, 960)
+    assert.equal(finalResult.notes.length, 4)
+    assert.equal(finalResult.notes[0].startTick, 0)
+    assert.equal(finalResult.notes[0].pitch, 64)
+    assert.equal(finalResult.notes[0].durationTicks, 240)
+    for (const note of finalResult.notes) {
+      assert.ok(note.durationTicks >= MIN_MIDI_NOTE_TICKS)
+    }
+
+    // 0-note recording returns empty notes and duration 0
+    const emptySession = createMidiRecordingSession()
+    emptySession.beginRecording(480, 2000)
+    const emptyResult = emptySession.finalize(1440)
+    assert.equal(emptyResult.notes.length, 0)
+    assert.equal(emptyResult.durationTicks, 0)
+
+    // Project note cap enforcement
+    const cappedSession = createMidiRecordingSession({
+      existingProjectNoteCount: MAX_MIDI_NOTES_PER_PROJECT - 1,
+    })
+    cappedSession.beginRecording(0, 0)
+    cappedSession.noteOn('ui:C4', 60, 0.8, 0)
+    cappedSession.noteOff('ui:C4', 120)
+    cappedSession.noteOn('ui:D4', 62, 0.8, 120)
+    cappedSession.noteOff('ui:D4', 240)
+    const cappedResult = cappedSession.finalize(480)
+    assert.equal(cappedResult.notes.length, 1)
+    assert.equal(cappedResult.limitReached, true)
+  })
+
+  it('supports MIDI clip/note CRUD and automation actions in projectReducer with note caps', () => {
+    const now = 1_700_000_000_000
+    const base = createSeedProjects(now)[SEED_DEMO_IDS[0]]
+    const midiTrackId = base.tracks[1].id
+
+    let state = projectReducer(initialProjectsState, {
+      type: 'HYDRATE_PROJECTS',
+      projects: { [base.id]: base },
+      loadStatus: 'ok',
+    })
+
+    // Create new empty 2-bar MIDI clip
+    const newClip = createDefaultMidiClip('New Synth', 7680, 'clip-new-midi')
+    state = projectReducer(state, {
+      type: 'CREATE_MIDI_CLIP',
+      projectId: base.id,
+      trackId: midiTrackId,
+      clip: newClip,
+      now: now + 10,
+    })
+
+    // Upsert note, modify pitch/duration, then delete
+    state = projectReducer(state, {
+      type: 'UPSERT_MIDI_NOTE',
+      projectId: base.id,
+      trackId: midiTrackId,
+      clipId: 'clip-new-midi',
+      note: { id: 'n1', startTick: 0, durationTicks: 240, pitch: 60, velocity: 0.8 },
+      now: now + 20,
+    })
+    state = projectReducer(state, {
+      type: 'UPSERT_MIDI_NOTE',
+      projectId: base.id,
+      trackId: midiTrackId,
+      clipId: 'clip-new-midi',
+      note: { id: 'n1', startTick: 0, durationTicks: 480, pitch: 62, velocity: 0.8 },
+      now: now + 30,
+    })
+    const editedClip = state.projects[base.id].tracks[1].clips.find((c) => c.id === 'clip-new-midi')
+    assert.equal(editedClip?.notes?.length, 1)
+    assert.equal(editedClip?.notes?.[0].pitch, 62)
+    assert.equal(editedClip?.notes?.[0].durationTicks, 480)
+
+    state = projectReducer(state, {
+      type: 'DELETE_MIDI_NOTE',
+      projectId: base.id,
+      trackId: midiTrackId,
+      clipId: 'clip-new-midi',
+      noteId: 'n1',
+      now: now + 40,
+    })
+    const afterDelete = state.projects[base.id].tracks[1].clips.find((c) => c.id === 'clip-new-midi')
+    assert.equal(afterDelete?.notes?.length, 0)
+
+    // Verify 1024 per-clip note cap directly on upsertMidiNoteInClip
+    const fullNotes = Array.from({ length: MAX_MIDI_NOTES_PER_CLIP }, (_, i) => ({
+      id: `cap-${i}`,
+      startTick: i * 60,
+      durationTicks: 60,
+      pitch: 60,
+    }))
+    const fullClip: Clip = {
+      id: 'full',
+      kind: 'midi',
+      name: 'Full',
+      startTick: 0,
+      durationTicks: 7680,
+      assetId: null,
+      notes: fullNotes,
+    }
+    const unchanged = upsertMidiNoteInClip(
+      fullClip,
+      { id: 'overflow', startTick: 0, durationTicks: 120, pitch: 64 },
+      MAX_MIDI_NOTES_PER_CLIP,
+    )
+    assert.equal(unchanged, fullClip)
+    const afterDel = deleteMidiNoteInClip(fullClip, 'cap-0')
+    assert.equal(afterDel.notes?.length, MAX_MIDI_NOTES_PER_CLIP - 1)
+
+    // Automation reducer CRUD
+    state = projectReducer(state, {
+      type: 'UPSERT_AUTOMATION_POINT',
+      projectId: base.id,
+      trackId: midiTrackId,
+      lane: 'volume',
+      point: { id: 'ap1', tick: 480, value: 0.5 },
+      now: now + 50,
+    })
+    assert.equal(state.projects[base.id].tracks[1].automation?.volume?.enabled, true)
+    assert.equal(state.projects[base.id].tracks[1].automation?.volume?.points.length, 1)
+
+    state = projectReducer(state, {
+      type: 'SET_AUTOMATION_ENABLED',
+      projectId: base.id,
+      trackId: midiTrackId,
+      lane: 'volume',
+      enabled: false,
+      now: now + 60,
+    })
+    assert.equal(state.projects[base.id].tracks[1].automation?.volume?.enabled, false)
+
+    state = projectReducer(state, {
+      type: 'DELETE_AUTOMATION_POINT',
+      projectId: base.id,
+      trackId: midiTrackId,
+      lane: 'volume',
+      pointId: 'ap1',
+      now: now + 70,
+    })
+    assert.equal(state.projects[base.id].tracks[1].automation?.volume?.points.length, 0)
   })
 })

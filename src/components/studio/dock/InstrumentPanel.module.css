@@ -11,9 +11,91 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-3);
+  gap: var(--space-2);
   flex-wrap: wrap;
   flex-shrink: 0;
+}
+
+.leftControls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.octaveGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-canvas);
+  border: 1px solid var(--border-default);
+}
+
+.octBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background-color: var(--bg-surface);
+  color: var(--text-secondary);
+}
+
+.octBtn:hover:not(:disabled) {
+  background-color: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.octBtn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.octLabel {
+  padding: 0 6px;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.midiBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background-color: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.midiBtn:hover:not(:disabled) {
+  background-color: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.midiBtnConnected {
+  background-color: var(--status-ok-soft);
+  border-color: var(--status-ok);
+  color: var(--status-ok);
+}
+
+.midiUnsupported {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
 }
 
 .segment {
@@ -48,8 +130,10 @@
 .meta {
   display: flex;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-2);
+  flex-wrap: wrap;
   font-size: var(--text-xs);
+  min-width: 0;
 }
 
 .trackHint {
@@ -59,6 +143,11 @@
 
 .previewHint {
   color: var(--text-muted);
+}
+
+.mutedFallbackHint {
+  color: #fbbf24;
+  font-weight: 600;
 }
 
 .keyboardStage {
@@ -202,8 +291,14 @@
 }
 
 @media (max-width: 767px) {
-  .segmentBtn {
-    min-height: 36px;
+  .segmentBtn,
+  .midiBtn {
+    min-height: 44px;
+  }
+
+  .octBtn {
+    width: 36px;
+    height: 36px;
   }
 
   .padGrid {

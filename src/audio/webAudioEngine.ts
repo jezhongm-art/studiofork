@@ -1,4 +1,11 @@
 import { isTrackAudible } from '../domain/audible.ts'
+import {
+  evaluateAutomation,
+  isPanAutomationActive,
+  isVolumeAutomationActive,
+  planAutomationRamps,
+  type AutomationRampOp,
+} from '../domain/automation.ts'
 import { buildAutoPitchCacheKey } from '../domain/autoPitchDsp.ts'
 import {
   AMP_CAB_Q,
@@ -45,12 +52,17 @@ import {
   type StudioTransportSnapshot,
   type Tick,
   type Track,
+  type TrackAutomation,
   type TrackFxSummary,
   type TransportPhase,
   type TransportPort,
 } from '../types/studio.ts'
 import { createAutoPitchClient } from './autoPitchClient.ts'
-import { collectScheduledEvents, type AudioScheduledEvent } from './scheduler.ts'
+import {
+  collectScheduledEvents,
+  splitWindowSegments,
+  type AudioScheduledEvent,
+} from './scheduler.ts'
 import {
   createPolyVoicePool,
   scheduleDrumRow,
@@ -97,12 +109,14 @@ interface DrainingBranch {
 interface TrackBus {
   readonly fxInput: GainNode
   readonly fxOutput: GainNode
+  readonly autoGain: GainNode
   readonly gain: GainNode
   readonly panner: StereoPannerNode
   activeBranch: FxBranch
   readonly drainingBranches: Set<DrainingBranch>
   lastMixKey: string
   lastFxRef: TrackFxSummary | null
+  lastAutomationRef: TrackAutomation | undefined
   lastAutoPitchEnabled: boolean
   lastAutoPitchKey: string
 }
@@ -157,7 +171,9 @@ export function createWebAudioEngine({
   let limiter: DynamicsCompressorNode | null = null
   let auditionGain: GainNode | null = null
   const trackBuses = new Map<string, TrackBus>()
-  const polyPool = createPolyVoicePool(20)
+  const playbackVoicePool = createPolyVoicePool(14)
+  const liveVoicePool = createPolyVoicePool(6)
+  const liveRoutedTrackIds = new Set<string>()
   const activeAudioSources = new Set<ActiveAudioSource>()
   const missingLoggedAssets = new Set<string>()
   const preloadedAssets = new Set<string>()
@@ -474,7 +490,93 @@ export function createWebAudioEngine({
     }
     bus.drainingBranches.clear()
     disconnectNodes(bus.activeBranch.allNodes)
-    disconnectNodes([bus.fxInput, bus.fxOutput, bus.gain, bus.panner])
+    disconnectNodes([bus.fxInput, bus.fxOutput, bus.autoGain, bus.gain, bus.panner])
+  }
+
+  function applyAutomationOps(
+    param: AudioParam,
+    ops: readonly AutomationRampOp[],
+    nowAudioSec: number,
+  ): void {
+    for (const op of ops) {
+      const when = Math.max(nowAudioSec, op.timeSec)
+      if (op.kind === 'set') {
+        param.setValueAtTime(op.value, when)
+      } else {
+        param.linearRampToValueAtTime(op.value, when)
+      }
+    }
+  }
+
+  function reanchorTrackAutomation(
+    bus: TrackBus,
+    track: Track,
+    tick: Tick,
+    now: number,
+    resetTailZeroOnIdle = false,
+  ): void {
+    bus.autoGain.gain.cancelScheduledValues(now)
+    if (isVolumeAutomationActive(track)) {
+      const volPoints = track.automation!.volume!.points
+      const evalVol = resetTailZeroOnIdle
+        ? 1
+        : evaluateAutomation(volPoints, tick, 1)
+      bus.autoGain.gain.setValueAtTime(evalVol, now)
+    } else {
+      bus.autoGain.gain.setValueAtTime(1, now)
+    }
+
+    bus.panner.pan.cancelScheduledValues(now)
+    if (isPanAutomationActive(track)) {
+      const panPoints = track.automation!.pan!.points
+      const evalPan = evaluateAutomation(panPoints, tick, 0)
+      bus.panner.pan.setValueAtTime(evalPan, now)
+    } else {
+      const manualPan = Math.min(1, Math.max(-1, track.pan))
+      bus.panner.pan.setValueAtTime(manualPan, now)
+    }
+  }
+
+  function reanchorAllAutomation(tick: Tick, resetTailZeroOnIdle = false): void {
+    if (!ctx) {
+      return
+    }
+    const now = ctx.currentTime
+    for (const track of project.tracks) {
+      const bus = trackBuses.get(track.id)
+      if (bus) {
+        reanchorTrackAutomation(bus, track, tick, now, resetTailZeroOnIdle)
+      }
+    }
+  }
+
+  function scheduleTrackAutomationForWindow(
+    bus: TrackBus,
+    track: Track,
+    segments: readonly ReturnType<typeof splitWindowSegments>[number][],
+    windowStartAudioSec: number,
+    nowAudioSec: number,
+  ): void {
+    if (isVolumeAutomationActive(track)) {
+      const ops = planAutomationRamps(
+        track.automation?.volume,
+        'volume',
+        segments,
+        bpm,
+        windowStartAudioSec,
+      )
+      applyAutomationOps(bus.autoGain.gain, ops, nowAudioSec)
+    }
+    if (isPanAutomationActive(track)) {
+      const ops = planAutomationRamps(
+        track.automation?.pan,
+        'pan',
+        segments,
+        bpm,
+        windowStartAudioSec,
+      )
+      applyAutomationOps(bus.panner.pan, ops, nowAudioSec)
+    }
   }
 
   function hotSwapActiveSources(
@@ -620,39 +722,58 @@ export function createWebAudioEngine({
       autoPitchClient.releaseAll()
     }
     const now = audioCtx.currentTime
+    const currentTick = isPlayingState()
+      ? computeAudioLiveTick(now).tick
+      : anchorTick
     const activeIds = new Set<string>()
     for (const track of targetProject.tracks) {
       activeIds.add(track.id)
       const audible = isTrackAudible(track, targetProject.tracks)
       const targetGain = audible ? Math.min(1, Math.max(0, track.volume)) : 0
       const targetPan = Math.min(1, Math.max(-1, track.pan))
-      const mixKey = `${targetGain.toFixed(4)}|${targetPan.toFixed(4)}`
+      const panAutoActive = isPanAutomationActive(track)
+      const mixKey = `${targetGain.toFixed(4)}|${panAutoActive ? 'AUTO' : targetPan.toFixed(4)}`
       let bus = trackBuses.get(track.id)
       if (!bus && masterGain) {
         const fxInput = audioCtx.createGain()
         const fxOutput = audioCtx.createGain()
+        const autoGain = audioCtx.createGain()
         const gain = audioCtx.createGain()
         const panner = audioCtx.createStereoPanner()
         fxInput.gain.setValueAtTime(1, now)
         fxOutput.gain.setValueAtTime(1, now)
+        autoGain.gain.setValueAtTime(
+          isVolumeAutomationActive(track)
+            ? evaluateAutomation(track.automation!.volume!.points, currentTick, 1)
+            : 1,
+          now,
+        )
         gain.gain.setValueAtTime(targetGain, now)
-        panner.pan.setValueAtTime(targetPan, now)
+        panner.pan.setValueAtTime(
+          panAutoActive
+            ? evaluateAutomation(track.automation!.pan!.points, currentTick, 0)
+            : targetPan,
+          now,
+        )
 
         const activeBranch = createFxBranch(audioCtx, track.fx, fxOutput)
         fxInput.connect(activeBranch.branchGain)
-        fxOutput.connect(gain)
+        fxOutput.connect(autoGain)
+        autoGain.connect(gain)
         gain.connect(panner)
         panner.connect(masterGain)
 
         bus = {
           fxInput,
           fxOutput,
+          autoGain,
           gain,
           panner,
           activeBranch,
           drainingBranches: new Set(),
           lastMixKey: mixKey,
           lastFxRef: track.fx,
+          lastAutomationRef: track.automation,
           lastAutoPitchEnabled: false,
           lastAutoPitchKey: '',
         }
@@ -661,7 +782,28 @@ export function createWebAudioEngine({
         if (bus.lastMixKey !== mixKey) {
           bus.lastMixKey = mixKey
           bus.gain.gain.setTargetAtTime(targetGain, now, PARAM_TIME_CONSTANT_SEC)
-          bus.panner.pan.setTargetAtTime(targetPan, now, PARAM_TIME_CONSTANT_SEC)
+          if (!panAutoActive) {
+            bus.panner.pan.setTargetAtTime(targetPan, now, PARAM_TIME_CONSTANT_SEC)
+          }
+        }
+        if (bus.lastAutomationRef !== track.automation) {
+          bus.lastAutomationRef = track.automation
+          reanchorTrackAutomation(bus, track, currentTick, now)
+          if (isPlayingState() && !usingFallback) {
+            const rawWindowStart =
+              anchorTick + Math.max(0, Math.floor((now - anchorAudioSec) * (bpm / 60) * PPQ))
+            const windowEnd = anchorTick + scheduledOffsetTicks
+            if (windowEnd > rawWindowStart) {
+              const remainingSegments = splitWindowSegments(
+                targetProject,
+                rawWindowStart,
+                windowEnd,
+                isRecording,
+                false,
+              )
+              scheduleTrackAutomationForWindow(bus, track, remainingSegments, now, now)
+            }
+          }
         }
         syncTrackBusFx(audioCtx, bus, track.fx)
       }
@@ -669,6 +811,10 @@ export function createWebAudioEngine({
     }
     for (const [trackId, bus] of trackBuses.entries()) {
       if (!activeIds.has(trackId)) {
+        if (liveRoutedTrackIds.has(trackId)) {
+          liveVoicePool.stopAll(CANCEL_FADE_SEC)
+          liveRoutedTrackIds.delete(trackId)
+        }
         autoPitchClient.cancelTrack(trackId)
         disposeTrackBus(bus)
         trackBuses.delete(trackId)
@@ -716,6 +862,8 @@ export function createWebAudioEngine({
         const state = ctx.state as string
         if (state === 'interrupted') {
           console.info('[audio]', { event: 'interrupted' })
+          liveVoicePool.stopAll(CANCEL_FADE_SEC)
+          liveRoutedTrackIds.clear()
           if (isPlayingState()) {
             pauseInternal()
           }
@@ -766,7 +914,8 @@ export function createWebAudioEngine({
   }
 
   function cancelActiveSources(fadeSec = CANCEL_FADE_SEC): void {
-    polyPool.stopAll(fadeSec)
+    // Only stop scheduled playback voices; liveVoicePool stays alive across seek/loop wrap
+    playbackVoicePool.stopAll(fadeSec)
     const now = ctx?.currentTime ?? 0
     for (const entry of activeAudioSources) {
       try {
@@ -1019,6 +1168,7 @@ export function createWebAudioEngine({
       anchorTick = liveTick
       anchorAudioSec = nowAudioSec
       scheduledOffsetTicks = 0
+      reanchorAllAutomation(liveTick)
     }
     lastSchedulerAudioSec = nowAudioSec
 
@@ -1032,6 +1182,22 @@ export function createWebAudioEngine({
 
     const windowStart = anchorTick + scheduledOffsetTicks
     const windowEnd = anchorTick + targetOffsetTicks
+    const windowStartAudioSec = anchorAudioSec + ticksToSeconds(scheduledOffsetTicks, bpm)
+    const segments = splitWindowSegments(
+      project,
+      windowStart,
+      windowEnd,
+      isRecording,
+      scheduledOffsetTicks === 0,
+    )
+
+    for (const track of project.tracks) {
+      const bus = trackBuses.get(track.id)
+      if (bus) {
+        scheduleTrackAutomationForWindow(bus, track, segments, windowStartAudioSec, nowAudioSec)
+      }
+    }
+
     const events = collectScheduledEvents(project, windowStart, windowEnd, {
       bpm,
       metronomeEnabled,
@@ -1076,13 +1242,13 @@ export function createWebAudioEngine({
           {
             onEnded: () => {
               if (handleRef) {
-                polyPool.removeVoice(handleRef)
+                playbackVoicePool.removeVoice(handleRef)
               }
             },
           },
         )
         handleRef = handle
-        polyPool.addVoice(null, handle)
+        playbackVoicePool.addVoice(null, handle)
         continue
       }
 
@@ -1121,6 +1287,7 @@ export function createWebAudioEngine({
       phase = 'idle'
       stopAudioTimers()
       cancelActiveSources()
+      reanchorAllAutomation(MAX_PROJECT_TICKS, true)
       emitFrame(anchorTick)
       emitSnapshot()
       return
@@ -1159,6 +1326,7 @@ export function createWebAudioEngine({
     phase = 'idle'
     stopAudioTimers()
     cancelActiveSources()
+    reanchorAllAutomation(anchorTick)
     emitFrame(anchorTick)
     emitSnapshot()
   }
@@ -1214,6 +1382,11 @@ export function createWebAudioEngine({
   }
 
   const handleVisibilityChange = () => {
+    if (document.visibilityState === 'hidden') {
+      liveVoicePool.stopAll(CANCEL_FADE_SEC)
+      liveRoutedTrackIds.clear()
+      return
+    }
     if (document.visibilityState === 'visible' && isPlayingState() && !usingFallback && ctx) {
       const lag = ctx.currentTime - lastSchedulerAudioSec
       if (lastSchedulerAudioSec > 0 && lag > TAB_LAG_RESYNC_SEC) {
@@ -1222,6 +1395,7 @@ export function createWebAudioEngine({
         lastSchedulerAudioSec = ctx.currentTime
         scheduledOffsetTicks = 0
         cancelActiveSources()
+        reanchorAllAutomation(anchorTick)
       }
     }
   }
@@ -1277,6 +1451,7 @@ export function createWebAudioEngine({
 
       void resumeAudioContextSync()
       applyTrackBusParams(audioCtx, project)
+      reanchorAllAutomation(anchorTick)
       preloadAudioAssets(project)
 
       phase = isRecording ? 'recording' : 'playing'
@@ -1301,6 +1476,7 @@ export function createWebAudioEngine({
       countInBeat = null
       anchorTick = 0
       scheduledOffsetTicks = 0
+      reanchorAllAutomation(0, true)
       if (usingFallback && fallbackClock) {
         fallbackClock.stop()
       }
@@ -1321,6 +1497,7 @@ export function createWebAudioEngine({
         lastSchedulerAudioSec = ctx.currentTime
         scheduledOffsetTicks = 0
       }
+      reanchorAllAutomation(nextTick)
       emitFrame(nextTick)
     },
 
@@ -1338,6 +1515,7 @@ export function createWebAudioEngine({
         lastSchedulerAudioSec = ctx.currentTime
         scheduledOffsetTicks = 0
         cancelActiveSources()
+        reanchorAllAutomation(anchorTick)
       }
       bpm = clamped
       emitSnapshot()
@@ -1354,6 +1532,18 @@ export function createWebAudioEngine({
       loop = { ...nextLoop }
       if (usingFallback && fallbackClock) {
         fallbackClock.setLoop(loop)
+      } else if (ctx) {
+        if (isPlayingState()) {
+          const liveTick = computeAudioLiveTick(ctx.currentTime).tick
+          anchorTick = liveTick
+          anchorAudioSec = ctx.currentTime
+          lastSchedulerAudioSec = ctx.currentTime
+          scheduledOffsetTicks = 0
+          cancelActiveSources()
+          reanchorAllAutomation(liveTick)
+        } else {
+          reanchorAllAutomation(anchorTick)
+        }
       }
       emitSnapshot()
     },
@@ -1407,6 +1597,8 @@ export function createWebAudioEngine({
       lifecycleGen += 1
       stopAudioTimers()
       cancelActiveSources()
+      liveVoicePool.stopAll(CANCEL_FADE_SEC)
+      liveRoutedTrackIds.clear()
       teardownFallback()
       autoPitchClient.dispose()
       for (const bus of trackBuses.values()) {
@@ -1478,26 +1670,42 @@ export function createWebAudioEngine({
       return resumeAudioContextSync()
     },
 
-    triggerKeyNoteOn(noteId: string, pitch: number, velocity = 0.8): void {
+    triggerKeyNoteOn(
+      noteId: string,
+      pitch: number,
+      velocity = 0.8,
+      targetTrackId: string | null = null,
+    ): void {
       const audioCtx = ensureAudioContext()
       if (!audioCtx || !auditionGain) {
         return
       }
       void resumeAudioContextSync()
+
+      let destination: AudioNode = auditionGain
+      if (targetTrackId) {
+        const track = project.tracks.find((item) => item.id === targetTrackId)
+        const bus = trackBuses.get(targetTrackId)
+        if (track && track.kind === 'midi' && bus && isTrackAudible(track, project.tracks)) {
+          destination = bus.fxInput
+          liveRoutedTrackIds.add(targetTrackId)
+        }
+      }
+
       const handle = scheduleSynthNote(
         audioCtx,
-        auditionGain,
+        destination,
         audioCtx.currentTime,
         pitch,
         null,
         velocity,
         { voice: 'triangle', filterHz: 2600, attackSec: 0.008, releaseSec: 0.14 },
       )
-      polyPool.addVoice(`key:${noteId}`, handle)
+      liveVoicePool.addVoice(`key:${noteId}`, handle)
     },
 
     triggerKeyNoteOff(noteId: string): void {
-      polyPool.releaseById(`key:${noteId}`, 0.1)
+      liveVoicePool.releaseById(`key:${noteId}`, 0.1)
     },
 
     triggerPad(padIndex: number, velocity = 0.9): void {

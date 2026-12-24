@@ -1,0 +1,206 @@
+.overlayReadonly {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.overlayEditable {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  background-color: rgba(17, 19, 24, 0.45);
+  overflow: visible;
+}
+
+.svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.svgInteractive {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.centerGuide {
+  stroke: rgba(255, 255, 255, 0.16);
+  stroke-width: 1;
+  stroke-dasharray: 4 4;
+  pointer-events: none;
+}
+
+.volumeLineReadonly {
+  fill: none;
+  stroke: rgba(56, 189, 248, 0.72);
+  stroke-width: 1.75;
+}
+
+.panLineReadonly {
+  fill: none;
+  stroke: rgba(245, 158, 11, 0.72);
+  stroke-width: 1.75;
+  stroke-dasharray: 4 3;
+}
+
+.volumeLine {
+  fill: none;
+  stroke: #38bdf8;
+  stroke-width: 2;
+  pointer-events: none;
+}
+
+.panLine {
+  fill: none;
+  stroke: #f59e0b;
+  stroke-width: 2;
+  pointer-events: none;
+}
+
+.lineDisabled {
+  opacity: 0.42;
+  stroke-dasharray: 3 3;
+}
+
+.point {
+  cursor: grab;
+  stroke: var(--bg-canvas);
+  stroke-width: 1.5;
+}
+
+.point:active {
+  cursor: grabbing;
+}
+
+.pointVolume {
+  fill: #38bdf8;
+}
+
+.pointPan {
+  fill: #f59e0b;
+}
+
+.pointSelected {
+  fill: #ffffff;
+  stroke: #38bdf8;
+  stroke-width: 2;
+}
+
+.toolbar {
+  position: sticky;
+  left: 6px;
+  top: 2px;
+  z-index: 8;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 5px;
+  border-radius: var(--radius-sm);
+  background-color: rgba(23, 26, 33, 0.92);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+  pointer-events: auto;
+}
+
+.laneSwitch {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.toolBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 16px;
+  padding: 0 5px;
+  border: 1px solid var(--border-default);
+  border-radius: 3px;
+  background-color: var(--bg-canvas);
+  color: var(--text-muted);
+  font-size: 0.625rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.toolBtn:hover:not(:disabled) {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.toolBtnActive {
+  background-color: var(--accent-primary-soft);
+  border-color: var(--accent-primary);
+  color: var(--accent-primary);
+}
+
+.toolBtnEnabled {
+  background-color: var(--status-ok-soft);
+  border-color: var(--status-ok);
+  color: var(--status-ok);
+}
+
+.valueBadge {
+  font-size: 0.625rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  min-width: 28px;
+  text-align: center;
+}
+
+.countBadge {
+  font-size: 0.6rem;
+  color: var(--text-muted);
+}
+
+.deleteBtn,
+.closeBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 16px;
+  padding: 0;
+  border: 1px solid var(--border-default);
+  border-radius: 3px;
+  background-color: var(--bg-canvas);
+  color: var(--text-secondary);
+}
+
+.deleteBtn {
+  border-color: rgba(239, 68, 68, 0.55);
+  color: #fca5a5;
+}
+
+.deleteBtn:hover:not(:disabled) {
+  background-color: var(--status-rec-soft);
+}
+
+.closeBtn:hover {
+  background-color: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+@media (max-width: 767px) {
+  /* Mobile is strictly read-only curve display on timeline to preserve pan-x pan-y scrolling */
+  .overlayEditable {
+    background-color: transparent;
+    pointer-events: none;
+  }
+
+  .toolbar {
+    display: none;
+  }
+
+  .svgInteractive {
+    pointer-events: none;
+  }
+}

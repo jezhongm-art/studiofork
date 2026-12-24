@@ -3,6 +3,7 @@ import type {
   ActiveModal,
   AssetPeaksResult,
   AudioTransportPort,
+  AutomationLaneKind,
   AutoPitchTrackStatus,
   DockTab,
   DrawerTab,
@@ -10,12 +11,25 @@ import type {
   Project,
   StudioUiState,
   Tick,
+  Track,
+  WebMidiStatus,
 } from '../types/studio.ts'
+
+export interface LiveMidiTarget {
+  readonly track: Track | null
+  readonly isMutedFallback: boolean
+}
 
 export interface StudioSessionContextValue {
   readonly project: Project
   readonly transport: AudioTransportPort
   readonly ui: StudioUiState
+  readonly recordingKind: 'audio' | 'midi' | null
+  readonly midiStatus: WebMidiStatus
+  readonly subscribeLastMidiNote: (listener: (label: string | null) => void) => () => void
+  readonly liveMidiTarget: LiveMidiTarget
+  readonly connectMidi: () => Promise<void>
+  readonly disconnectMidi: () => void
   readonly togglePlay: () => void
   readonly stop: () => void
   readonly rewind: () => void
@@ -31,9 +45,16 @@ export interface StudioSessionContextValue {
   readonly getAssetPeaks: (assetId: string | null) => AssetPeaksResult
   readonly autoPitchStatusByTrack: Readonly<Record<string, AutoPitchTrackStatus>>
   readonly openTrackFx: (trackId: string) => void
+  readonly openTrackAutomation: (trackId: string, lane?: AutomationLaneKind) => void
+  readonly toggleAutomationOverlay: (trackId: string) => void
+  readonly setActiveAutomationLane: (lane: AutomationLaneKind) => void
   readonly seek: (tick: Tick) => void
   readonly selectTrack: (trackId: string | null) => void
   readonly selectClip: (trackId: string, clipId: string | null) => void
+  readonly selectNote: (noteId: string | null) => void
+  readonly selectAutomationPoint: (pointId: string | null) => void
+  readonly deleteSelectedNote: () => boolean
+  readonly deleteSelectedAutomationPoint: () => boolean
   readonly deleteSelectedClip: () => void
   readonly setPxPerBeat: (pxPerBeat: number) => void
   readonly toggleDock: (tab?: DockTab) => void

@@ -1,8 +1,11 @@
 import { createContext, useContext } from 'react'
 import type { TrackFxPatch } from '../domain/fx.ts'
 import type {
+  AutomationLaneKind,
+  AutomationPoint,
   Clip,
   LoopRange,
+  MidiNote,
   Project,
   ProjectStoreLoadResult,
   Track,
@@ -64,6 +67,42 @@ export interface ProjectsContextValue {
     readonly ok: boolean
     readonly errorCode?: 'quota' | 'security' | 'readonly' | 'unknown'
   }>
+  readonly setAutomationEnabled: (
+    projectId: string,
+    trackId: string,
+    lane: AutomationLaneKind,
+    enabled: boolean,
+  ) => void
+  readonly upsertAutomationPoint: (
+    projectId: string,
+    trackId: string,
+    lane: AutomationLaneKind,
+    point: AutomationPoint,
+  ) => void
+  readonly deleteAutomationPoint: (
+    projectId: string,
+    trackId: string,
+    lane: AutomationLaneKind,
+    pointId: string,
+  ) => void
+  readonly clearAutomationLane: (
+    projectId: string,
+    trackId: string,
+    lane: AutomationLaneKind,
+  ) => void
+  readonly createMidiClip: (projectId: string, trackId: string, clip: Clip) => void
+  readonly upsertMidiNote: (
+    projectId: string,
+    trackId: string,
+    clipId: string,
+    note: MidiNote,
+  ) => void
+  readonly deleteMidiNote: (
+    projectId: string,
+    trackId: string,
+    clipId: string,
+    noteId: string,
+  ) => void
 }
 
 export const ProjectsContext = createContext<ProjectsContextValue | null>(null)

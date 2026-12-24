@@ -1,5 +1,5 @@
-import { Grid2x2, Piano } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { ChevronDown, ChevronUp, Grid2x2, Piano, Plug } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useStudioSession } from '../../../state/studioSessionContext.ts'
 import styles from './InstrumentPanel.module.css'
 
@@ -13,21 +13,27 @@ interface KeySpec {
   readonly blackOffsetIndex?: number
 }
 
-const OCTAVE_KEYS: readonly KeySpec[] = [
-  { id: 'C4', note: 'C4', midiPitch: 60, isBlack: false },
-  { id: 'D4', note: 'D4', midiPitch: 62, isBlack: false },
-  { id: 'E4', note: 'E4', midiPitch: 64, isBlack: false },
-  { id: 'F4', note: 'F4', midiPitch: 65, isBlack: false },
-  { id: 'G4', note: 'G4', midiPitch: 67, isBlack: false },
-  { id: 'A4', note: 'A4', midiPitch: 69, isBlack: false },
-  { id: 'B4', note: 'B4', midiPitch: 71, isBlack: false },
-  { id: 'C5', note: 'C5', midiPitch: 72, isBlack: false },
-  { id: 'Cs4', note: 'C#4', midiPitch: 61, isBlack: true, blackOffsetIndex: 0 },
-  { id: 'Ds4', note: 'D#4', midiPitch: 63, isBlack: true, blackOffsetIndex: 1 },
-  { id: 'Fs4', note: 'F#4', midiPitch: 66, isBlack: true, blackOffsetIndex: 3 },
-  { id: 'Gs4', note: 'G#4', midiPitch: 68, isBlack: true, blackOffsetIndex: 4 },
-  { id: 'As4', note: 'A#4', midiPitch: 70, isBlack: true, blackOffsetIndex: 5 },
-]
+const MIN_OCTAVE = 2
+const MAX_OCTAVE = 6
+
+function buildOctaveKeys(octave: number): readonly KeySpec[] {
+  const basePitch = (octave + 1) * 12
+  return [
+    { id: `C${octave}`, note: `C${octave}`, midiPitch: basePitch, isBlack: false },
+    { id: `D${octave}`, note: `D${octave}`, midiPitch: basePitch + 2, isBlack: false },
+    { id: `E${octave}`, note: `E${octave}`, midiPitch: basePitch + 4, isBlack: false },
+    { id: `F${octave}`, note: `F${octave}`, midiPitch: basePitch + 5, isBlack: false },
+    { id: `G${octave}`, note: `G${octave}`, midiPitch: basePitch + 7, isBlack: false },
+    { id: `A${octave}`, note: `A${octave}`, midiPitch: basePitch + 9, isBlack: false },
+    { id: `B${octave}`, note: `B${octave}`, midiPitch: basePitch + 11, isBlack: false },
+    { id: `C${octave + 1}`, note: `C${octave + 1}`, midiPitch: basePitch + 12, isBlack: false },
+    { id: `Cs${octave}`, note: `C#${octave}`, midiPitch: basePitch + 1, isBlack: true, blackOffsetIndex: 0 },
+    { id: `Ds${octave}`, note: `D#${octave}`, midiPitch: basePitch + 3, isBlack: true, blackOffsetIndex: 1 },
+    { id: `Fs${octave}`, note: `F#${octave}`, midiPitch: basePitch + 6, isBlack: true, blackOffsetIndex: 3 },
+    { id: `Gs${octave}`, note: `G#${octave}`, midiPitch: basePitch + 8, isBlack: true, blackOffsetIndex: 4 },
+    { id: `As${octave}`, note: `A#${octave}`, midiPitch: basePitch + 10, isBlack: true, blackOffsetIndex: 5 },
+  ]
+}
 
 const PAD_LABELS = [
   'Kick 1',
@@ -49,14 +55,35 @@ const PAD_LABELS = [
 ] as const
 
 export function InstrumentPanel() {
-  const { project, ui, triggerKeyNoteOn, triggerKeyNoteOff, triggerPad } = useStudioSession()
+  const {
+    project,
+    ui,
+    midiStatus,
+    subscribeLastMidiNote,
+    liveMidiTarget,
+    connectMidi,
+    disconnectMidi,
+    triggerKeyNoteOn,
+    triggerKeyNoteOff,
+    triggerPad,
+  } = useStudioSession()
   const [view, setView] = useState<InstrumentView>('keys')
+  const [octave, setOctave] = useState(4)
   const [activeInputs, setActiveInputs] = useState<ReadonlySet<string>>(() => new Set())
   const [lastTriggered, setLastTriggered] = useState<string | null>(null)
+  const [lastMidiNoteLabel, setLastMidiNoteLabel] = useState<string | null>(null)
   const heldKeysRef = useRef<Set<string>>(new Set())
+
+  useEffect(() => {
+    return subscribeLastMidiNote((label) => {
+      setLastMidiNoteLabel(label)
+    })
+  }, [subscribeLastMidiNote])
 
   const selectedTrack =
     project.tracks.find((track) => track.id === ui.selectedTrackId) ?? project.tracks[0] ?? null
+
+  const octaveKeys = useMemo(() => buildOctaveKeys(octave), [octave])
 
   useEffect(() => {
     const heldKeys = heldKeysRef.current
@@ -66,7 +93,7 @@ export function InstrumentPanel() {
       }
       heldKeys.clear()
     }
-  }, [triggerKeyNoteOff, view])
+  }, [triggerKeyNoteOff, view, octave])
 
   const pressKey = (key: KeySpec) => {
     if (!heldKeysRef.current.has(key.id)) {
@@ -123,41 +150,122 @@ export function InstrumentPanel() {
     })
   }
 
-  const whiteKeys = OCTAVE_KEYS.filter((item) => !item.isBlack)
-  const blackKeys = OCTAVE_KEYS.filter((item) => item.isBlack)
+  const whiteKeys = octaveKeys.filter((item) => !item.isBlack)
+  const blackKeys = octaveKeys.filter((item) => item.isBlack)
+
+  const routingHint = liveMidiTarget.isMutedFallback
+    ? 'ミュート中のため試聴出力で発音中'
+    : liveMidiTarget.track
+      ? `${liveMidiTarget.track.name}（FX 経由）`
+      : 'Audition バス'
+
+  const midiLabel =
+    midiStatus.state === 'unsupported'
+      ? 'Web MIDI 非対応（画面鍵盤を使用）'
+      : midiStatus.state === 'connected'
+        ? midiStatus.inputNames.length > 0
+          ? `MIDI ${midiStatus.inputNames.length}台: ${midiStatus.inputNames.join(', ')}`
+          : 'MIDI 接続済み（デバイス未検出）'
+        : midiStatus.state === 'connecting'
+          ? 'MIDI 接続中...'
+          : midiStatus.message ?? '外部 MIDI 未接続'
 
   return (
     <div className={styles.panel}>
       <div className={styles.topRow}>
-        <div className={styles.segment} role="tablist" aria-label="入力面モード切替">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={view === 'keys'}
-            className={`${styles.segmentBtn} ${view === 'keys' ? styles.segmentActive : ''}`}
-            onClick={() => setView('keys')}
-          >
-            <Piano size={14} aria-hidden="true" />
-            <span>鍵盤</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={view === 'pads'}
-            className={`${styles.segmentBtn} ${view === 'pads' ? styles.segmentActive : ''}`}
-            onClick={() => setView('pads')}
-          >
-            <Grid2x2 size={14} aria-hidden="true" />
-            <span>16 パッド</span>
-          </button>
+        <div className={styles.leftControls}>
+          <div className={styles.segment} role="tablist" aria-label="入力面モード切替">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={view === 'keys'}
+              className={`${styles.segmentBtn} ${view === 'keys' ? styles.segmentActive : ''}`}
+              onClick={() => setView('keys')}
+            >
+              <Piano size={14} aria-hidden="true" />
+              <span>鍵盤</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={view === 'pads'}
+              className={`${styles.segmentBtn} ${view === 'pads' ? styles.segmentActive : ''}`}
+              onClick={() => setView('pads')}
+            >
+              <Grid2x2 size={14} aria-hidden="true" />
+              <span>16 パッド</span>
+            </button>
+          </div>
+
+          {view === 'keys' && (
+            <div className={styles.octaveGroup} role="group" aria-label="鍵盤オクターブ切替">
+              <button
+                type="button"
+                className={styles.octBtn}
+                disabled={octave <= MIN_OCTAVE}
+                onClick={() => setOctave((o) => Math.max(MIN_OCTAVE, o - 1))}
+                aria-label="オクターブを下げる"
+              >
+                <ChevronDown size={14} aria-hidden="true" />
+              </button>
+              <span className={`${styles.octLabel} tabular-nums`}>C{octave}</span>
+              <button
+                type="button"
+                className={styles.octBtn}
+                disabled={octave >= MAX_OCTAVE}
+                onClick={() => setOctave((o) => Math.min(MAX_OCTAVE, o + 1))}
+                aria-label="オクターブを上げる"
+              >
+                <ChevronUp size={14} aria-hidden="true" />
+              </button>
+            </div>
+          )}
+
+          {midiStatus.state !== 'unsupported' ? (
+            <button
+              type="button"
+              className={`${styles.midiBtn} ${
+                midiStatus.state === 'connected' ? styles.midiBtnConnected : ''
+              }`}
+              disabled={midiStatus.state === 'connecting'}
+              onClick={() => {
+                if (midiStatus.state === 'connected') {
+                  disconnectMidi()
+                } else {
+                  void connectMidi()
+                }
+              }}
+              aria-label={
+                midiStatus.state === 'connected'
+                  ? '外部 MIDI デバイスを切断'
+                  : '外部 MIDI デバイスを接続'
+              }
+            >
+              <Plug size={13} aria-hidden="true" />
+              <span>{midiStatus.state === 'connected' ? 'MIDI 切断' : 'MIDI 接続'}</span>
+            </button>
+          ) : (
+            <span className={styles.midiUnsupported} data-testid="midi-unsupported-badge">
+              Web MIDI 非対応
+            </span>
+          )}
         </div>
 
         <div className={styles.meta}>
           <span className={styles.trackHint}>
-            対象: {selectedTrack ? selectedTrack.name : '未選択'}
+            対象: {liveMidiTarget.track ? liveMidiTarget.track.name : selectedTrack ? selectedTrack.name : '未選択'}
           </span>
-          <span className={styles.previewHint}>
-            {lastTriggered ? `発音: ${lastTriggered}（Audition バス）` : '鍵盤・パッドを押してリアルタイム発音'}
+          <span
+            className={`${styles.previewHint} ${
+              liveMidiTarget.isMutedFallback ? styles.mutedFallbackHint : ''
+            }`}
+            data-testid="instrument-routing-hint"
+          >
+            {liveMidiTarget.isMutedFallback
+              ? routingHint
+              : lastTriggered || lastMidiNoteLabel
+                ? `発音: ${lastTriggered ?? lastMidiNoteLabel}（${routingHint}）`
+                : `${routingHint} · ${midiLabel}`}
           </span>
         </div>
       </div>

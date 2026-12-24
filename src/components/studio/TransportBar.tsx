@@ -38,6 +38,8 @@ export function TransportBar() {
     project,
     transport,
     ui,
+    recordingKind,
+    midiStatus,
     togglePlay,
     stop,
     rewind,
@@ -67,8 +69,12 @@ export function TransportBar() {
   const isPreparingMic = snapshot.phase === 'preparingMic'
   const isCountIn = snapshot.phase === 'countIn'
   const isInputLocked = snapshot.isInputLocked
-  const hasArmedAudioTrack = project.tracks.some((track) => track.kind === 'audio' && track.armed)
-  const showRecStrip = hasArmedAudioTrack || isInputLocked
+  const armedTrack =
+    project.tracks.find((track) => (track.kind === 'audio' || track.kind === 'midi') && track.armed) ??
+    null
+  const isMidiRecMode =
+    recordingKind === 'midi' || (recordingKind === null && armedTrack?.kind === 'midi')
+  const showRecStrip = armedTrack !== null || isInputLocked
 
   const audioStatusLabel =
     snapshot.audioStatus === 'running'
@@ -395,7 +401,7 @@ export function TransportBar() {
       {showRecStrip && (
         <div className={styles.recStrip} aria-label="録音ステータス">
           <div className={styles.recStripLeft}>
-            {isPreparingMic && (
+            {!isMidiRecMode && isPreparingMic && (
               <span className={styles.recStateText} role="status">
                 マイクを準備しています...（Esc / Stop でキャンセル）
               </span>
@@ -407,34 +413,50 @@ export function TransportBar() {
                 aria-live="polite"
                 data-testid="count-in-indicator"
               >
-                カウントイン {snapshot.countInBeat ?? 1} / 4（Esc / Stop でキャンセル）
+                {isMidiRecMode ? 'MIDI ' : ''}カウントイン {snapshot.countInBeat ?? 1} / 4（Esc / Stop でキャンセル）
               </span>
             )}
             {snapshot.phase === 'recording' && (
               <span className={styles.recStateText} role="status">
-                録音中...（Stop / Space で確定）
+                {isMidiRecMode
+                  ? 'MIDI 録音中...（鍵盤・外部 MIDI で入力 / Stop・Space で確定）'
+                  : '録音中...（Stop / Space で確定）'}
               </span>
             )}
             {isCommitting && (
               <span className={styles.recStateText} role="status">
-                録音データを保存しています...
+                {isMidiRecMode ? 'MIDI クリップを保存しています...' : '録音データを保存しています...'}
               </span>
             )}
-            <span className={styles.headphoneHint}>
-              モニターOFF固定・ヘッドホン使用を推奨
-            </span>
+            {isMidiRecMode ? (
+              <span className={styles.headphoneHint} data-testid="midi-rec-status">
+                MIDI 録音待機（{armedTrack?.name ?? 'MIDI'} · マイク権限不要 ·{' '}
+                {midiStatus.state === 'connected'
+                  ? `外部MIDI ${midiStatus.inputNames.length}台`
+                  : midiStatus.state === 'unsupported'
+                    ? '画面鍵盤対応'
+                    : '外部MIDI未接続'}
+                ）
+              </span>
+            ) : (
+              <span className={styles.headphoneHint}>
+                モニターOFF固定・ヘッドホン使用を推奨
+              </span>
+            )}
           </div>
 
-          <div className={styles.recLevelGroup} aria-label="マイク入力レベル">
-            <span className={styles.recLevelLabel}>IN</span>
-            <div className={styles.recLevelTrack} aria-hidden="true">
-              <div
-                ref={micLevelFillRef}
-                className={styles.recLevelFill}
-                data-testid="mic-level-fill"
-              />
+          {!isMidiRecMode && (
+            <div className={styles.recLevelGroup} aria-label="マイク入力レベル">
+              <span className={styles.recLevelLabel}>IN</span>
+              <div className={styles.recLevelTrack} aria-hidden="true">
+                <div
+                  ref={micLevelFillRef}
+                  className={styles.recLevelFill}
+                  data-testid="mic-level-fill"
+                />
+              </div>
             </div>
-          </div>
+          )}
         </div>
       )}
     </header>

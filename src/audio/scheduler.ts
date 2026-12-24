@@ -62,14 +62,14 @@ export interface ScheduleWindowOptions {
   readonly includeMidClipAudio?: boolean
 }
 
-interface WindowSegment {
+export interface WindowSegment {
   readonly startTick: Tick
   readonly endTick: Tick
   readonly baseOffsetTicks: Tick
   readonly includeMidClip: boolean
 }
 
-function splitWindowSegments(
+export function splitWindowSegments(
   project: Project,
   windowStartTick: Tick,
   windowEndTick: Tick,
