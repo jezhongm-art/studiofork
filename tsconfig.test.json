@@ -24,6 +24,8 @@
   "include": [
     "tests",
     "src/domain",
+    "src/domain/fxExtended.ts",
+    "src/domain/fxCustomAsset.ts",
     "src/domain/aiSongstarter.ts",
     "src/domain/aiMastering.ts",
     "src/domain/stemSplitterDsp.ts",

@@ -36,6 +36,9 @@ export interface AuthSyncContextValue {
     projectId: string,
     strategy: 'take-remote' | 'force-local',
   ) => Promise<{ readonly ok: boolean; readonly error?: string }>
+  readonly deleteProjectEverywhere: (
+    projectId: string,
+  ) => Promise<{ readonly ok: boolean; readonly error?: string }>
   readonly updateProjectCollabMeta: (
     projectId: string,
     meta: {

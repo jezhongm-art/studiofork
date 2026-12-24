@@ -33,6 +33,7 @@ import {
   type DockTab,
   type DrawerTab,
   type MobileOverlay,
+  type NamTrackStatus,
   type Project,
   type RecordingAssetRecord,
   type StudioUiState,
@@ -121,6 +122,9 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
   const [peaksMap, setPeaksMap] = useState<Readonly<Record<string, AssetPeaksResult>>>({})
   const [autoPitchStatusByTrack, setAutoPitchStatusByTrack] = useState<
     Readonly<Record<string, AutoPitchTrackStatus>>
+  >({})
+  const [namStatusByTrack, setNamStatusByTrack] = useState<
+    Readonly<Record<string, NamTrackStatus>>
   >({})
 
   const [ui, setUi] = useState<StudioUiState>(() => ({
@@ -776,8 +780,25 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
         return next
       })
     })
+    const unsubNam = audioEngine.subscribeNamStatus((statusMap) => {
+      setNamStatusByTrack((prev) => {
+        const next: Record<string, NamTrackStatus> = {}
+        let changed = false
+        for (const [trackId, status] of statusMap.entries()) {
+          next[trackId] = status
+          if (prev[trackId] !== status) {
+            changed = true
+          }
+        }
+        if (!changed && Object.keys(prev).length === Object.keys(next).length) {
+          return prev
+        }
+        return next
+      })
+    })
     return () => {
       unsubAutoPitch()
+      unsubNam()
       sessionGenRef.current += 1
       clearCountInTimer()
       clearRecordingRefs()
@@ -1378,6 +1399,7 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       getAssetPeaks,
       getCompressorReduction,
       autoPitchStatusByTrack,
+      namStatusByTrack,
       openTrackFx,
       openTrackAutomation,
       toggleAutomationOverlay,
@@ -1426,6 +1448,7 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       getAssetPeaks,
       getCompressorReduction,
       autoPitchStatusByTrack,
+      namStatusByTrack,
       openTrackFx,
       openTrackAutomation,
       toggleAutomationOverlay,

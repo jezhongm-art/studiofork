@@ -838,3 +838,39 @@ describe('M2 Phase 1: FX reducer, fork deep copy, and backward-compatible saniti
     assert.deepEqual(fx.autoPitch, { key: 1, scale: 'chromatic', amount: 100 })
   })
 })
+
+describe('projectReducer (DELETE_PROJECT)', () => {
+  it('deletes only the target project, preserves others, and is idempotent for missing IDs', () => {
+    const now = 1_700_000_000_000
+    const p1 = createBlankProject('proj-delete-1', 'track-1', now)
+    const p2 = createBlankProject('proj-keep-2', 'track-2', now)
+    const initial = projectReducer(initialProjectsState, {
+      type: 'HYDRATE_PROJECTS',
+      projects: {
+        [p1.id]: p1,
+        [p2.id]: p2,
+      },
+      loadStatus: 'ok',
+    })
+
+    const unchanged = projectReducer(initial, {
+      type: 'DELETE_PROJECT',
+      projectId: 'non-existent-project',
+    })
+    assert.equal(unchanged, initial)
+
+    const deleted = projectReducer(initial, {
+      type: 'DELETE_PROJECT',
+      projectId: p1.id,
+    })
+    assert.equal(p1.id in deleted.projects, false)
+    assert.equal(deleted.projects[p2.id], p2)
+    assert.equal(Object.keys(deleted.projects).length, 1)
+
+    const deletedAgain = projectReducer(deleted, {
+      type: 'DELETE_PROJECT',
+      projectId: p1.id,
+    })
+    assert.equal(deletedAgain, deleted)
+  })
+})

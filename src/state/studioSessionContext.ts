@@ -8,6 +8,7 @@ import type {
   DockTab,
   DrawerTab,
   MobileOverlay,
+  NamTrackStatus,
   Project,
   StudioUiState,
   Tick,
@@ -45,6 +46,7 @@ export interface StudioSessionContextValue {
   readonly getAssetPeaks: (assetId: string | null) => AssetPeaksResult
   readonly getCompressorReduction: (trackId: string) => number
   readonly autoPitchStatusByTrack: Readonly<Record<string, AutoPitchTrackStatus>>
+  readonly namStatusByTrack: Readonly<Record<string, NamTrackStatus>>
   readonly openTrackFx: (trackId: string) => void
   readonly openTrackAutomation: (trackId: string, lane?: AutomationLaneKind) => void
   readonly toggleAutomationOverlay: (trackId: string) => void

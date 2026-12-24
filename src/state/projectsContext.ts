@@ -30,6 +30,7 @@ export interface ProjectsContextValue {
   readonly forkProjectObject: (source: Project) => Project
   readonly mergeCloudProjects: (mergedProjects: Record<string, Project>) => void
   readonly resetSeedDemos: () => void
+  readonly deleteProject: (projectId: string) => boolean
   readonly addTrack: (projectId: string, kind: TrackKind, name?: string) => Track | null
   readonly toggleMute: (projectId: string, trackId: string) => void
   readonly toggleSolo: (projectId: string, trackId: string) => void

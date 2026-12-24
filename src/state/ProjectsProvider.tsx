@@ -264,6 +264,25 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
     })
   }, [])
 
+  const deleteProject = useCallback(
+    (projectId: string): boolean => {
+      if (readOnlyRef.current || !projectsRef.current[projectId]) {
+        return false
+      }
+      const nextProjects = { ...projectsRef.current }
+      delete nextProjects[projectId]
+      projectsRef.current = nextProjects
+      dirtyRef.current = true
+      if (hydratedRef.current) {
+        skipNextPersistRef.current = true
+        flushNow()
+      }
+      dispatch({ type: 'DELETE_PROJECT', projectId })
+      return true
+    },
+    [flushNow],
+  )
+
   const addTrack = useCallback(
     (projectId: string, kind: TrackKind, name?: string): Track | null => {
       if (readOnlyRef.current) {
@@ -629,6 +648,7 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
       forkProjectObject,
       mergeCloudProjects,
       resetSeedDemos,
+      deleteProject,
       addTrack,
       toggleMute,
       toggleSolo,
@@ -667,6 +687,7 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
       forkProjectObject,
       mergeCloudProjects,
       resetSeedDemos,
+      deleteProject,
       addTrack,
       toggleMute,
       toggleSolo,

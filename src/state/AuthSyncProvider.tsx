@@ -9,6 +9,7 @@ import {
 } from 'react'
 import {
   CloudApiError,
+  deleteCloudProject,
   downloadRecordingAsset,
   fetchMe,
   listCloudProjects,
@@ -16,6 +17,7 @@ import {
   logoutAccount,
   putCloudProject,
   registerAccount,
+  removeProjectCollaborator,
   uploadRecordingAsset,
   type CloudUser,
   type PutProjectResponse,
@@ -35,6 +37,58 @@ import {
 import { useProjects } from './projectsContext.ts'
 
 const PUSH_DEBOUNCE_MS = 1500
+const PENDING_DELETES_KEY_PREFIX = 'studiofork:v1:pending_deletes'
+
+function getPendingDeletesKey(userId: string): string {
+  return `${PENDING_DELETES_KEY_PREFIX}:${userId}`
+}
+
+function readPendingDeletes(userId: string): string[] {
+  try {
+    const raw = window.localStorage.getItem(getPendingDeletesKey(userId))
+    if (!raw) return []
+    const parsed = JSON.parse(raw) as unknown
+    return Array.isArray(parsed)
+      ? parsed.filter((id): id is string => typeof id === 'string' && id.length > 0)
+      : []
+  } catch {
+    return []
+  }
+}
+
+function writePendingDeletes(userId: string, ids: readonly string[]): void {
+  const key = getPendingDeletesKey(userId)
+  try {
+    if (ids.length === 0) {
+      window.localStorage.removeItem(key)
+    } else {
+      window.localStorage.setItem(key, JSON.stringify([...new Set(ids)]))
+    }
+  } catch {
+    // Ignore storage errors for pending delete queue
+  }
+}
+
+function addPendingDelete(userId: string, projectId: string): void {
+  const current = readPendingDeletes(userId)
+  if (!current.includes(projectId)) {
+    writePendingDeletes(userId, [...current, projectId])
+  }
+}
+
+function removePendingDelete(userId: string, projectId: string): void {
+  const current = readPendingDeletes(userId)
+  if (current.includes(projectId)) {
+    writePendingDeletes(userId, current.filter((id) => id !== projectId))
+  }
+}
+
+function omitKey<T>(record: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in record)) return record
+  const next = { ...record }
+  delete next[key]
+  return next
+}
 
 interface AuthSyncProviderProps {
   readonly children: ReactNode
@@ -78,7 +132,13 @@ function extractConflictState(
 }
 
 export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
-  const { projects, hydrated, isReadOnly, mergeCloudProjects: applyMergedProjects } = useProjects()
+  const {
+    projects,
+    hydrated,
+    isReadOnly,
+    mergeCloudProjects: applyMergedProjects,
+    deleteProject: deleteLocalProject,
+  } = useProjects()
 
   const [user, setUser] = useState<CloudUser | null>(null)
   const [authChecked, setAuthChecked] = useState(false)
@@ -106,6 +166,7 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
   const projectsRef = useRef(projects)
   const userRef = useRef(user)
   const remoteVersionRef = useRef(remoteVersionByProjectId)
+  const roleRef = useRef(roleByProjectId)
   const conflictRef = useRef(conflictByProjectId)
   const syncInFlightRef = useRef(false)
   const lastSyncedUpdatedAtRef = useRef<Map<string, number>>(new Map())
@@ -115,8 +176,9 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
     projectsRef.current = projects
     userRef.current = user
     remoteVersionRef.current = remoteVersionByProjectId
+    roleRef.current = roleByProjectId
     conflictRef.current = conflictByProjectId
-  }, [projects, user, remoteVersionByProjectId, conflictByProjectId])
+  }, [projects, user, remoteVersionByProjectId, roleByProjectId, conflictByProjectId])
 
   // Check session on startup (offline-first: never crash on 404 or network failure)
   useEffect(() => {
@@ -241,12 +303,34 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
       setSyncStatus('offline')
       return
     }
+    const syncUserId = userRef.current.id
     syncInFlightRef.current = true
     setSyncStatus('syncing')
     setSyncError(null)
 
     try {
-      const remoteProjects = await listCloudProjects()
+      const pendingDeletes = readPendingDeletes(syncUserId)
+      const remainingPending: string[] = []
+      for (const pendingId of pendingDeletes) {
+        try {
+          await deleteCloudProject(pendingId)
+        } catch (error) {
+          if (error instanceof CloudApiError && error.status === 401) {
+            throw error
+          }
+          remainingPending.push(pendingId)
+        }
+      }
+      if (pendingDeletes.length > 0) {
+        writePendingDeletes(syncUserId, remainingPending)
+      }
+      const pendingSet = new Set(remainingPending)
+
+      const fetchedRemoteProjects = await listCloudProjects()
+      const remoteProjects =
+        pendingSet.size > 0
+          ? fetchedRemoteProjects.filter((remote) => !pendingSet.has(remote.id))
+          : fetchedRemoteProjects
       const nextSharing: Record<string, ProjectSharingState> = {}
       const nextVersions: Record<string, number> = {}
       const nextRoles: Record<string, ProjectRole> = {}
@@ -595,6 +679,79 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
     [],
   )
 
+  const cleanupProjectSyncState = useCallback((projectId: string) => {
+    lastSyncedUpdatedAtRef.current.delete(projectId)
+    setSharingByProjectId((prev) => omitKey(prev, projectId))
+    setRemoteVersionByProjectId((prev) => {
+      const next = omitKey(prev, projectId)
+      remoteVersionRef.current = next
+      return next
+    })
+    setRoleByProjectId((prev) => {
+      const next = omitKey(prev, projectId)
+      roleRef.current = next
+      return next
+    })
+    setCollaboratorCountByProjectId((prev) => omitKey(prev, projectId))
+    setOwnerUsernameByProjectId((prev) => omitKey(prev, projectId))
+    setConflictByProjectId((prev) => {
+      const next = omitKey(prev, projectId)
+      conflictRef.current = next
+      return next
+    })
+  }, [])
+
+  const deleteProjectEverywhere = useCallback(
+    async (projectId: string): Promise<{ readonly ok: boolean; readonly error?: string }> => {
+      const target = projectsRef.current[projectId]
+      if (!target) {
+        return { ok: false, error: 'プロジェクトが見つかりません。' }
+      }
+      if (isReadOnly) {
+        return { ok: false, error: '読み取り専用モードのため削除できません。' }
+      }
+
+      const currentUser = userRef.current
+      if (currentUser && roleRef.current[projectId] === 'editor') {
+        if (!isBrowserOnline()) {
+          return { ok: false, error: 'オフライン中はコラボプロジェクトから退出できません。' }
+        }
+        try {
+          await removeProjectCollaborator(projectId, currentUser.id)
+        } catch (error) {
+          return {
+            ok: false,
+            error: error instanceof Error ? error.message : 'プロジェクトからの退出に失敗しました。',
+          }
+        }
+        deleteLocalProject(projectId)
+        cleanupProjectSyncState(projectId)
+        return { ok: true }
+      }
+
+      const deleted = deleteLocalProject(projectId)
+      if (!deleted) {
+        return { ok: false, error: 'プロジェクトを削除できませんでした。' }
+      }
+      cleanupProjectSyncState(projectId)
+
+      if (currentUser && !target.isSeedDemo) {
+        if (!isBrowserOnline()) {
+          addPendingDelete(currentUser.id, projectId)
+          return { ok: true }
+        }
+        try {
+          await deleteCloudProject(projectId)
+          removePendingDelete(currentUser.id, projectId)
+        } catch {
+          addPendingDelete(currentUser.id, projectId)
+        }
+      }
+      return { ok: true }
+    },
+    [cleanupProjectSyncState, deleteLocalProject, isReadOnly],
+  )
+
   const openAuthModal = useCallback(() => setAuthModalOpen(true), [])
   const closeAuthModal = useCallback(() => setAuthModalOpen(false), [])
   const setPublicViewingActive = useCallback((active: boolean) => {
@@ -622,6 +779,7 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
       syncNow,
       updateProjectSharing,
       resolveProjectConflict,
+      deleteProjectEverywhere,
       updateProjectCollabMeta,
       setPublicViewingActive,
     }),
@@ -645,6 +803,7 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
       syncNow,
       updateProjectSharing,
       resolveProjectConflict,
+      deleteProjectEverywhere,
       updateProjectCollabMeta,
       setPublicViewingActive,
     ],

@@ -61,6 +61,27 @@ export interface Clip {
 
 export type AutoPitchScale = 'chromatic' | 'major' | 'minor' | 'minor_pentatonic'
 export type AmpDistortionMode = 'tube' | 'overdrive' | 'fuzz' | 'rectify'
+export type AmpModel =
+  | 'clean_jc'
+  | 'american_twin'
+  | 'vintage_tweed'
+  | 'british_vox'
+  | 'british_plexi'
+  | 'modern_metal'
+  | 'vintage_fuzz'
+  | 'bass_svt'
+  | 'nam_custom'
+export type CabinetModel =
+  | 'off'
+  | '1x12_combo'
+  | '2x12_open'
+  | '4x12_v30'
+  | '4x10_bass'
+  | 'custom_ir'
+export type FxSyncDivision = 'free' | '1/4' | '1/8' | '1/8d' | '1/16'
+export type TremoloWaveform = 'sine' | 'triangle' | 'square'
+export type PhaserStages = 4 | 6 | 8
+export type ReverbMode = 'room' | 'hall' | 'plate' | 'spring' | 'cathedral'
 
 export interface TrackEqParams {
   readonly enabled: boolean
@@ -97,6 +118,90 @@ export interface TrackAmpParams {
   readonly cabSimEnabled?: boolean // default true
   readonly mix?: number // Dry/Wet 0..100 (default 100)
   readonly outputGainDb?: number // free dB (default 0)
+  readonly ampModel?: AmpModel
+  readonly cabinetModel?: CabinetModel
+  readonly bassDb?: number
+  readonly midDb?: number
+  readonly trebleDb?: number
+  readonly namModelId?: string | null
+  readonly namModelName?: string | null
+  readonly customIrId?: string | null
+  readonly customIrName?: string | null
+}
+
+export interface TrackNoiseGateParams {
+  readonly enabled: boolean
+  readonly thresholdDb: number
+  readonly attackMs: number
+  readonly holdMs: number
+  readonly releaseMs: number
+  readonly rangeDb: number
+}
+
+export interface TrackAutoWahParams {
+  readonly enabled: boolean
+  readonly sensitivity: number
+  readonly baseHz: number
+  readonly maxHz: number
+  readonly q: number
+  readonly attackMs: number
+  readonly releaseMs: number
+  readonly mix: number
+}
+
+export interface TrackChorusParams {
+  readonly enabled: boolean
+  readonly rateHz: number
+  readonly depthMs: number
+  readonly delayMs: number
+  readonly mix: number
+}
+
+export interface TrackFlangerParams {
+  readonly enabled: boolean
+  readonly rateHz: number
+  readonly depthMs: number
+  readonly delayMs: number
+  readonly feedback: number
+  readonly mix: number
+}
+
+export interface TrackPhaserParams {
+  readonly enabled: boolean
+  readonly stages: PhaserStages
+  readonly rateHz: number
+  readonly depth: number
+  readonly baseHz: number
+  readonly feedback: number
+  readonly mix: number
+}
+
+export interface TrackTremoloParams {
+  readonly enabled: boolean
+  readonly rateHz: number
+  readonly syncDivision?: FxSyncDivision
+  readonly depth: number
+  readonly waveform: TremoloWaveform
+  readonly stereoPhaseDeg: number
+}
+
+export interface TrackDelayParams {
+  readonly enabled: boolean
+  readonly timeMs: number
+  readonly syncDivision?: FxSyncDivision
+  readonly feedback: number
+  readonly toneHz: number
+  readonly pingPong: boolean
+  readonly mix: number
+}
+
+export interface TrackReverbParams {
+  readonly enabled: boolean
+  readonly mode: ReverbMode
+  readonly preDelayMs: number
+  readonly decaySec: number
+  readonly dampingHz: number
+  readonly mix: number
 }
 
 export interface TrackAutoPitchParams {
@@ -115,7 +220,9 @@ export type AutoPitchTrackStatus =
   | 'unsupported-length'
   | 'error'
 
-/** FX / AutoPitch 設定（M2 Phase 1 で詳細 DSP パラメータを optional 拡張） */
+export type NamTrackStatus = 'idle' | 'loading' | 'active' | 'fallback' | 'error'
+
+/** FX / AutoPitch 設定（M2 Phase 1 + M6 拡張 DSP パラメータを optional 維持） */
 export interface TrackFxSummary {
   readonly fxEnabled: boolean
   readonly autoPitchEnabled: boolean
@@ -123,6 +230,14 @@ export interface TrackFxSummary {
   readonly compressor?: TrackCompressorParams
   readonly amp?: TrackAmpParams
   readonly autoPitch?: TrackAutoPitchParams
+  readonly noiseGate?: TrackNoiseGateParams
+  readonly autoWah?: TrackAutoWahParams
+  readonly chorus?: TrackChorusParams
+  readonly flanger?: TrackFlangerParams
+  readonly phaser?: TrackPhaserParams
+  readonly tremolo?: TrackTremoloParams
+  readonly delay?: TrackDelayParams
+  readonly reverb?: TrackReverbParams
 }
 
 export type AutomationLaneKind = 'volume' | 'pan'
@@ -325,6 +440,9 @@ export interface AudioEnginePort {
   playCountInClick(isAccent: boolean): void
   subscribeAutoPitchStatus(
     listener: (statuses: ReadonlyMap<string, AutoPitchTrackStatus>) => void,
+  ): () => void
+  subscribeNamStatus(
+    listener: (statuses: ReadonlyMap<string, NamTrackStatus>) => void,
   ): () => void
   getCompressorReduction(trackId: string): number
   dispose(): void

@@ -9,12 +9,14 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Trash2,
 } from 'lucide-react'
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { ModalFrame } from '../components/modals/ModalFrame.tsx'
 import { useAuthSync, type SyncStatus } from '../state/authSyncContext.ts'
 import { useProjects } from '../state/projectsContext.ts'
+import type { Project } from '../types/studio.ts'
 import styles from './ProjectsPage.module.css'
 
 function syncStatusText(status: SyncStatus): string {
@@ -51,10 +53,27 @@ export function ProjectsPage() {
     createProject,
     resetSeedDemos,
   } = useProjects()
-  const { user, syncStatus, syncError, openAuthModal, syncNow, logout } = useAuthSync()
+  const {
+    user,
+    syncStatus,
+    syncError,
+    roleByProjectId,
+    openAuthModal,
+    syncNow,
+    logout,
+    deleteProjectEverywhere,
+  } = useAuthSync()
 
   const [resetDialogOpen, setResetDialogOpen] = useState(false)
-  const [resetMessage, setResetMessage] = useState<string | null>(null)
+  const [statusMessage, setStatusMessage] = useState<{
+    readonly kind: 'ok' | 'error'
+    readonly text: string
+  } | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<{
+    readonly project: Project
+    readonly isCollabEditor: boolean
+  } | null>(null)
+  const [deletingProjectId, setDeletingProjectId] = useState<string | null>(null)
 
   const projectList = Object.values(projects).sort((a, b) => b.updatedAt - a.updatedAt)
 
@@ -66,9 +85,36 @@ export function ProjectsPage() {
   const handleConfirmDemoReset = () => {
     resetSeedDemos()
     setResetDialogOpen(false)
-    setResetMessage(
-      'デモを復元しました。作成した曲や複製した曲はそのままです。',
-    )
+    setStatusMessage({
+      kind: 'ok',
+      text: 'デモを復元しました。作成した曲や複製した曲はそのままです。',
+    })
+  }
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || deletingProjectId) {
+      return
+    }
+    const { project, isCollabEditor } = deleteTarget
+    setDeletingProjectId(project.id)
+    const result = await deleteProjectEverywhere(project.id)
+    setDeletingProjectId(null)
+    setDeleteTarget(null)
+
+    if (!result.ok) {
+      setStatusMessage({
+        kind: 'error',
+        text: result.error ?? (isCollabEditor ? '退出に失敗しました。' : '削除に失敗しました。'),
+      })
+      return
+    }
+
+    setStatusMessage({
+      kind: 'ok',
+      text: isCollabEditor
+        ? `「${project.title}」から退出しました。`
+        : `「${project.title}」を削除しました。`,
+    })
   }
 
   return (
@@ -150,9 +196,15 @@ export function ProjectsPage() {
         </div>
       </div>
 
-      {resetMessage && (
-        <p className={styles.statusBanner} role="status" aria-live="polite">
-          {resetMessage}
+      {statusMessage && (
+        <p
+          className={
+            statusMessage.kind === 'error' ? styles.errorBanner : styles.statusBanner
+          }
+          role={statusMessage.kind === 'error' ? 'alert' : 'status'}
+          aria-live="polite"
+        >
+          {statusMessage.text}
         </p>
       )}
 
@@ -187,44 +239,68 @@ export function ProjectsPage() {
         </section>
       ) : (
         <ul className={styles.list} aria-label="ローカルプロジェクト一覧">
-          {projectList.map((project) => (
-            <li key={project.id} className={styles.listItem}>
-              <Link to={`/studio/${project.id}`} className={styles.rowLink}>
-                <span className={styles.cover} aria-hidden="true">
-                  {project.tracks.slice(0, 5).map((track) => (
-                    <span key={track.id} style={{ background: track.color }} />
-                  ))}
-                </span>
-                <div className={styles.rowMain}>
-                  <div className={styles.rowTitleLine}>
-                    <span className={styles.projectTitle}>{project.title}</span>
-                    {project.isSeedDemo && (
-                      <span className={styles.originLabel}>デモ</span>
-                    )}
-                  </div>
+          {projectList.map((project) => {
+            const isCollabEditor = Boolean(user && roleByProjectId[project.id] === 'editor')
+            const actionLabel = isCollabEditor
+              ? `「${project.title}」から退出`
+              : `「${project.title}」を削除`
 
-                  <div className={`${styles.rowMeta} tabular-nums`}>
-                    <span>{project.bpm} BPM</span>
-                    <span>{project.tracks.length} トラック</span>
-                    <span>更新 {formatUpdatedAt(project.updatedAt)}</span>
-                    {project.forkedFromTitle && (
-                      <span className={styles.forkOrigin}>
-                        <GitFork size={12} aria-hidden="true" />
-                        <span>Fork 元: {project.forkedFromTitle}</span>
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                <div className={styles.rowRight}>
-                  <span className={styles.storageLabel}>
-                    {user && !project.isSeedDemo ? syncStatusText(syncStatus) : 'ローカル保存'}
+            return (
+              <li key={project.id} className={styles.listItem}>
+                <Link to={`/studio/${project.id}`} className={styles.rowLink}>
+                  <span className={styles.cover} aria-hidden="true">
+                    {project.tracks.slice(0, 5).map((track) => (
+                      <span key={track.id} style={{ background: track.color }} />
+                    ))}
                   </span>
-                  <ChevronRight size={16} aria-hidden="true" className={styles.chevron} />
-                </div>
-              </Link>
-            </li>
-          ))}
+                  <div className={styles.rowMain}>
+                    <div className={styles.rowTitleLine}>
+                      <span className={styles.projectTitle}>{project.title}</span>
+                      {project.isSeedDemo && (
+                        <span className={styles.originLabel}>デモ</span>
+                      )}
+                      {isCollabEditor && (
+                        <span className={styles.originLabel}>コラボ参加中</span>
+                      )}
+                    </div>
+
+                    <div className={`${styles.rowMeta} tabular-nums`}>
+                      <span>{project.bpm} BPM</span>
+                      <span>{project.tracks.length} トラック</span>
+                      <span>更新 {formatUpdatedAt(project.updatedAt)}</span>
+                      {project.forkedFromTitle && (
+                        <span className={styles.forkOrigin}>
+                          <GitFork size={12} aria-hidden="true" />
+                          <span>Fork 元: {project.forkedFromTitle}</span>
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className={styles.rowRight}>
+                    <span className={styles.storageLabel}>
+                      {user && !project.isSeedDemo ? syncStatusText(syncStatus) : 'ローカル保存'}
+                    </span>
+                    <ChevronRight size={16} aria-hidden="true" className={styles.chevron} />
+                  </div>
+                </Link>
+                <button
+                  type="button"
+                  className={styles.rowActionBtn}
+                  aria-label={actionLabel}
+                  title={isCollabEditor ? '退出' : '削除'}
+                  disabled={isReadOnly || deletingProjectId === project.id}
+                  onClick={() => setDeleteTarget({ project, isCollabEditor })}
+                >
+                  {isCollabEditor ? (
+                    <LogOut size={16} aria-hidden="true" />
+                  ) : (
+                    <Trash2 size={16} aria-hidden="true" />
+                  )}
+                </button>
+              </li>
+            )
+          })}
         </ul>
       )}
 
@@ -258,6 +334,58 @@ export function ProjectsPage() {
             </button>
           </div>
         </div>
+      </ModalFrame>
+
+      <ModalFrame
+        open={deleteTarget !== null}
+        title={deleteTarget?.isCollabEditor ? 'プロジェクトから退出' : 'プロジェクトを削除'}
+        onClose={() => {
+          if (!deletingProjectId) {
+            setDeleteTarget(null)
+          }
+        }}
+      >
+        {deleteTarget && (
+          <div className={styles.dialogBody}>
+            <p className={styles.dialogText}>
+              {deleteTarget.isCollabEditor
+                ? `「${deleteTarget.project.title}」から退出しますか？`
+                : `「${deleteTarget.project.title}」を削除しますか？`}
+            </p>
+            <p className={styles.dialogSubText}>
+              {deleteTarget.isCollabEditor
+                ? '自分のアカウントから退出するだけで、オーナーや他のメンバーのプロジェクトは削除されません。'
+                : deleteTarget.project.isSeedDemo
+                  ? '初期デモは「デモを復元」からいつでも元の状態に戻せます。'
+                  : user
+                    ? 'このブラウザとクラウドの両方から削除されます。オフライン時は次回オンライン復帰時にクラウドへ反映されます。'
+                    : 'このブラウザに保存されているプロジェクトデータが削除されます。'}
+            </p>
+            <div className={styles.dialogActions}>
+              <button
+                type="button"
+                className={styles.secondaryBtn}
+                disabled={deletingProjectId !== null}
+                onClick={() => setDeleteTarget(null)}
+              >
+                キャンセル
+              </button>
+              <button
+                type="button"
+                className={styles.dangerBtn}
+                disabled={deletingProjectId !== null}
+                onClick={() => void handleConfirmDelete()}
+              >
+                {deleteTarget.isCollabEditor ? (
+                  <LogOut size={15} aria-hidden="true" />
+                ) : (
+                  <Trash2 size={15} aria-hidden="true" />
+                )}
+                <span>{deleteTarget.isCollabEditor ? '退出する' : '削除する'}</span>
+              </button>
+            </div>
+          </div>
+        )}
       </ModalFrame>
     </main>
   )

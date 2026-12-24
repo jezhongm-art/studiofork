@@ -52,6 +52,10 @@ export type ProjectAction =
       readonly seedProjects: Record<string, Project>
     }
   | {
+      readonly type: 'DELETE_PROJECT'
+      readonly projectId: string
+    }
+  | {
       readonly type: 'ADD_TRACK'
       readonly projectId: string
       readonly track: Track
@@ -313,6 +317,18 @@ export function projectReducer(
           ...preserved,
           ...action.seedProjects,
         },
+      }
+    }
+
+    case 'DELETE_PROJECT': {
+      if (!(action.projectId in state.projects)) {
+        return state
+      }
+      const nextProjects = { ...state.projects }
+      delete nextProjects[action.projectId]
+      return {
+        ...state,
+        projects: nextProjects,
       }
     }
 

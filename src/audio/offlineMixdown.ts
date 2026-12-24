@@ -14,31 +14,26 @@ import {
   synthesizeAutoPitch,
 } from '../domain/autoPitchDsp.ts'
 import {
-  AMP_CAB_Q,
-  AMP_DC_BLOCK_HZ,
-  AMP_HPF_HZ,
-  AMP_HPF_Q,
   clampFilterHz,
-  COMP_MAX_KNEE_DB,
   COMP_MAX_RATIO,
   COMP_MAX_THRESHOLD_DB,
-  COMP_MIN_KNEE_DB,
   COMP_MIN_RATIO,
   COMP_MIN_THRESHOLD_DB,
-  computeAmpMakeupGain,
-  computeAmpPreGain,
-  computeCompressorEffectiveMakeupGain,
-  createGuitarAmpCurve,
   dbToLinearGain,
-  EQ_HPF_LPF_Q,
   isAmpActive,
-  isCompressorActive,
-  isEqActive,
   resolveTrackAmpParams,
   resolveTrackAutoPitchParams,
-  resolveTrackCompressorParams,
-  resolveTrackEqParams,
 } from '../domain/fx.ts'
+import { isAutoWahActive, isNoiseGateActive } from '../domain/fxExtended.ts'
+import { getFxAsset } from '../storage/fxAssetStore.ts'
+import {
+  buildTrackFxChain,
+  decodeAndCacheCustomIr,
+  disposeFxChain,
+  ensureFxDynamicsWorklet,
+  type FxChainHandle,
+} from './fxGraphBuilder.ts'
+import { createNamAudioNode, type NamNodeHandle } from './namRuntime.ts'
 import {
   clampBpm,
   getEffectiveClipDurationTicks,
@@ -125,137 +120,9 @@ function buildTrackChain(
   masterGain: GainNode,
   bpm: number,
   endTick: Tick,
-): GainNode {
-  const fxInput = ctx.createGain()
-  fxInput.gain.setValueAtTime(1, 0)
-  let head: AudioNode = fxInput
-  const sr = ctx.sampleRate
-
-  if (isEqActive(track.fx)) {
-    const eq = resolveTrackEqParams(track.fx)
-    if (eq.hpfEnabled) {
-      const hpf = ctx.createBiquadFilter()
-      hpf.type = 'highpass'
-      hpf.frequency.setValueAtTime(clampFilterHz(eq.hpfHz, sr), 0)
-      hpf.Q.setValueAtTime(EQ_HPF_LPF_Q, 0)
-      head.connect(hpf)
-      head = hpf
-    }
-
-    const low = ctx.createBiquadFilter()
-    low.type = 'lowshelf'
-    low.frequency.setValueAtTime(clampFilterHz(eq.lowHz, sr), 0)
-    low.gain.setValueAtTime(eq.lowDb, 0)
-
-    const mid = ctx.createBiquadFilter()
-    mid.type = 'peaking'
-    mid.frequency.setValueAtTime(clampFilterHz(eq.midHz, sr), 0)
-    mid.Q.setValueAtTime(eq.midQ, 0)
-    mid.gain.setValueAtTime(eq.midDb, 0)
-
-    const high = ctx.createBiquadFilter()
-    high.type = 'highshelf'
-    high.frequency.setValueAtTime(clampFilterHz(eq.highHz, sr), 0)
-    high.gain.setValueAtTime(eq.highDb, 0)
-
-    head.connect(low)
-    low.connect(mid)
-    mid.connect(high)
-    head = high
-
-    if (eq.lpfEnabled) {
-      const lpf = ctx.createBiquadFilter()
-      lpf.type = 'lowpass'
-      lpf.frequency.setValueAtTime(clampFilterHz(eq.lpfHz, sr), 0)
-      lpf.Q.setValueAtTime(EQ_HPF_LPF_Q, 0)
-      head.connect(lpf)
-      head = lpf
-    }
-  }
-
-  if (isCompressorActive(track.fx)) {
-    const c = resolveTrackCompressorParams(track.fx)
-    const comp = ctx.createDynamicsCompressor()
-    comp.threshold.setValueAtTime(
-      Math.min(COMP_MAX_THRESHOLD_DB, Math.max(COMP_MIN_THRESHOLD_DB, c.thresholdDb)),
-      0,
-    )
-    comp.ratio.setValueAtTime(
-      Math.min(COMP_MAX_RATIO, Math.max(COMP_MIN_RATIO, c.ratio)),
-      0,
-    )
-    comp.knee.setValueAtTime(
-      Math.min(COMP_MAX_KNEE_DB, Math.max(COMP_MIN_KNEE_DB, c.kneeDb)),
-      0,
-    )
-    comp.attack.setValueAtTime(Math.min(1, Math.max(0, c.attackMs / 1000)), 0)
-    comp.release.setValueAtTime(Math.min(1, Math.max(0, c.releaseMs / 1000)), 0)
-
-    const makeup = ctx.createGain()
-    makeup.gain.setValueAtTime(computeCompressorEffectiveMakeupGain(c), 0)
-
-    head.connect(comp)
-    comp.connect(makeup)
-    head = makeup
-  }
-
-  if (isAmpActive(track.fx)) {
-    const a = resolveTrackAmpParams(track.fx)
-    const wetRatio = Math.min(1, Math.max(0, a.mix / 100))
-
-    const dryGain = ctx.createGain()
-    dryGain.gain.setValueAtTime(1 - wetRatio, 0)
-
-    const hpf = ctx.createBiquadFilter()
-    hpf.type = 'highpass'
-    hpf.frequency.setValueAtTime(clampFilterHz(AMP_HPF_HZ, sr), 0)
-    hpf.Q.setValueAtTime(AMP_HPF_Q, 0)
-
-    const preGain = ctx.createGain()
-    preGain.gain.setValueAtTime(computeAmpPreGain(a.drive), 0)
-
-    const shaper = ctx.createWaveShaper()
-    shaper.curve = createGuitarAmpCurve(a.drive, a.mode)
-    shaper.oversample = '2x'
-
-    const dcBlock = ctx.createBiquadFilter()
-    dcBlock.type = 'highpass'
-    dcBlock.frequency.setValueAtTime(clampFilterHz(AMP_DC_BLOCK_HZ, sr), 0)
-    dcBlock.Q.setValueAtTime(AMP_HPF_Q, 0)
-
-    const makeup = ctx.createGain()
-    makeup.gain.setValueAtTime(computeAmpMakeupGain(a.drive), 0)
-
-    const wetGain = ctx.createGain()
-    wetGain.gain.setValueAtTime(wetRatio, 0)
-
-    const outputGain = ctx.createGain()
-    outputGain.gain.setValueAtTime(dbToLinearGain(a.outputGainDb), 0)
-
-    head.connect(dryGain)
-    dryGain.connect(outputGain)
-
-    head.connect(hpf)
-    hpf.connect(preGain)
-    preGain.connect(shaper)
-    shaper.connect(dcBlock)
-
-    if (a.cabSimEnabled) {
-      const cab = ctx.createBiquadFilter()
-      cab.type = 'lowpass'
-      cab.frequency.setValueAtTime(clampFilterHz(a.toneHz, sr), 0)
-      cab.Q.setValueAtTime(AMP_CAB_Q, 0)
-      dcBlock.connect(cab)
-      cab.connect(makeup)
-    } else {
-      dcBlock.connect(makeup)
-    }
-
-    makeup.connect(wetGain)
-    wetGain.connect(outputGain)
-    head = outputGain
-  }
-
+  namNodeHandle: NamNodeHandle | null,
+  customCabinetIrBuffer: AudioBuffer | null,
+): { readonly input: GainNode; readonly fxChain: FxChainHandle } {
   const segment = [{ startTick: 0, endTick, baseOffsetTicks: 0 }]
 
   const autoGain = ctx.createGain()
@@ -285,12 +152,16 @@ function buildTrackChain(
     panner.pan.setValueAtTime(track.pan, 0)
   }
 
-  head.connect(autoGain)
+  const fxChain = buildTrackFxChain(ctx, track.fx, bpm, autoGain, {
+    startTime: 0,
+    namNodeHandle,
+    customCabinetIrBuffer,
+  })
   autoGain.connect(gain)
   gain.connect(panner)
   panner.connect(masterGain)
 
-  return fxInput
+  return { input: fxChain.branchGain, fxChain }
 }
 
 function getOrComputeAutoPitchBuffer(
@@ -432,114 +303,164 @@ export async function renderProjectMixdown({
   limiter.connect(offlineCtx.destination)
 
   const audibleTracks = project.tracks.filter((track) => isTrackAudible(track, project.tracks))
+  const needsDynamicsWorklet = audibleTracks.some(
+    (track) => isNoiseGateActive(track.fx) || isAutoWahActive(track.fx),
+  )
+  if (needsDynamicsWorklet) {
+    await ensureFxDynamicsWorklet(offlineCtx)
+    throwIfAborted(signal)
+  }
   const trackMap = new Map<string, Track>()
   const trackInputs = new Map<string, GainNode>()
-  for (const track of audibleTracks) {
-    trackMap.set(track.id, track)
-    trackInputs.set(track.id, buildTrackChain(offlineCtx, track, masterGain, bpm, endTick))
-  }
+  const builtFxChains: FxChainHandle[] = []
 
-  // Disable loop wrapping for linear offline mixdown
-  const linearProject: Project = {
-    ...project,
-    loop: { ...project.loop, enabled: false },
-  }
-  const events = collectScheduledEvents(linearProject, 0, endTick, {
-    bpm,
-    metronomeEnabled: false,
-    isRecording: false,
-    includeMidClipAudio: false,
-  })
+  try {
+    for (const track of audibleTracks) {
+      throwIfAborted(signal)
+      let customIrBuf: AudioBuffer | null = null
+      let namHandle: NamNodeHandle | null = null
 
-  // Preload audio buffers before scheduling
-  const audioEvents: AudioScheduledEvent[] = []
-  const uniqueAssetIds = new Set<string>()
-  for (const event of events) {
-    if (event.kind === 'audio') {
-      audioEvents.push(event)
-      uniqueAssetIds.add(event.assetId)
+      if (isAmpActive(track.fx)) {
+        const amp = resolveTrackAmpParams(track.fx)
+        if (amp.cabSimEnabled && amp.cabinetModel === 'custom_ir' && amp.customIrId) {
+          const irRecord = await getFxAsset(amp.customIrId)
+          if (irRecord) {
+            customIrBuf = await decodeAndCacheCustomIr(offlineCtx, amp.customIrId, irRecord.data)
+          }
+          throwIfAborted(signal)
+        }
+        if (amp.ampModel === 'nam_custom' && amp.namModelId) {
+          const namRecord = await getFxAsset(amp.namModelId)
+          if (namRecord) {
+            namHandle = await createNamAudioNode(offlineCtx, namRecord.data, amp.namModelId)
+          }
+          if (signal?.aborted) {
+            namHandle?.dispose()
+            throw createAbortError()
+          }
+        }
+      }
+
+      trackMap.set(track.id, track)
+      const built = buildTrackChain(
+        offlineCtx,
+        track,
+        masterGain,
+        bpm,
+        endTick,
+        namHandle,
+        customIrBuf,
+      )
+      trackInputs.set(track.id, built.input)
+      builtFxChains.push(built.fxChain)
     }
-  }
 
-  const loadedBuffers = new Map<string, AudioBuffer>()
-  for (const assetId of uniqueAssetIds) {
+    // Disable loop wrapping for linear offline mixdown
+    const linearProject: Project = {
+      ...project,
+      loop: { ...project.loop, enabled: false },
+    }
+    const events = collectScheduledEvents(linearProject, 0, endTick, {
+      bpm,
+      metronomeEnabled: false,
+      isRecording: false,
+      includeMidClipAudio: false,
+    })
+
+    // Preload audio buffers before scheduling
+    const audioEvents: AudioScheduledEvent[] = []
+    const uniqueAssetIds = new Set<string>()
+    for (const event of events) {
+      if (event.kind === 'audio') {
+        audioEvents.push(event)
+        uniqueAssetIds.add(event.assetId)
+      }
+    }
+
+    const loadedBuffers = new Map<string, AudioBuffer>()
+    for (const assetId of uniqueAssetIds) {
+      throwIfAborted(signal)
+      const buffer = await assetStore.getAudioBuffer(assetId, offlineCtx)
+      if (buffer) {
+        loadedBuffers.set(assetId, buffer)
+      }
+    }
+
     throwIfAborted(signal)
-    const buffer = await assetStore.getAudioBuffer(assetId, offlineCtx)
-    if (buffer) {
-      loadedBuffers.set(assetId, buffer)
-    }
-  }
 
-  throwIfAborted(signal)
-
-  // Schedule drum and MIDI events
-  for (const event of events) {
-    const input = event.kind === 'metronome' ? undefined : trackInputs.get(event.trackId)
-    if (!input) {
-      continue
+    // Schedule drum and MIDI events
+    for (const event of events) {
+      const input = event.kind === 'metronome' ? undefined : trackInputs.get(event.trackId)
+      if (!input) {
+        continue
+      }
+      const when = Math.max(0, ticksToSeconds(event.offsetTicks, bpm))
+      if (event.kind === 'drum') {
+        scheduleDrumRow(offlineCtx, input, when, event.rowId, event.rowLabel)
+      } else if (event.kind === 'midi') {
+        const durationSec = Math.max(0.02, ticksToSeconds(event.durationTicks, bpm))
+        scheduleSynthNote(offlineCtx, input, when, event.pitch, durationSec, event.velocity)
+      }
     }
-    const when = Math.max(0, ticksToSeconds(event.offsetTicks, bpm))
-    if (event.kind === 'drum') {
-      scheduleDrumRow(offlineCtx, input, when, event.rowId, event.rowLabel)
-    } else if (event.kind === 'midi') {
-      const durationSec = Math.max(0.02, ticksToSeconds(event.durationTicks, bpm))
-      scheduleSynthNote(offlineCtx, input, when, event.pitch, durationSec, event.velocity)
-    }
-  }
 
-  // Schedule audio events (with optional offline AutoPitch and dry fallback)
-  const autoPitchCache = new Map<string, AudioBuffer>()
-  for (const event of audioEvents) {
+    // Schedule audio events (with optional offline AutoPitch and dry fallback)
+    const autoPitchCache = new Map<string, AudioBuffer>()
+    for (const event of audioEvents) {
+      throwIfAborted(signal)
+      const input = trackInputs.get(event.trackId)
+      const track = trackMap.get(event.trackId)
+      const dryBuffer = loadedBuffers.get(event.assetId)
+      if (!input || !track || !dryBuffer) {
+        continue
+      }
+
+      const playbackBuffer = getOrComputeAutoPitchBuffer(
+        offlineCtx,
+        track,
+        event.assetId,
+        dryBuffer,
+        autoPitchCache,
+      )
+      if (track.fx.autoPitchEnabled) {
+        await new Promise<void>((resolve) => {
+          globalThis.setTimeout(resolve, 0)
+        })
+      }
+
+      const when = Math.max(0, ticksToSeconds(event.offsetTicks, bpm))
+      const safePlaybackRate = Math.max(0.25, Math.min(4.0, event.playbackRate))
+      const offsetSec = Math.max(0, event.audioOffsetSec)
+      const maxAvailableSourceSec = Math.max(0, playbackBuffer.duration - offsetSec)
+      const playDurSec = Math.min(event.remainingDurationSec, maxAvailableSourceSec / safePlaybackRate)
+      if (playDurSec <= 0.01) {
+        continue
+      }
+
+      const source = offlineCtx.createBufferSource()
+      source.buffer = playbackBuffer
+      source.playbackRate.setValueAtTime(safePlaybackRate, when)
+      source.connect(input)
+      source.start(when, offsetSec, playDurSec)
+    }
+
     throwIfAborted(signal)
-    const input = trackInputs.get(event.trackId)
-    const track = trackMap.get(event.trackId)
-    const dryBuffer = loadedBuffers.get(event.assetId)
-    if (!input || !track || !dryBuffer) {
-      continue
+    onPhase?.('rendering')
+
+    const rendered = await offlineCtx.startRendering()
+    throwIfAborted(signal)
+
+    const left = rendered.getChannelData(0).slice()
+    const right = rendered.numberOfChannels > 1 ? rendered.getChannelData(1).slice() : left.slice()
+
+    return {
+      left,
+      right,
+      sampleRate: rendered.sampleRate,
+      durationSec: rendered.duration,
     }
-
-    const playbackBuffer = getOrComputeAutoPitchBuffer(
-      offlineCtx,
-      track,
-      event.assetId,
-      dryBuffer,
-      autoPitchCache,
-    )
-    if (track.fx.autoPitchEnabled) {
-      await new Promise<void>((resolve) => {
-        globalThis.setTimeout(resolve, 0)
-      })
+  } finally {
+    for (const chain of builtFxChains) {
+      disposeFxChain(chain)
     }
-
-    const when = Math.max(0, ticksToSeconds(event.offsetTicks, bpm))
-    const safePlaybackRate = Math.max(0.25, Math.min(4.0, event.playbackRate))
-    const offsetSec = Math.max(0, event.audioOffsetSec)
-    const maxAvailableSourceSec = Math.max(0, playbackBuffer.duration - offsetSec)
-    const playDurSec = Math.min(event.remainingDurationSec, maxAvailableSourceSec / safePlaybackRate)
-    if (playDurSec <= 0.01) {
-      continue
-    }
-
-    const source = offlineCtx.createBufferSource()
-    source.buffer = playbackBuffer
-    source.playbackRate.setValueAtTime(safePlaybackRate, when)
-    source.connect(input)
-    source.start(when, offsetSec, playDurSec)
-  }
-
-  throwIfAborted(signal)
-  onPhase?.('rendering')
-
-  const rendered = await offlineCtx.startRendering()
-  throwIfAborted(signal)
-
-  const left = rendered.getChannelData(0).slice()
-  const right = rendered.numberOfChannels > 1 ? rendered.getChannelData(1).slice() : left.slice()
-
-  return {
-    left,
-    right,
-    sampleRate: rendered.sampleRate,
-    durationSec: rendered.duration,
   }
 }

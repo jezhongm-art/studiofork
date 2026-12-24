@@ -75,7 +75,8 @@
 }
 
 .primaryBtn,
-.secondaryBtn {
+.secondaryBtn,
+.dangerBtn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -114,8 +115,22 @@
   color: var(--text-primary);
 }
 
+.dangerBtn {
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  background-color: rgba(239, 68, 68, 0.16);
+  color: #fca5a5;
+  font-weight: 600;
+}
+
+.dangerBtn:hover:not(:disabled) {
+  background-color: rgba(239, 68, 68, 0.28);
+  border-color: rgba(239, 68, 68, 0.65);
+  color: #fee2e2;
+}
+
 .primaryBtn:disabled,
-.secondaryBtn:disabled {
+.secondaryBtn:disabled,
+.dangerBtn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
@@ -127,6 +142,16 @@
   background-color: var(--status-ok-soft);
   border: 1px solid rgba(34, 197, 94, 0.35);
   color: var(--text-primary);
+  font-size: var(--text-sm);
+}
+
+.errorBanner {
+  margin: 0;
+  padding: var(--space-3);
+  border-radius: var(--radius-sm);
+  background-color: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  color: #fca5a5;
   font-size: var(--text-sm);
 }
 
@@ -196,6 +221,13 @@
 .cover span:nth-child(3) { height: 12px; }
 .forkOrigin { overflow-wrap: anywhere; }
 .rowLink { border-radius: var(--radius-md); }
+.listItem {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding-right: var(--space-2);
+}
+
 .listItem + .listItem {
   border-top: 1px solid var(--border-subtle);
 }
@@ -205,9 +237,38 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-4);
+  min-width: 0;
+  flex: 1 1 auto;
   min-height: 88px;
-  padding: var(--space-3) var(--space-4);
+  padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4);
   transition: background-color var(--duration-fast) var(--ease-out);
+}
+
+.rowActionBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background-color: transparent;
+  color: var(--text-muted);
+  transition: background-color var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+
+.rowActionBtn:hover:not(:disabled) {
+  background-color: rgba(239, 68, 68, 0.12);
+  border-color: rgba(239, 68, 68, 0.35);
+  color: #fca5a5;
+}
+
+.rowActionBtn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 .rowLink:hover {
@@ -318,8 +379,12 @@
     grid-template-columns: 1fr 1fr;
   }
 
+  .listItem {
+    padding-right: var(--space-1);
+  }
+
   .rowLink {
-    padding: var(--space-3);
+    padding: var(--space-3) var(--space-2) var(--space-3) var(--space-3);
     gap: var(--space-2);
   }
 

@@ -1,12 +1,53 @@
 import type {
   AmpDistortionMode,
+  AmpModel,
   AutoPitchScale,
+  CabinetModel,
   TrackAmpParams,
   TrackAutoPitchParams,
+  TrackAutoWahParams,
+  TrackChorusParams,
   TrackCompressorParams,
+  TrackDelayParams,
   TrackEqParams,
+  TrackFlangerParams,
   TrackFxSummary,
+  TrackNoiseGateParams,
+  TrackPhaserParams,
+  TrackReverbParams,
+  TrackTremoloParams,
 } from '../types/studio.ts'
+import {
+  DEFAULT_AUTO_WAH_PARAMS,
+  DEFAULT_CHORUS_PARAMS,
+  DEFAULT_DELAY_PARAMS,
+  DEFAULT_FLANGER_PARAMS,
+  DEFAULT_NOISE_GATE_PARAMS,
+  DEFAULT_PHASER_PARAMS,
+  DEFAULT_REVERB_PARAMS,
+  DEFAULT_TREMOLO_PARAMS,
+  isAmpModel,
+  isAutoWahActive,
+  isCabinetModel,
+  isChorusActive,
+  isDelayActive,
+  isFlangerActive,
+  isNoiseGateActive,
+  isPhaserActive,
+  isReverbActive,
+  isTremoloActive,
+  resolveTrackDelayParams,
+  resolveTrackPhaserParams,
+  resolveTrackReverbParams,
+  sanitizeTrackAutoWahParams,
+  sanitizeTrackChorusParams,
+  sanitizeTrackDelayParams,
+  sanitizeTrackFlangerParams,
+  sanitizeTrackNoiseGateParams,
+  sanitizeTrackPhaserParams,
+  sanitizeTrackReverbParams,
+  sanitizeTrackTremoloParams,
+} from './fxExtended.ts'
 
 export const EQ_LOW_HZ = 120 as const
 export const EQ_MID_HZ = 1000 as const
@@ -94,6 +135,15 @@ export interface ResolvedTrackAmpParams {
   readonly cabSimEnabled: boolean
   readonly mix: number
   readonly outputGainDb: number
+  readonly ampModel: AmpModel | undefined
+  readonly cabinetModel: CabinetModel
+  readonly bassDb: number
+  readonly midDb: number
+  readonly trebleDb: number
+  readonly namModelId: string | null
+  readonly namModelName: string | null
+  readonly customIrId: string | null
+  readonly customIrName: string | null
 }
 
 export interface ResolvedTrackAutoPitchParams {
@@ -140,6 +190,15 @@ export const DEFAULT_AMP_PARAMS: ResolvedTrackAmpParams = {
   cabSimEnabled: true,
   mix: 100,
   outputGainDb: 0,
+  ampModel: undefined,
+  cabinetModel: '4x12_v30',
+  bassDb: 0,
+  midDb: 0,
+  trebleDb: 0,
+  namModelId: null,
+  namModelName: null,
+  customIrId: null,
+  customIrName: null,
 }
 
 export const DEFAULT_AUTOPITCH_PARAMS: ResolvedTrackAutoPitchParams = {
@@ -273,15 +332,32 @@ export function resolveTrackAmpParams(fx: TrackFxSummary): ResolvedTrackAmpParam
   }
   const tone = clampOrDefault(amp.tone, 0, 100, DEFAULT_AMP_PARAMS.tone)
   const fallbackToneHz = Math.round(computeAmpCabinetCutoffHz(tone))
+  const cabSimEnabled = amp.cabSimEnabled !== false
+  const resolvedCab: CabinetModel = isCabinetModel(amp.cabinetModel)
+    ? amp.cabinetModel
+    : cabSimEnabled
+      ? '4x12_v30'
+      : 'off'
   return {
     enabled: amp.enabled,
     drive: Math.max(0, finiteOrDefault(amp.drive, DEFAULT_AMP_PARAMS.drive)),
     tone,
     mode: isAmpDistortionMode(amp.mode) ? amp.mode : DEFAULT_AMP_PARAMS.mode,
     toneHz: clampOrDefault(amp.toneHz, MIN_FILTER_HZ, MAX_FILTER_HZ, fallbackToneHz),
-    cabSimEnabled: amp.cabSimEnabled !== false,
+    cabSimEnabled: cabSimEnabled && resolvedCab !== 'off',
     mix: clampOrDefault(amp.mix, 0, 100, DEFAULT_AMP_PARAMS.mix),
     outputGainDb: finiteOrDefault(amp.outputGainDb, DEFAULT_AMP_PARAMS.outputGainDb),
+    ampModel: isAmpModel(amp.ampModel) ? amp.ampModel : undefined,
+    cabinetModel: resolvedCab,
+    bassDb: finiteOrDefault(amp.bassDb, 0),
+    midDb: finiteOrDefault(amp.midDb, 0),
+    trebleDb: finiteOrDefault(amp.trebleDb, 0),
+    namModelId: typeof amp.namModelId === 'string' && amp.namModelId.length > 0 ? amp.namModelId : null,
+    namModelName:
+      typeof amp.namModelName === 'string' && amp.namModelName.length > 0 ? amp.namModelName : null,
+    customIrId: typeof amp.customIrId === 'string' && amp.customIrId.length > 0 ? amp.customIrId : null,
+    customIrName:
+      typeof amp.customIrName === 'string' && amp.customIrName.length > 0 ? amp.customIrName : null,
   }
 }
 
@@ -413,6 +489,15 @@ export function sanitizeTrackAmpParams(raw: unknown): TrackAmpParams | undefined
     cabSimEnabled?: boolean
     mix?: number
     outputGainDb?: number
+    ampModel?: AmpModel
+    cabinetModel?: CabinetModel
+    bassDb?: number
+    midDb?: number
+    trebleDb?: number
+    namModelId?: string | null
+    namModelName?: string | null
+    customIrId?: string | null
+    customIrName?: string | null
   } = {
     enabled: raw.enabled === true,
     drive: round1(Math.max(0, finiteOrDefault(raw.drive, DEFAULT_AMP_PARAMS.drive))),
@@ -434,6 +519,39 @@ export function sanitizeTrackAmpParams(raw: unknown): TrackAmpParams | undefined
   }
   if (raw.outputGainDb !== undefined) {
     result.outputGainDb = round1(finiteOrDefault(raw.outputGainDb, 0))
+  }
+  if (raw.ampModel !== undefined) {
+    if (isAmpModel(raw.ampModel)) {
+      result.ampModel = raw.ampModel
+    }
+  }
+  if (raw.cabinetModel !== undefined) {
+    if (isCabinetModel(raw.cabinetModel)) {
+      result.cabinetModel = raw.cabinetModel
+    }
+  }
+  if (raw.bassDb !== undefined) {
+    result.bassDb = round1(finiteOrDefault(raw.bassDb, 0))
+  }
+  if (raw.midDb !== undefined) {
+    result.midDb = round1(finiteOrDefault(raw.midDb, 0))
+  }
+  if (raw.trebleDb !== undefined) {
+    result.trebleDb = round1(finiteOrDefault(raw.trebleDb, 0))
+  }
+  if (raw.namModelId !== undefined) {
+    result.namModelId = typeof raw.namModelId === 'string' && raw.namModelId.length > 0 ? raw.namModelId : null
+  }
+  if (raw.namModelName !== undefined) {
+    result.namModelName =
+      typeof raw.namModelName === 'string' && raw.namModelName.length > 0 ? raw.namModelName : null
+  }
+  if (raw.customIrId !== undefined) {
+    result.customIrId = typeof raw.customIrId === 'string' && raw.customIrId.length > 0 ? raw.customIrId : null
+  }
+  if (raw.customIrName !== undefined) {
+    result.customIrName =
+      typeof raw.customIrName === 'string' && raw.customIrName.length > 0 ? raw.customIrName : null
   }
   return result
 }
@@ -486,6 +604,14 @@ export function sanitizeTrackFxSummary(raw: unknown): TrackFxSummary {
   const compressor = sanitizeTrackCompressorParams(raw.compressor)
   const amp = sanitizeTrackAmpParams(raw.amp)
   const autoPitch = sanitizeTrackAutoPitchParams(raw.autoPitch)
+  const noiseGate = sanitizeTrackNoiseGateParams(raw.noiseGate)
+  const autoWah = sanitizeTrackAutoWahParams(raw.autoWah)
+  const chorus = sanitizeTrackChorusParams(raw.chorus)
+  const flanger = sanitizeTrackFlangerParams(raw.flanger)
+  const phaser = sanitizeTrackPhaserParams(raw.phaser)
+  const tremolo = sanitizeTrackTremoloParams(raw.tremolo)
+  const delay = sanitizeTrackDelayParams(raw.delay)
+  const reverb = sanitizeTrackReverbParams(raw.reverb)
   return {
     fxEnabled: raw.fxEnabled === true,
     autoPitchEnabled: raw.autoPitchEnabled === true,
@@ -493,6 +619,14 @@ export function sanitizeTrackFxSummary(raw: unknown): TrackFxSummary {
     ...(compressor ? { compressor } : {}),
     ...(amp ? { amp } : {}),
     ...(autoPitch ? { autoPitch } : {}),
+    ...(noiseGate ? { noiseGate } : {}),
+    ...(autoWah ? { autoWah } : {}),
+    ...(chorus ? { chorus } : {}),
+    ...(flanger ? { flanger } : {}),
+    ...(phaser ? { phaser } : {}),
+    ...(tremolo ? { tremolo } : {}),
+    ...(delay ? { delay } : {}),
+    ...(reverb ? { reverb } : {}),
   }
 }
 
@@ -503,6 +637,14 @@ export interface TrackFxPatch {
   readonly compressor?: Partial<TrackCompressorParams>
   readonly amp?: Partial<TrackAmpParams>
   readonly autoPitch?: Partial<TrackAutoPitchParams>
+  readonly noiseGate?: Partial<TrackNoiseGateParams>
+  readonly autoWah?: Partial<TrackAutoWahParams>
+  readonly chorus?: Partial<TrackChorusParams>
+  readonly flanger?: Partial<TrackFlangerParams>
+  readonly phaser?: Partial<TrackPhaserParams>
+  readonly tremolo?: Partial<TrackTremoloParams>
+  readonly delay?: Partial<TrackDelayParams>
+  readonly reverb?: Partial<TrackReverbParams>
 }
 
 export function mergeTrackFxPatch(current: TrackFxSummary, patch: TrackFxPatch): TrackFxSummary {
@@ -536,6 +678,30 @@ export function mergeTrackFxPatch(current: TrackFxSummary, patch: TrackFxPatch):
   const nextAutoPitch = patch.autoPitch
     ? sanitizeTrackAutoPitchParams({ ...baseAutoPitch, ...patch.autoPitch })
     : current.autoPitch
+  const nextNoiseGate = patch.noiseGate
+    ? sanitizeTrackNoiseGateParams({ ...(current.noiseGate ?? DEFAULT_NOISE_GATE_PARAMS), ...patch.noiseGate })
+    : current.noiseGate
+  const nextAutoWah = patch.autoWah
+    ? sanitizeTrackAutoWahParams({ ...(current.autoWah ?? DEFAULT_AUTO_WAH_PARAMS), ...patch.autoWah })
+    : current.autoWah
+  const nextChorus = patch.chorus
+    ? sanitizeTrackChorusParams({ ...(current.chorus ?? DEFAULT_CHORUS_PARAMS), ...patch.chorus })
+    : current.chorus
+  const nextFlanger = patch.flanger
+    ? sanitizeTrackFlangerParams({ ...(current.flanger ?? DEFAULT_FLANGER_PARAMS), ...patch.flanger })
+    : current.flanger
+  const nextPhaser = patch.phaser
+    ? sanitizeTrackPhaserParams({ ...(current.phaser ?? DEFAULT_PHASER_PARAMS), ...patch.phaser })
+    : current.phaser
+  const nextTremolo = patch.tremolo
+    ? sanitizeTrackTremoloParams({ ...(current.tremolo ?? DEFAULT_TREMOLO_PARAMS), ...patch.tremolo })
+    : current.tremolo
+  const nextDelay = patch.delay
+    ? sanitizeTrackDelayParams({ ...(current.delay ?? DEFAULT_DELAY_PARAMS), ...patch.delay })
+    : current.delay
+  const nextReverb = patch.reverb
+    ? sanitizeTrackReverbParams({ ...(current.reverb ?? DEFAULT_REVERB_PARAMS), ...patch.reverb })
+    : current.reverb
 
   return {
     fxEnabled: patch.fxEnabled ?? current.fxEnabled,
@@ -544,6 +710,14 @@ export function mergeTrackFxPatch(current: TrackFxSummary, patch: TrackFxPatch):
     ...(nextComp ? { compressor: nextComp } : {}),
     ...(nextAmp ? { amp: nextAmp } : {}),
     ...(nextAutoPitch ? { autoPitch: nextAutoPitch } : {}),
+    ...(nextNoiseGate ? { noiseGate: nextNoiseGate } : {}),
+    ...(nextAutoWah ? { autoWah: nextAutoWah } : {}),
+    ...(nextChorus ? { chorus: nextChorus } : {}),
+    ...(nextFlanger ? { flanger: nextFlanger } : {}),
+    ...(nextPhaser ? { phaser: nextPhaser } : {}),
+    ...(nextTremolo ? { tremolo: nextTremolo } : {}),
+    ...(nextDelay ? { delay: nextDelay } : {}),
+    ...(nextReverb ? { reverb: nextReverb } : {}),
   }
 }
 
@@ -573,7 +747,19 @@ export function isAmpActive(fx: TrackFxSummary): boolean {
 }
 
 export function isTrackFxNeutral(fx: TrackFxSummary): boolean {
-  return !isEqActive(fx) && !isCompressorActive(fx) && !isAmpActive(fx)
+  return (
+    !isEqActive(fx) &&
+    !isCompressorActive(fx) &&
+    !isAmpActive(fx) &&
+    !isNoiseGateActive(fx) &&
+    !isAutoWahActive(fx) &&
+    !isChorusActive(fx) &&
+    !isFlangerActive(fx) &&
+    !isPhaserActive(fx) &&
+    !isTremoloActive(fx) &&
+    !isDelayActive(fx) &&
+    !isReverbActive(fx)
+  )
 }
 
 export function computeFxTopologyKey(fx: TrackFxSummary): string {
@@ -590,11 +776,37 @@ export function computeFxTopologyKey(fx: TrackFxSummary): string {
     : '0'
   const compPart = compOn ? '1' : '0'
   const ampPart = ampOn
-    ? ampResolved && !ampResolved.cabSimEnabled
-      ? '1(nocab)'
-      : '1'
+    ? ampResolved && (!ampResolved.cabSimEnabled || ampResolved.cabinetModel === 'off')
+      ? ampResolved.ampModel === 'nam_custom'
+        ? `1(nocab,nam:${ampResolved.namModelId ?? 'none'})`
+        : '1(nocab)'
+      : fx.amp?.cabinetModel || ampResolved?.ampModel === 'nam_custom'
+        ? (() => {
+            const cab =
+              ampResolved?.cabinetModel === 'custom_ir'
+                ? `custom_ir:${ampResolved.customIrId ?? 'none'}`
+                : (fx.amp?.cabinetModel ?? ampResolved?.cabinetModel ?? '4x12_v30')
+            const namSuffix =
+              ampResolved?.ampModel === 'nam_custom'
+                ? `,nam:${ampResolved.namModelId ?? 'none'}`
+                : ''
+            return `1(cab:${cab}${namSuffix})`
+          })()
+        : '1'
     : '0'
-  return `${eqPart}:${compPart}:${ampPart}`
+
+  const base = `${eqPart}:${compPart}:${ampPart}`
+  const extParts: string[] = []
+  if (isNoiseGateActive(fx)) extParts.push('ng')
+  if (isAutoWahActive(fx)) extParts.push('aw')
+  if (isPhaserActive(fx)) extParts.push(`ph${resolveTrackPhaserParams(fx).stages}`)
+  if (isFlangerActive(fx)) extParts.push('fl')
+  if (isChorusActive(fx)) extParts.push('ch')
+  if (isTremoloActive(fx)) extParts.push('tr')
+  if (isDelayActive(fx)) extParts.push(resolveTrackDelayParams(fx).pingPong ? 'dl(pp)' : 'dl')
+  if (isReverbActive(fx)) extParts.push(`rv(${resolveTrackReverbParams(fx).mode})`)
+
+  return extParts.length > 0 ? `${base}|${extParts.join('|')}` : base
 }
 
 export function computeCompressorMakeupDb(thresholdDb: number, ratio: number): number {

@@ -301,9 +301,16 @@ export async function cloudForkPublicProject(projectId: string): Promise<{
 }
 
 export async function deleteCloudProject(projectId: string): Promise<void> {
-  await apiJson<{ ok: boolean }>(`/api/projects/${encodeURIComponent(projectId)}`, {
-    method: 'DELETE',
-  })
+  try {
+    await apiJson<{ ok: boolean }>(`/api/projects/${encodeURIComponent(projectId)}`, {
+      method: 'DELETE',
+    })
+  } catch (error) {
+    if (error instanceof CloudApiError && error.status === 404) {
+      return
+    }
+    throw error
+  }
 }
 
 export async function fetchPublicProject(
