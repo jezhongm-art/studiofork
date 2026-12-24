@@ -14,20 +14,22 @@ import {
 } from '../domain/autoPitchDsp.ts'
 import {
   AMP_CAB_Q,
+  AMP_DC_BLOCK_HZ,
   AMP_HPF_HZ,
   AMP_HPF_Q,
-  COMP_ATTACK_SEC,
-  COMP_KNEE_DB,
-  COMP_RELEASE_SEC,
-  computeAmpCabinetCutoffHz,
+  clampFilterHz,
+  COMP_MAX_KNEE_DB,
+  COMP_MAX_RATIO,
+  COMP_MAX_THRESHOLD_DB,
+  COMP_MIN_KNEE_DB,
+  COMP_MIN_RATIO,
+  COMP_MIN_THRESHOLD_DB,
   computeAmpMakeupGain,
   computeAmpPreGain,
-  computeCompressorMakeupGain,
+  computeCompressorEffectiveMakeupGain,
   createGuitarAmpCurve,
-  EQ_HIGH_HZ,
-  EQ_LOW_HZ,
-  EQ_MID_HZ,
-  EQ_MID_Q,
+  dbToLinearGain,
+  EQ_HPF_LPF_Q,
   isAmpActive,
   isCompressorActive,
   isEqActive,
@@ -123,42 +125,70 @@ function buildTrackChain(
   const fxInput = ctx.createGain()
   fxInput.gain.setValueAtTime(1, 0)
   let head: AudioNode = fxInput
+  const sr = ctx.sampleRate
 
   if (isEqActive(track.fx)) {
     const eq = resolveTrackEqParams(track.fx)
+    if (eq.hpfEnabled) {
+      const hpf = ctx.createBiquadFilter()
+      hpf.type = 'highpass'
+      hpf.frequency.setValueAtTime(clampFilterHz(eq.hpfHz, sr), 0)
+      hpf.Q.setValueAtTime(EQ_HPF_LPF_Q, 0)
+      head.connect(hpf)
+      head = hpf
+    }
+
     const low = ctx.createBiquadFilter()
     low.type = 'lowshelf'
-    low.frequency.setValueAtTime(EQ_LOW_HZ, 0)
+    low.frequency.setValueAtTime(clampFilterHz(eq.lowHz, sr), 0)
     low.gain.setValueAtTime(eq.lowDb, 0)
 
     const mid = ctx.createBiquadFilter()
     mid.type = 'peaking'
-    mid.frequency.setValueAtTime(EQ_MID_HZ, 0)
-    mid.Q.setValueAtTime(EQ_MID_Q, 0)
+    mid.frequency.setValueAtTime(clampFilterHz(eq.midHz, sr), 0)
+    mid.Q.setValueAtTime(eq.midQ, 0)
     mid.gain.setValueAtTime(eq.midDb, 0)
 
     const high = ctx.createBiquadFilter()
     high.type = 'highshelf'
-    high.frequency.setValueAtTime(EQ_HIGH_HZ, 0)
+    high.frequency.setValueAtTime(clampFilterHz(eq.highHz, sr), 0)
     high.gain.setValueAtTime(eq.highDb, 0)
 
     head.connect(low)
     low.connect(mid)
     mid.connect(high)
     head = high
+
+    if (eq.lpfEnabled) {
+      const lpf = ctx.createBiquadFilter()
+      lpf.type = 'lowpass'
+      lpf.frequency.setValueAtTime(clampFilterHz(eq.lpfHz, sr), 0)
+      lpf.Q.setValueAtTime(EQ_HPF_LPF_Q, 0)
+      head.connect(lpf)
+      head = lpf
+    }
   }
 
   if (isCompressorActive(track.fx)) {
     const c = resolveTrackCompressorParams(track.fx)
     const comp = ctx.createDynamicsCompressor()
-    comp.threshold.setValueAtTime(c.thresholdDb, 0)
-    comp.ratio.setValueAtTime(c.ratio, 0)
-    comp.knee.setValueAtTime(COMP_KNEE_DB, 0)
-    comp.attack.setValueAtTime(COMP_ATTACK_SEC, 0)
-    comp.release.setValueAtTime(COMP_RELEASE_SEC, 0)
+    comp.threshold.setValueAtTime(
+      Math.min(COMP_MAX_THRESHOLD_DB, Math.max(COMP_MIN_THRESHOLD_DB, c.thresholdDb)),
+      0,
+    )
+    comp.ratio.setValueAtTime(
+      Math.min(COMP_MAX_RATIO, Math.max(COMP_MIN_RATIO, c.ratio)),
+      0,
+    )
+    comp.knee.setValueAtTime(
+      Math.min(COMP_MAX_KNEE_DB, Math.max(COMP_MIN_KNEE_DB, c.kneeDb)),
+      0,
+    )
+    comp.attack.setValueAtTime(Math.min(1, Math.max(0, c.attackMs / 1000)), 0)
+    comp.release.setValueAtTime(Math.min(1, Math.max(0, c.releaseMs / 1000)), 0)
 
     const makeup = ctx.createGain()
-    makeup.gain.setValueAtTime(computeCompressorMakeupGain(c.thresholdDb, c.ratio), 0)
+    makeup.gain.setValueAtTime(computeCompressorEffectiveMakeupGain(c), 0)
 
     head.connect(comp)
     comp.connect(makeup)
@@ -167,32 +197,59 @@ function buildTrackChain(
 
   if (isAmpActive(track.fx)) {
     const a = resolveTrackAmpParams(track.fx)
+    const wetRatio = Math.min(1, Math.max(0, a.mix / 100))
+
+    const dryGain = ctx.createGain()
+    dryGain.gain.setValueAtTime(1 - wetRatio, 0)
+
     const hpf = ctx.createBiquadFilter()
     hpf.type = 'highpass'
-    hpf.frequency.setValueAtTime(AMP_HPF_HZ, 0)
+    hpf.frequency.setValueAtTime(clampFilterHz(AMP_HPF_HZ, sr), 0)
     hpf.Q.setValueAtTime(AMP_HPF_Q, 0)
 
     const preGain = ctx.createGain()
     preGain.gain.setValueAtTime(computeAmpPreGain(a.drive), 0)
 
     const shaper = ctx.createWaveShaper()
-    shaper.curve = createGuitarAmpCurve(a.drive)
+    shaper.curve = createGuitarAmpCurve(a.drive, a.mode)
     shaper.oversample = '2x'
 
-    const cab = ctx.createBiquadFilter()
-    cab.type = 'lowpass'
-    cab.frequency.setValueAtTime(computeAmpCabinetCutoffHz(a.tone), 0)
-    cab.Q.setValueAtTime(AMP_CAB_Q, 0)
+    const dcBlock = ctx.createBiquadFilter()
+    dcBlock.type = 'highpass'
+    dcBlock.frequency.setValueAtTime(clampFilterHz(AMP_DC_BLOCK_HZ, sr), 0)
+    dcBlock.Q.setValueAtTime(AMP_HPF_Q, 0)
 
     const makeup = ctx.createGain()
     makeup.gain.setValueAtTime(computeAmpMakeupGain(a.drive), 0)
 
+    const wetGain = ctx.createGain()
+    wetGain.gain.setValueAtTime(wetRatio, 0)
+
+    const outputGain = ctx.createGain()
+    outputGain.gain.setValueAtTime(dbToLinearGain(a.outputGainDb), 0)
+
+    head.connect(dryGain)
+    dryGain.connect(outputGain)
+
     head.connect(hpf)
     hpf.connect(preGain)
     preGain.connect(shaper)
-    shaper.connect(cab)
-    cab.connect(makeup)
-    head = makeup
+    shaper.connect(dcBlock)
+
+    if (a.cabSimEnabled) {
+      const cab = ctx.createBiquadFilter()
+      cab.type = 'lowpass'
+      cab.frequency.setValueAtTime(clampFilterHz(a.toneHz, sr), 0)
+      cab.Q.setValueAtTime(AMP_CAB_Q, 0)
+      dcBlock.connect(cab)
+      cab.connect(makeup)
+    } else {
+      dcBlock.connect(makeup)
+    }
+
+    makeup.connect(wetGain)
+    wetGain.connect(outputGain)
+    head = outputGain
   }
 
   const segment = [{ startTick: 0, endTick, baseOffsetTicks: 0 }]
@@ -242,10 +299,10 @@ function getOrComputeAutoPitchBuffer(
   if (track.kind !== 'audio' || !track.fx.autoPitchEnabled) {
     return dryBuffer
   }
-  if (!isWithinAutoPitchDurationLimit(dryBuffer.duration)) {
+  const params = resolveTrackAutoPitchParams(track.fx)
+  if (!isWithinAutoPitchDurationLimit(dryBuffer.duration, params.bypassDurationLimit)) {
     return dryBuffer
   }
-  const params = resolveTrackAutoPitchParams(track.fx)
   const cacheKey = buildAutoPitchCacheKey(assetId, params, dryBuffer.sampleRate)
   const cached = apCache.get(cacheKey)
   if (cached) {

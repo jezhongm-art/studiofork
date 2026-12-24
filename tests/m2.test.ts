@@ -29,21 +29,28 @@ import {
   type AutoPitchWorkerPort,
 } from '../src/domain/autoPitchDsp.ts'
 import {
+  clampFilterHz,
   computeAmpCabinetCutoffHz,
   computeAmpMakeupGain,
   computeAmpPreGain,
+  computeCompressorEffectiveMakeupGain,
   computeCompressorMakeupDb,
   computeCompressorMakeupGain,
   computeFxTopologyKey,
   createGuitarAmpCurve,
+  dbToLinearGain,
   DEFAULT_AMP_PARAMS,
   DEFAULT_AUTOPITCH_PARAMS,
   DEFAULT_COMP_PARAMS,
   DEFAULT_EQ_PARAMS,
   isTrackFxNeutral,
   mergeTrackFxPatch,
+  resolveTrackAmpParams,
+  resolveTrackCompressorParams,
+  resolveTrackEqParams,
   sanitizeTrackFxSummary,
 } from '../src/domain/fx.ts'
+import { forkProject } from '../src/domain/fork.ts'
 import {
   createMidiRecordingSession,
   deleteMidiNoteInClip,
@@ -187,20 +194,96 @@ describe('fx domain (M2 Phase 1)', () => {
     const sanitized = sanitizeTrackFxSummary({
       fxEnabled: true,
       autoPitchEnabled: 'yes',
-      eq: { enabled: true, lowDb: 99, midDb: Number.NaN, highDb: -50 },
-      compressor: { enabled: true, thresholdDb: -100, ratio: 99 },
-      amp: { enabled: 'bad', drive: 150, tone: -10 },
-      autoPitch: { key: 14, scale: 'invalid_scale', amount: 120 },
+      eq: {
+        enabled: true,
+        lowDb: 36,
+        midDb: Number.NaN,
+        highDb: -60,
+        lowHz: 80,
+        midHz: 1500,
+        midQ: -2,
+        highHz: 99999,
+        hpfEnabled: true,
+        hpfHz: 0,
+        lpfEnabled: true,
+        lpfHz: 12000,
+      },
+      compressor: {
+        enabled: true,
+        thresholdDb: -120,
+        ratio: 99,
+        attackMs: 12,
+        releaseMs: 250,
+        kneeDb: 80,
+        autoMakeup: false,
+        makeupDb: 18,
+      },
+      amp: {
+        enabled: 'bad',
+        drive: 500,
+        tone: -10,
+        mode: 'fuzz',
+        toneHz: 4200,
+        cabSimEnabled: false,
+        mix: 65,
+        outputGainDb: -6,
+      },
+      autoPitch: {
+        key: 14,
+        scale: 'invalid_scale',
+        amount: 120,
+        pitchShiftSemitones: -12,
+        mix: 75,
+        bypassDurationLimit: true,
+      },
     })
 
     assert.equal(sanitized.fxEnabled, true)
     assert.equal(sanitized.autoPitchEnabled, false)
-    assert.deepEqual(sanitized.eq, { enabled: true, lowDb: 24, midDb: DEFAULT_EQ_PARAMS.midDb, highDb: -24 })
-    assert.deepEqual(sanitized.compressor, { enabled: true, thresholdDb: -60, ratio: 20 })
-    assert.deepEqual(sanitized.amp, { enabled: false, drive: 100, tone: 0 })
-    assert.deepEqual(sanitized.autoPitch, { key: 2, scale: DEFAULT_AUTOPITCH_PARAMS.scale, amount: 100 })
+    assert.deepEqual(sanitized.eq, {
+      enabled: true,
+      lowDb: 36,
+      midDb: DEFAULT_EQ_PARAMS.midDb,
+      highDb: -60,
+      lowHz: 80,
+      midHz: 1500,
+      midQ: 0.01,
+      highHz: 22000,
+      hpfEnabled: true,
+      hpfHz: 1,
+      lpfEnabled: true,
+      lpfHz: 12000,
+    })
+    assert.deepEqual(sanitized.compressor, {
+      enabled: true,
+      thresholdDb: -100,
+      ratio: 99,
+      attackMs: 12,
+      releaseMs: 250,
+      kneeDb: 40,
+      autoMakeup: false,
+      makeupDb: 18,
+    })
+    assert.deepEqual(sanitized.amp, {
+      enabled: false,
+      drive: 500,
+      tone: 0,
+      mode: 'fuzz',
+      toneHz: 4200,
+      cabSimEnabled: false,
+      mix: 65,
+      outputGainDb: -6,
+    })
+    assert.deepEqual(sanitized.autoPitch, {
+      key: 2,
+      scale: DEFAULT_AUTOPITCH_PARAMS.scale,
+      amount: 100,
+      pitchShiftSemitones: -12,
+      mix: 75,
+      bypassDurationLimit: true,
+    })
 
-    // Backward compat: existing M1/Phase1 values inside old [-12,+12] / [-48,0] / [1,12] remain unchanged
+    // Backward compat: existing M1/Phase1 values without new optional fields remain clean and resolve defaults
     const legacy = sanitizeTrackFxSummary({
       fxEnabled: true,
       autoPitchEnabled: false,
@@ -209,19 +292,96 @@ describe('fx domain (M2 Phase 1)', () => {
     })
     assert.deepEqual(legacy.eq, { enabled: true, lowDb: 6, midDb: -3, highDb: 12 })
     assert.deepEqual(legacy.compressor, { enabled: true, thresholdDb: -18, ratio: 4 })
+    assert.equal(resolveTrackEqParams(legacy).midQ, 1)
+    assert.equal(resolveTrackCompressorParams(legacy).autoMakeup, true)
+    assert.equal(resolveTrackAmpParams(legacy).cabSimEnabled, true)
 
     const fallback = sanitizeTrackFxSummary(null)
     assert.deepEqual(fallback, { fxEnabled: false, autoPitchEnabled: false })
 
     const merged = mergeTrackFxPatch(
       { fxEnabled: true, autoPitchEnabled: false },
-      { eq: { enabled: true, lowDb: 18 }, autoPitch: { scale: 'minor', key: 9 } },
+      { eq: { enabled: true, lowDb: 36 }, autoPitch: { scale: 'minor', key: 9, pitchShiftSemitones: 7 } },
     )
-    assert.deepEqual(merged.eq, { enabled: true, lowDb: 18, midDb: 0, highDb: 0 })
-    assert.deepEqual(merged.autoPitch, { key: 9, scale: 'minor', amount: DEFAULT_AUTOPITCH_PARAMS.amount })
+    assert.deepEqual(merged.eq, { enabled: true, lowDb: 36, midDb: 0, highDb: 0 })
+    assert.deepEqual(merged.autoPitch, {
+      key: 9,
+      scale: 'minor',
+      amount: DEFAULT_AUTOPITCH_PARAMS.amount,
+      pitchShiftSemitones: 7,
+    })
     assert.equal(merged.compressor, undefined)
     assert.equal(DEFAULT_COMP_PARAMS.ratio, 4)
     assert.equal(DEFAULT_AMP_PARAMS.drive, 30)
+  })
+
+  it('supports pro distortion modes, >100% drive, HPF/LPF/cabSim topologies, manual makeup, and fork preservation', () => {
+    // High-gain drive > 100% grows continuously and stays finite
+    assert.ok(computeAmpPreGain(400) > computeAmpPreGain(100))
+    assert.ok(computeAmpPreGain(1000) > computeAmpPreGain(400))
+    assert.equal(Number.isFinite(computeAmpPreGain(10000)), true)
+    assert.ok(computeAmpMakeupGain(400) >= 0.15)
+
+    // All 4 amp distortion modes produce bounded finite curves with near-zero center crossing
+    for (const mode of ['tube', 'overdrive', 'fuzz', 'rectify'] as const) {
+      const curve = createGuitarAmpCurve(400, mode)
+      assert.equal(curve.length, 2048)
+      for (let i = 0; i < curve.length; i++) {
+        assert.equal(Number.isFinite(curve[i]), true)
+        assert.ok(curve[i] >= -1 && curve[i] <= 1)
+      }
+      // WebAudio WaveShaper x=0 interpolates midway between index 1023 and 1024
+      assert.ok(Math.abs((curve[1023] + curve[1024]) / 2) < 0.08)
+    }
+
+    // Nyquist guard for filter frequency
+    assert.ok(clampFilterHz(25000, 44100) < 22050)
+    assert.equal(clampFilterHz(-50, 44100), 1)
+
+    // HPF/LPF activate EQ even when band gains are 0 dB, and cabSim OFF changes amp topology
+    const hpfOnly: TrackFxSummary = {
+      fxEnabled: true,
+      autoPitchEnabled: false,
+      eq: { enabled: true, lowDb: 0, midDb: 0, highDb: 0, hpfEnabled: true, hpfHz: 100 },
+      amp: { enabled: true, drive: 400, tone: 50, mode: 'fuzz', cabSimEnabled: false },
+    }
+    assert.equal(isTrackFxNeutral(hpfOnly), false)
+    assert.equal(computeFxTopologyKey(hpfOnly), '1(h1l0):0:1(nocab)')
+
+    // Manual compressor makeup bypasses auto-makeup calculation
+    const manualComp = resolveTrackCompressorParams({
+      fxEnabled: true,
+      autoPitchEnabled: false,
+      compressor: { enabled: true, thresholdDb: -24, ratio: 4, autoMakeup: false, makeupDb: 12 },
+    })
+    assert.ok(Math.abs(computeCompressorEffectiveMakeupGain(manualComp) - dbToLinearGain(12)) < 1e-6)
+
+    // Fork preserves all extended FX & AutoPitch fields cleanly
+    const seed = createSeedProjects(1_700_000_000_000)[SEED_DEMO_IDS[0]]
+    const customized = {
+      ...seed,
+      tracks: seed.tracks.map((t, idx) =>
+        idx === 0
+          ? {
+              ...t,
+              fx: {
+                ...hpfOnly,
+                autoPitchEnabled: true,
+                autoPitch: {
+                  key: 4,
+                  scale: 'minor' as const,
+                  amount: 80,
+                  pitchShiftSemitones: 12,
+                  mix: 60,
+                  bypassDurationLimit: true,
+                },
+              },
+            }
+          : t,
+      ),
+    }
+    const forked = forkProject(customized, 1_700_000_005_000)
+    assert.deepEqual(forked.tracks[0].fx, customized.tracks[0].fx)
   })
 })
 
@@ -251,15 +411,24 @@ describe('autoPitchDsp domain (M2 Phase 1)', () => {
     assert.equal(snapMidiPitchToScale(69, 0, 'minor_pentatonic'), 70) // A -> Bb (dist 1 vs G dist 2)
   })
 
-  it('checks duration limit and cache key format', () => {
+  it('checks duration limit, bypassDurationLimit, and cache key format', () => {
     assert.equal(MAX_AUTOPITCH_DURATION_SEC, 90)
     assert.equal(isWithinAutoPitchDurationLimit(90), true)
     assert.equal(isWithinAutoPitchDurationLimit(90.01), false)
+    assert.equal(isWithinAutoPitchDurationLimit(180, true), true)
     assert.equal(isWithinAutoPitchDurationLimit(0), false)
+    assert.equal(isWithinAutoPitchDurationLimit(0, true), false)
     assert.equal(isWithinAutoPitchDurationLimit(Number.NaN), false)
 
     const key = buildAutoPitchCacheKey('asset:demo:mg-vocal-02', { key: 0, scale: 'minor', amount: 80 }, 44100)
     assert.equal(key, 'asset:demo:mg-vocal-02|0|minor|80|44100')
+
+    const shiftedKey = buildAutoPitchCacheKey(
+      'asset:demo:mg-vocal-02',
+      { key: 0, scale: 'minor', amount: 80, pitchShiftSemitones: 12, mix: 50 },
+      44100,
+    )
+    assert.equal(shiftedKey, 'asset:demo:mg-vocal-02|0|minor|80|44100|s12|m50')
   })
 
   it('tracks monophonic sine F0 accurately and converges pitch with TD-PSOLA', () => {
@@ -286,9 +455,31 @@ describe('autoPitchDsp domain (M2 Phase 1)', () => {
     const errorCents = Math.abs(hzToMidi(outHz) - 69) * 100
     assert.ok(errorCents < 15, `expected near 440Hz, got ${outHz}Hz (${errorCents.toFixed(1)} cents)`)
 
-    // amount=0 must return bit-exact dry copy
+    // amount=0 and pitchShift=0 must return bit-exact dry copy
     const dryCopy = synthesizeAutoPitch(input, analysis, { key: 0, scale: 'chromatic', amount: 0 })
     assert.equal(dryCopy[1234], input[1234])
+
+    // Manual pitchShiftSemitones (+7 fifth) works even when scale amount=0
+    const shifted = synthesizeAutoPitch(input, analysis, {
+      key: 0,
+      scale: 'chromatic',
+      amount: 0,
+      pitchShiftSemitones: 7,
+      mix: 100,
+    })
+    const shiftAna = analyzeMonophonicPitch(shifted.subarray(midStart, midEnd), sr)
+    const shiftHz = medianPositive(shiftAna.f0Hz, shiftAna.clarity)
+    assert.ok(Math.abs(hzToMidi(shiftHz) - (69.4 + 7)) < 0.35, `shiftedHz=${shiftHz}`)
+
+    // mix=0 returns bit-exact dry copy even with amount=100 & pitchShift=12
+    const dryMix = synthesizeAutoPitch(input, analysis, {
+      key: 0,
+      scale: 'chromatic',
+      amount: 100,
+      pitchShiftSemitones: 12,
+      mix: 0,
+    })
+    assert.equal(dryMix[1234], input[1234])
     assert.equal(AUTOPITCH_MAX_SHIFT_SEMITONES, 6)
   })
 
@@ -414,6 +605,20 @@ describe('autoPitchDsp domain (M2 Phase 1)', () => {
     assert.equal(results[1]?.status, 'ready')
     assert.equal(results[1]?.hasOut, true)
     assert.equal(controller.getStatus('t2'), 'ready')
+
+    // >90s clip WITH bypassDurationLimit=true IS accepted and dispatched to worker
+    const bypassKey = controller.enqueue({
+      trackId: 't3',
+      assetId: 'asset:long-forced',
+      durationSec: 125,
+      sampleRate: 48000,
+      params: { key: 0, scale: 'chromatic', amount: 50, bypassDurationLimit: true },
+      getSamplesCopy: () => new Float32Array(8),
+      onComplete: (key, out, status) => results.push({ key, status, hasOut: out !== null }),
+    })
+    assert.ok(bypassKey !== null)
+    assert.equal(sent.length, 3)
+    assert.equal(sent[2]?.assetId, 'asset:long-forced')
   })
 })
 

@@ -758,17 +758,17 @@ describe('M2 Phase 1: FX reducer, fork deep copy, and backward-compatible saniti
       trackId,
       patch: {
         fxEnabled: true,
-        eq: { enabled: true, lowDb: 30, midDb: -3 },
-        compressor: { enabled: true, thresholdDb: -24, ratio: 30 },
-        amp: { enabled: true, drive: 75, tone: 150 },
+        eq: { enabled: true, lowDb: 36, midDb: -3 },
+        compressor: { enabled: true, thresholdDb: -24, ratio: 0.5 },
+        amp: { enabled: true, drive: 400, tone: 150 },
         autoPitch: { key: 9, scale: 'minor', amount: 95 },
       },
       now: now + 100,
     })
     const fx = state.projects[base.id].tracks[2].fx
-    assert.deepEqual(fx.eq, { enabled: true, lowDb: 24, midDb: -3, highDb: 0 })
-    assert.deepEqual(fx.compressor, { enabled: true, thresholdDb: -24, ratio: 20 })
-    assert.deepEqual(fx.amp, { enabled: true, drive: 75, tone: 100 })
+    assert.deepEqual(fx.eq, { enabled: true, lowDb: 36, midDb: -3, highDb: 0 })
+    assert.deepEqual(fx.compressor, { enabled: true, thresholdDb: -24, ratio: 1 })
+    assert.deepEqual(fx.amp, { enabled: true, drive: 400, tone: 100 })
     assert.deepEqual(fx.autoPitch, { key: 9, scale: 'minor', amount: 95 })
   })
 
@@ -834,7 +834,7 @@ describe('M2 Phase 1: FX reducer, fork deep copy, and backward-compatible saniti
     assert.equal(loaded.status, 'ok')
     assert.equal(mem.map.has(CORRUPT_BACKUP_KEY), false)
     const fx = loaded.projects[base.id].tracks[2].fx
-    assert.deepEqual(fx.eq, { enabled: true, lowDb: 24, midDb: 0, highDb: -2 })
+    assert.deepEqual(fx.eq, { enabled: true, lowDb: 99, midDb: 0, highDb: -2 })
     assert.deepEqual(fx.autoPitch, { key: 1, scale: 'chromatic', amount: 100 })
   })
 })

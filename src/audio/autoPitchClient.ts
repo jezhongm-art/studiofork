@@ -177,7 +177,7 @@ export function createAutoPitchClient(options: AutoPitchClientOptions = {}): Aut
         debounceTimers.delete(pairKey)
       }
 
-      if (!isWithinAutoPitchDurationLimit(sourceBuffer.duration)) {
+      if (!isWithinAutoPitchDurationLimit(sourceBuffer.duration, params.bypassDurationLimit === true)) {
         return controller.enqueue({
           trackId,
           assetId,

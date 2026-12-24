@@ -43,6 +43,7 @@ export interface StudioSessionContextValue {
   readonly triggerKeyNoteOff: (noteId: string) => void
   readonly triggerPad: (padIndex: number, velocity?: number) => void
   readonly getAssetPeaks: (assetId: string | null) => AssetPeaksResult
+  readonly getCompressorReduction: (trackId: string) => number
   readonly autoPitchStatusByTrack: Readonly<Record<string, AutoPitchTrackStatus>>
   readonly openTrackFx: (trackId: string) => void
   readonly openTrackAutomation: (trackId: string, lane?: AutomationLaneKind) => void

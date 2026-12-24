@@ -47,11 +47,32 @@ export function buildAutoPitchCacheKey(
   params: TrackAutoPitchParams,
   sampleRate: number,
 ): string {
-  return `${assetId}|${params.key}|${params.scale}|${params.amount}|${sampleRate}`
+  const shift =
+    typeof params.pitchShiftSemitones === 'number' && Number.isFinite(params.pitchShiftSemitones)
+      ? Math.round(params.pitchShiftSemitones * 10) / 10
+      : 0
+  const mix =
+    typeof params.mix === 'number' && Number.isFinite(params.mix)
+      ? Math.round(Math.min(100, Math.max(0, params.mix)))
+      : 100
+  const base = `${assetId}|${params.key}|${params.scale}|${params.amount}|${sampleRate}`
+  if (shift === 0 && mix === 100) {
+    return base
+  }
+  return `${base}|s${shift}|m${mix}`
 }
 
-export function isWithinAutoPitchDurationLimit(durationSec: number): boolean {
-  return Number.isFinite(durationSec) && durationSec > 0 && durationSec <= MAX_AUTOPITCH_DURATION_SEC
+export function isWithinAutoPitchDurationLimit(
+  durationSec: number,
+  bypassDurationLimit = false,
+): boolean {
+  if (!Number.isFinite(durationSec) || durationSec <= 0) {
+    return false
+  }
+  if (bypassDurationLimit) {
+    return true
+  }
+  return durationSec <= MAX_AUTOPITCH_DURATION_SEC
 }
 
 export function computeAnalysisDecimation(sampleRate: number): number {
@@ -371,7 +392,15 @@ export function synthesizeAutoPitch(
   }
 
   const amount = Math.max(0, Math.min(100, params.amount))
-  if (amount <= 0 || analysis.pitchMarks.length < 2) {
+  const manualShift =
+    typeof params.pitchShiftSemitones === 'number' && Number.isFinite(params.pitchShiftSemitones)
+      ? Math.max(-48, Math.min(48, params.pitchShiftSemitones))
+      : 0
+  const userMix =
+    typeof params.mix === 'number' && Number.isFinite(params.mix)
+      ? Math.max(0, Math.min(100, params.mix)) / 100
+      : 1
+  if ((amount <= 0 && manualShift === 0) || userMix <= 0 || analysis.pitchMarks.length < 2) {
     out.set(samples)
     return out
   }
@@ -397,23 +426,28 @@ export function synthesizeAutoPitch(
       continue
     }
 
-    const midi = hzToMidi(f0)
-    const snappedMidi = snapMidiPitchToScale(midi, params.key, params.scale)
-    const rawShift = snappedMidi - midi
-    const clampedShift = Math.max(
-      -AUTOPITCH_MAX_SHIFT_SEMITONES,
-      Math.min(AUTOPITCH_MAX_SHIFT_SEMITONES, rawShift),
-    )
+    if (amount > 0) {
+      const midi = hzToMidi(f0)
+      const snappedMidi = snapMidiPitchToScale(midi, params.key, params.scale)
+      const rawShift = snappedMidi - midi
+      const clampedShift = Math.max(
+        -AUTOPITCH_MAX_SHIFT_SEMITONES,
+        Math.min(AUTOPITCH_MAX_SHIFT_SEMITONES, rawShift),
+      )
 
-    if (isHardTune) {
-      smoothedShift = clampedShift
-    } else if (!hasVoicedPrev) {
-      smoothedShift = clampedShift * strength
+      if (isHardTune) {
+        smoothedShift = clampedShift
+      } else if (!hasVoicedPrev) {
+        smoothedShift = clampedShift * strength
+      } else {
+        smoothedShift = smoothedShift + (clampedShift * strength - smoothedShift) * emaAlpha
+      }
     } else {
-      smoothedShift = smoothedShift + (clampedShift * strength - smoothedShift) * emaAlpha
+      smoothedShift = 0
     }
     hasVoicedPrev = true
-    ratios[i] = Math.pow(2, smoothedShift / 12)
+    const totalShift = Math.max(-48, Math.min(48, smoothedShift + manualShift))
+    ratios[i] = Math.pow(2, totalShift / 12)
   }
 
   // TD-PSOLA overlap-add
@@ -459,7 +493,7 @@ export function synthesizeAutoPitch(
 
     const ratio = ratios[frameIdx]
     const analysisPeriod = sr / f0
-    const synPeriod = Math.max(8, analysisPeriod / ratio)
+    const synPeriod = Math.max(4, analysisPeriod / ratio)
     const halfWin = Math.max(8, Math.round(analysisPeriod))
     const winLen = halfWin * 2
 
@@ -512,7 +546,8 @@ export function synthesizeAutoPitch(
     } else if (wetMix > targetMix) {
       wetMix = Math.max(targetMix, wetMix - fadeStep)
     }
-    out[i] = samples[i] * (1 - wetMix) + wet[i] * wetMix
+    const effWet = wetMix * userMix
+    out[i] = samples[i] * (1 - effWet) + wet[i] * effWet
   }
 
   return out
@@ -744,7 +779,7 @@ export function createAutoPitchQueueController(options: {
 
   return {
     enqueue(request: AutoPitchJobRequest): string | null {
-      if (!isWithinAutoPitchDurationLimit(request.durationSec)) {
+      if (!isWithinAutoPitchDurationLimit(request.durationSec, request.params.bypassDurationLimit === true)) {
         setStatus(request.trackId, 'unsupported-length')
         options.onLog?.('unsupported-length', {
           trackId: request.trackId,

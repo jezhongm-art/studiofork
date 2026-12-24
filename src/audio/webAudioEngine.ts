@@ -9,21 +9,23 @@ import {
 import { buildAutoPitchCacheKey } from '../domain/autoPitchDsp.ts'
 import {
   AMP_CAB_Q,
+  AMP_DC_BLOCK_HZ,
   AMP_HPF_HZ,
   AMP_HPF_Q,
-  COMP_ATTACK_SEC,
-  COMP_KNEE_DB,
-  COMP_RELEASE_SEC,
-  computeAmpCabinetCutoffHz,
+  clampFilterHz,
+  COMP_MAX_KNEE_DB,
+  COMP_MAX_RATIO,
+  COMP_MAX_THRESHOLD_DB,
+  COMP_MIN_KNEE_DB,
+  COMP_MIN_RATIO,
+  COMP_MIN_THRESHOLD_DB,
   computeAmpMakeupGain,
   computeAmpPreGain,
-  computeCompressorMakeupGain,
+  computeCompressorEffectiveMakeupGain,
   computeFxTopologyKey,
   createGuitarAmpCurve,
-  EQ_HIGH_HZ,
-  EQ_LOW_HZ,
-  EQ_MID_HZ,
-  EQ_MID_Q,
+  dbToLinearGain,
+  EQ_HPF_LPF_Q,
   isAmpActive,
   isCompressorActive,
   isEqActive,
@@ -88,16 +90,22 @@ interface FxBranch {
   readonly topologyKey: string
   readonly hasComp: boolean
   readonly branchGain: GainNode
+  readonly eqHpf: BiquadFilterNode | null
   readonly eqLow: BiquadFilterNode | null
   readonly eqMid: BiquadFilterNode | null
   readonly eqHigh: BiquadFilterNode | null
+  readonly eqLpf: BiquadFilterNode | null
   readonly comp: DynamicsCompressorNode | null
   readonly compMakeup: GainNode | null
+  readonly ampDryGain: GainNode | null
   readonly ampHpf: BiquadFilterNode | null
   readonly ampPreGain: GainNode | null
   readonly ampShaper: WaveShaperNode | null
+  readonly ampDcBlock: BiquadFilterNode | null
   readonly ampCab: BiquadFilterNode | null
   readonly ampMakeup: GainNode | null
+  readonly ampWetGain: GainNode | null
+  readonly ampOutputGain: GainNode | null
   readonly allNodes: AudioNode[]
 }
 
@@ -287,31 +295,44 @@ export function createWebAudioEngine({
     const ampActive = isAmpActive(fx)
     const topologyKey = computeFxTopologyKey(fx)
     const now = audioCtx.currentTime
+    const sr = audioCtx.sampleRate
 
     const branchGain = audioCtx.createGain()
     branchGain.gain.setValueAtTime(1, now)
     const allNodes: AudioNode[] = [branchGain]
     let head: AudioNode = branchGain
 
+    let eqHpf: BiquadFilterNode | null = null
     let eqLow: BiquadFilterNode | null = null
     let eqMid: BiquadFilterNode | null = null
     let eqHigh: BiquadFilterNode | null = null
+    let eqLpf: BiquadFilterNode | null = null
     if (eqActive) {
       const eq = resolveTrackEqParams(fx)
+      if (eq.hpfEnabled) {
+        eqHpf = audioCtx.createBiquadFilter()
+        eqHpf.type = 'highpass'
+        eqHpf.frequency.setValueAtTime(clampFilterHz(eq.hpfHz, sr), now)
+        eqHpf.Q.setValueAtTime(EQ_HPF_LPF_Q, now)
+        head.connect(eqHpf)
+        head = eqHpf
+        allNodes.push(eqHpf)
+      }
+
       eqLow = audioCtx.createBiquadFilter()
       eqLow.type = 'lowshelf'
-      eqLow.frequency.setValueAtTime(EQ_LOW_HZ, now)
+      eqLow.frequency.setValueAtTime(clampFilterHz(eq.lowHz, sr), now)
       eqLow.gain.setValueAtTime(eq.lowDb, now)
 
       eqMid = audioCtx.createBiquadFilter()
       eqMid.type = 'peaking'
-      eqMid.frequency.setValueAtTime(EQ_MID_HZ, now)
-      eqMid.Q.setValueAtTime(EQ_MID_Q, now)
+      eqMid.frequency.setValueAtTime(clampFilterHz(eq.midHz, sr), now)
+      eqMid.Q.setValueAtTime(eq.midQ, now)
       eqMid.gain.setValueAtTime(eq.midDb, now)
 
       eqHigh = audioCtx.createBiquadFilter()
       eqHigh.type = 'highshelf'
-      eqHigh.frequency.setValueAtTime(EQ_HIGH_HZ, now)
+      eqHigh.frequency.setValueAtTime(clampFilterHz(eq.highHz, sr), now)
       eqHigh.gain.setValueAtTime(eq.highDb, now)
 
       head.connect(eqLow)
@@ -319,6 +340,16 @@ export function createWebAudioEngine({
       eqMid.connect(eqHigh)
       head = eqHigh
       allNodes.push(eqLow, eqMid, eqHigh)
+
+      if (eq.lpfEnabled) {
+        eqLpf = audioCtx.createBiquadFilter()
+        eqLpf.type = 'lowpass'
+        eqLpf.frequency.setValueAtTime(clampFilterHz(eq.lpfHz, sr), now)
+        eqLpf.Q.setValueAtTime(EQ_HPF_LPF_Q, now)
+        head.connect(eqLpf)
+        head = eqLpf
+        allNodes.push(eqLpf)
+      }
     }
 
     let comp: DynamicsCompressorNode | null = null
@@ -326,14 +357,23 @@ export function createWebAudioEngine({
     if (compActive) {
       const c = resolveTrackCompressorParams(fx)
       comp = audioCtx.createDynamicsCompressor()
-      comp.threshold.setValueAtTime(c.thresholdDb, now)
-      comp.ratio.setValueAtTime(c.ratio, now)
-      comp.knee.setValueAtTime(COMP_KNEE_DB, now)
-      comp.attack.setValueAtTime(COMP_ATTACK_SEC, now)
-      comp.release.setValueAtTime(COMP_RELEASE_SEC, now)
+      comp.threshold.setValueAtTime(
+        Math.min(COMP_MAX_THRESHOLD_DB, Math.max(COMP_MIN_THRESHOLD_DB, c.thresholdDb)),
+        now,
+      )
+      comp.ratio.setValueAtTime(
+        Math.min(COMP_MAX_RATIO, Math.max(COMP_MIN_RATIO, c.ratio)),
+        now,
+      )
+      comp.knee.setValueAtTime(
+        Math.min(COMP_MAX_KNEE_DB, Math.max(COMP_MIN_KNEE_DB, c.kneeDb)),
+        now,
+      )
+      comp.attack.setValueAtTime(Math.min(1, Math.max(0, c.attackMs / 1000)), now)
+      comp.release.setValueAtTime(Math.min(1, Math.max(0, c.releaseMs / 1000)), now)
 
       compMakeup = audioCtx.createGain()
-      compMakeup.gain.setValueAtTime(computeCompressorMakeupGain(c.thresholdDb, c.ratio), now)
+      compMakeup.gain.setValueAtTime(computeCompressorEffectiveMakeupGain(c), now)
 
       head.connect(comp)
       comp.connect(compMakeup)
@@ -341,40 +381,81 @@ export function createWebAudioEngine({
       allNodes.push(comp, compMakeup)
     }
 
+    let ampDryGain: GainNode | null = null
     let ampHpf: BiquadFilterNode | null = null
     let ampPreGain: GainNode | null = null
     let ampShaper: WaveShaperNode | null = null
+    let ampDcBlock: BiquadFilterNode | null = null
     let ampCab: BiquadFilterNode | null = null
     let ampMakeup: GainNode | null = null
+    let ampWetGain: GainNode | null = null
+    let ampOutputGain: GainNode | null = null
     if (ampActive) {
       const a = resolveTrackAmpParams(fx)
+      const wetRatio = Math.min(1, Math.max(0, a.mix / 100))
+
+      ampDryGain = audioCtx.createGain()
+      ampDryGain.gain.setValueAtTime(1 - wetRatio, now)
+
       ampHpf = audioCtx.createBiquadFilter()
       ampHpf.type = 'highpass'
-      ampHpf.frequency.setValueAtTime(AMP_HPF_HZ, now)
+      ampHpf.frequency.setValueAtTime(clampFilterHz(AMP_HPF_HZ, sr), now)
       ampHpf.Q.setValueAtTime(AMP_HPF_Q, now)
 
       ampPreGain = audioCtx.createGain()
       ampPreGain.gain.setValueAtTime(computeAmpPreGain(a.drive), now)
 
       ampShaper = audioCtx.createWaveShaper()
-      ampShaper.curve = createGuitarAmpCurve(a.drive)
+      ampShaper.curve = createGuitarAmpCurve(a.drive, a.mode)
       ampShaper.oversample = '2x'
 
-      ampCab = audioCtx.createBiquadFilter()
-      ampCab.type = 'lowpass'
-      ampCab.frequency.setValueAtTime(computeAmpCabinetCutoffHz(a.tone), now)
-      ampCab.Q.setValueAtTime(AMP_CAB_Q, now)
+      ampDcBlock = audioCtx.createBiquadFilter()
+      ampDcBlock.type = 'highpass'
+      ampDcBlock.frequency.setValueAtTime(clampFilterHz(AMP_DC_BLOCK_HZ, sr), now)
+      ampDcBlock.Q.setValueAtTime(AMP_HPF_Q, now)
 
       ampMakeup = audioCtx.createGain()
       ampMakeup.gain.setValueAtTime(computeAmpMakeupGain(a.drive), now)
 
+      ampWetGain = audioCtx.createGain()
+      ampWetGain.gain.setValueAtTime(wetRatio, now)
+
+      ampOutputGain = audioCtx.createGain()
+      ampOutputGain.gain.setValueAtTime(dbToLinearGain(a.outputGainDb), now)
+
+      head.connect(ampDryGain)
+      ampDryGain.connect(ampOutputGain)
+
       head.connect(ampHpf)
       ampHpf.connect(ampPreGain)
       ampPreGain.connect(ampShaper)
-      ampShaper.connect(ampCab)
-      ampCab.connect(ampMakeup)
-      head = ampMakeup
-      allNodes.push(ampHpf, ampPreGain, ampShaper, ampCab, ampMakeup)
+      ampShaper.connect(ampDcBlock)
+
+      if (a.cabSimEnabled) {
+        ampCab = audioCtx.createBiquadFilter()
+        ampCab.type = 'lowpass'
+        ampCab.frequency.setValueAtTime(clampFilterHz(a.toneHz, sr), now)
+        ampCab.Q.setValueAtTime(AMP_CAB_Q, now)
+        ampDcBlock.connect(ampCab)
+        ampCab.connect(ampMakeup)
+        allNodes.push(ampCab)
+      } else {
+        ampDcBlock.connect(ampMakeup)
+      }
+
+      ampMakeup.connect(ampWetGain)
+      ampWetGain.connect(ampOutputGain)
+      head = ampOutputGain
+      allNodes.push(
+        ampDryGain,
+        ampHpf,
+        ampPreGain,
+        ampShaper,
+        ampDcBlock,
+        ampMakeup,
+        ampWetGain,
+        ampOutputGain,
+      )
     }
 
     head.connect(targetOutput)
@@ -383,49 +464,106 @@ export function createWebAudioEngine({
       topologyKey,
       hasComp: compActive,
       branchGain,
+      eqHpf,
       eqLow,
       eqMid,
       eqHigh,
+      eqLpf,
       comp,
       compMakeup,
+      ampDryGain,
       ampHpf,
       ampPreGain,
       ampShaper,
+      ampDcBlock,
       ampCab,
       ampMakeup,
+      ampWetGain,
+      ampOutputGain,
       allNodes,
     }
   }
 
   function updateFxBranchParams(audioCtx: AudioContext, branch: FxBranch, fx: TrackFxSummary): void {
     const now = audioCtx.currentTime
+    const sr = audioCtx.sampleRate
     if (branch.eqLow && branch.eqMid && branch.eqHigh) {
       const eq = resolveTrackEqParams(fx)
+      if (branch.eqHpf) {
+        branch.eqHpf.frequency.setTargetAtTime(clampFilterHz(eq.hpfHz, sr), now, PARAM_TIME_CONSTANT_SEC)
+      }
+      branch.eqLow.frequency.setTargetAtTime(clampFilterHz(eq.lowHz, sr), now, PARAM_TIME_CONSTANT_SEC)
       branch.eqLow.gain.setTargetAtTime(eq.lowDb, now, PARAM_TIME_CONSTANT_SEC)
+      branch.eqMid.frequency.setTargetAtTime(clampFilterHz(eq.midHz, sr), now, PARAM_TIME_CONSTANT_SEC)
+      branch.eqMid.Q.setTargetAtTime(eq.midQ, now, PARAM_TIME_CONSTANT_SEC)
       branch.eqMid.gain.setTargetAtTime(eq.midDb, now, PARAM_TIME_CONSTANT_SEC)
+      branch.eqHigh.frequency.setTargetAtTime(clampFilterHz(eq.highHz, sr), now, PARAM_TIME_CONSTANT_SEC)
       branch.eqHigh.gain.setTargetAtTime(eq.highDb, now, PARAM_TIME_CONSTANT_SEC)
+      if (branch.eqLpf) {
+        branch.eqLpf.frequency.setTargetAtTime(clampFilterHz(eq.lpfHz, sr), now, PARAM_TIME_CONSTANT_SEC)
+      }
     }
     if (branch.comp && branch.compMakeup) {
       const c = resolveTrackCompressorParams(fx)
-      branch.comp.threshold.setTargetAtTime(c.thresholdDb, now, PARAM_TIME_CONSTANT_SEC)
-      branch.comp.ratio.setTargetAtTime(c.ratio, now, PARAM_TIME_CONSTANT_SEC)
+      branch.comp.threshold.setTargetAtTime(
+        Math.min(COMP_MAX_THRESHOLD_DB, Math.max(COMP_MIN_THRESHOLD_DB, c.thresholdDb)),
+        now,
+        PARAM_TIME_CONSTANT_SEC,
+      )
+      branch.comp.ratio.setTargetAtTime(
+        Math.min(COMP_MAX_RATIO, Math.max(COMP_MIN_RATIO, c.ratio)),
+        now,
+        PARAM_TIME_CONSTANT_SEC,
+      )
+      branch.comp.knee.setTargetAtTime(
+        Math.min(COMP_MAX_KNEE_DB, Math.max(COMP_MIN_KNEE_DB, c.kneeDb)),
+        now,
+        PARAM_TIME_CONSTANT_SEC,
+      )
+      branch.comp.attack.setTargetAtTime(
+        Math.min(1, Math.max(0, c.attackMs / 1000)),
+        now,
+        PARAM_TIME_CONSTANT_SEC,
+      )
+      branch.comp.release.setTargetAtTime(
+        Math.min(1, Math.max(0, c.releaseMs / 1000)),
+        now,
+        PARAM_TIME_CONSTANT_SEC,
+      )
       branch.compMakeup.gain.setTargetAtTime(
-        computeCompressorMakeupGain(c.thresholdDb, c.ratio),
+        computeCompressorEffectiveMakeupGain(c),
         now,
         PARAM_TIME_CONSTANT_SEC,
       )
     }
-    if (branch.ampPreGain && branch.ampShaper && branch.ampCab && branch.ampMakeup) {
+    if (
+      branch.ampPreGain &&
+      branch.ampShaper &&
+      branch.ampMakeup &&
+      branch.ampDryGain &&
+      branch.ampWetGain &&
+      branch.ampOutputGain
+    ) {
       const a = resolveTrackAmpParams(fx)
+      const wetRatio = Math.min(1, Math.max(0, a.mix / 100))
       branch.ampPreGain.gain.setTargetAtTime(computeAmpPreGain(a.drive), now, PARAM_TIME_CONSTANT_SEC)
-      branch.ampShaper.curve = createGuitarAmpCurve(a.drive)
-      branch.ampCab.frequency.setTargetAtTime(
-        computeAmpCabinetCutoffHz(a.tone),
+      branch.ampShaper.curve = createGuitarAmpCurve(a.drive, a.mode)
+      if (branch.ampCab) {
+        branch.ampCab.frequency.setTargetAtTime(
+          clampFilterHz(a.toneHz, sr),
+          now,
+          PARAM_TIME_CONSTANT_SEC,
+        )
+      }
+      branch.ampMakeup.gain.setTargetAtTime(
+        computeAmpMakeupGain(a.drive),
         now,
         PARAM_TIME_CONSTANT_SEC,
       )
-      branch.ampMakeup.gain.setTargetAtTime(
-        computeAmpMakeupGain(a.drive),
+      branch.ampDryGain.gain.setTargetAtTime(1 - wetRatio, now, PARAM_TIME_CONSTANT_SEC)
+      branch.ampWetGain.gain.setTargetAtTime(wetRatio, now, PARAM_TIME_CONSTANT_SEC)
+      branch.ampOutputGain.gain.setTargetAtTime(
+        dbToLinearGain(a.outputGainDb),
         now,
         PARAM_TIME_CONSTANT_SEC,
       )
@@ -661,7 +799,7 @@ export function createWebAudioEngine({
     }
     const enabled = track.kind === 'audio' && track.fx.autoPitchEnabled
     const params = resolveTrackAutoPitchParams(track.fx)
-    const paramKey = `${params.key}|${params.scale}|${params.amount}`
+    const paramKey = `${params.key}|${params.scale}|${params.amount}|${params.pitchShiftSemitones}|${params.mix}|${params.bypassDurationLimit ? 1 : 0}`
 
     if (bus.lastAutoPitchEnabled === enabled && bus.lastAutoPitchKey === paramKey) {
       return
@@ -1727,6 +1865,15 @@ export function createWebAudioEngine({
 
     subscribeAutoPitchStatus(listener) {
       return autoPitchClient.subscribeStatus(listener)
+    },
+
+    getCompressorReduction(trackId: string): number {
+      const comp = trackBuses.get(trackId)?.activeBranch.comp
+      if (!comp) {
+        return 0
+      }
+      const value = comp.reduction
+      return Number.isFinite(value) ? value : 0
     },
 
     dispose(): void {

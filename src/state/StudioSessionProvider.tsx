@@ -753,6 +753,11 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
     midiAdapterRef.current?.disconnect()
   }, [])
 
+  const getCompressorReduction = useCallback(
+    (trackId: string) => audioEngine.getCompressorReduction(trackId),
+    [audioEngine],
+  )
+
   // Unmount cleanup: invalidate session generation & synchronously release mic tracks ONLY (never commit async on unmount)
   useEffect(() => {
     const unsubAutoPitch = audioEngine.subscribeAutoPitchStatus((statusMap) => {
@@ -1371,6 +1376,7 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       triggerKeyNoteOff,
       triggerPad,
       getAssetPeaks,
+      getCompressorReduction,
       autoPitchStatusByTrack,
       openTrackFx,
       openTrackAutomation,
@@ -1418,6 +1424,7 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       triggerKeyNoteOff,
       triggerPad,
       getAssetPeaks,
+      getCompressorReduction,
       autoPitchStatusByTrack,
       openTrackFx,
       openTrackAutomation,

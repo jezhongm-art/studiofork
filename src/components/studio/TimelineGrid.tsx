@@ -203,6 +203,8 @@ export function TimelineGrid() {
   const timelineWidthPx = ticksToPx(totalTicks, ui.pxPerBeat)
   const barWidthPx = ui.pxPerBeat * 4
 
+  const hasTracks = project.tracks.length > 0
+
   // Direct DOM ref playhead update on rAF frames and when pxPerBeat changes (0 React re-renders)
   useEffect(() => {
     const updatePosition = (tick: number) => {
@@ -242,7 +244,7 @@ export function TimelineGrid() {
 
     updatePosition(transport.getCurrentTick())
     return transport.subscribeFrame(updatePosition)
-  }, [transport, ui.pxPerBeat, project.bpm])
+  }, [transport, ui.pxPerBeat, project.bpm, hasTracks])
 
   const getTickFromClientX = (clientX: number, free: boolean): number => {
     const rect = rulerCellRef.current?.getBoundingClientRect()
@@ -660,15 +662,21 @@ export function TimelineGrid() {
           )
         })}
 
-        {/* Playhead line overlay across track lanes (stays below sticky track header z=20) */}
-        <div className={styles.playheadOverlay} aria-hidden="true">
+        {/* Playhead line overlay across all track lanes (stays below sticky track header z=20) */}
+        {project.tracks.length > 0 && (
           <div
-            ref={playheadRef}
-            className={styles.playhead}
-            data-recording={isRecording ? 'true' : undefined}
-            data-testid="timeline-playhead"
-          />
-        </div>
+            className={styles.playheadOverlay}
+            style={{ gridRow: `2 / ${project.tracks.length + 2}` }}
+            aria-hidden="true"
+          >
+            <div
+              ref={playheadRef}
+              className={styles.playhead}
+              data-recording={isRecording ? 'true' : undefined}
+              data-testid="timeline-playhead"
+            />
+          </div>
+        )}
       </div>
     </section>
   )

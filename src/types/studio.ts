@@ -60,30 +60,52 @@ export interface Clip {
 }
 
 export type AutoPitchScale = 'chromatic' | 'major' | 'minor' | 'minor_pentatonic'
+export type AmpDistortionMode = 'tube' | 'overdrive' | 'fuzz' | 'rectify'
 
 export interface TrackEqParams {
   readonly enabled: boolean
-  readonly lowDb: number // -24 .. +24 (120Hz Low Shelf)
-  readonly midDb: number // -24 .. +24 (1kHz Peaking, Q=1.0)
-  readonly highDb: number // -24 .. +24 (6kHz High Shelf)
+  readonly lowDb: number // free dB (unrestricted finite)
+  readonly midDb: number // free dB (unrestricted finite)
+  readonly highDb: number // free dB (unrestricted finite)
+  readonly lowHz?: number // default 120 Hz (20..20000)
+  readonly midHz?: number // default 1000 Hz (20..20000)
+  readonly midQ?: number // default 1.0 (> 0)
+  readonly highHz?: number // default 6000 Hz (20..20000)
+  readonly hpfEnabled?: boolean // default false
+  readonly hpfHz?: number // default 80 Hz
+  readonly lpfEnabled?: boolean // default false
+  readonly lpfHz?: number // default 18000 Hz
 }
 
 export interface TrackCompressorParams {
   readonly enabled: boolean
-  readonly thresholdDb: number // -60 .. 0
-  readonly ratio: number // 1 .. 20
+  readonly thresholdDb: number // -100 .. 0
+  readonly ratio: number // >= 1 (clamped to Web Audio node max at audio boundary)
+  readonly kneeDb?: number // 0 .. 40 (default 6)
+  readonly attackMs?: number // 0 .. 1000 ms (default 5)
+  readonly releaseMs?: number // 0 .. 1000 ms (default 150)
+  readonly autoMakeup?: boolean // default true
+  readonly makeupDb?: number // free dB (default 0, used when autoMakeup is false)
 }
 
 export interface TrackAmpParams {
   readonly enabled: boolean
-  readonly drive: number // 0 .. 100
-  readonly tone: number // 0 .. 100
+  readonly drive: number // >= 0 (unrestricted upper bound; 100%+ high-gain/fuzz)
+  readonly tone: number // legacy 0..100 (fallback when toneHz is omitted)
+  readonly mode?: AmpDistortionMode // default 'tube'
+  readonly toneHz?: number // free Hz (20..20000)
+  readonly cabSimEnabled?: boolean // default true
+  readonly mix?: number // Dry/Wet 0..100 (default 100)
+  readonly outputGainDb?: number // free dB (default 0)
 }
 
 export interface TrackAutoPitchParams {
   readonly key: number // 0..11 (C..B, default 0)
   readonly scale: AutoPitchScale // default 'chromatic'
   readonly amount: number // 0..100 (default 50)
+  readonly pitchShiftSemitones?: number // free semitone shift (default 0)
+  readonly mix?: number // Dry/Wet 0..100 (default 100)
+  readonly bypassDurationLimit?: boolean // default false (unlocks 90s limit when true)
 }
 
 export type AutoPitchTrackStatus =
@@ -277,6 +299,7 @@ export interface AudioEnginePort {
   subscribeAutoPitchStatus(
     listener: (statuses: ReadonlyMap<string, AutoPitchTrackStatus>) => void,
   ): () => void
+  getCompressorReduction(trackId: string): number
   dispose(): void
 }
 

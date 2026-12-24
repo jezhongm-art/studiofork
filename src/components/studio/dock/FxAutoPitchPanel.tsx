@@ -1,15 +1,25 @@
-import { AudioLines, SlidersHorizontal } from 'lucide-react'
+import { AudioLines, RotateCcw, SlidersHorizontal } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import { AUTOPITCH_NOTE_NAMES } from '../../../domain/autoPitchDsp.ts'
 import {
+  DEFAULT_AMP_PARAMS,
+  DEFAULT_AUTOPITCH_PARAMS,
+  DEFAULT_COMP_PARAMS,
+  DEFAULT_EQ_PARAMS,
   isTrackFxNeutral,
   resolveTrackAmpParams,
   resolveTrackAutoPitchParams,
   resolveTrackCompressorParams,
   resolveTrackEqParams,
+  type TrackFxPatch,
 } from '../../../domain/fx.ts'
 import { useProjects } from '../../../state/projectsContext.ts'
 import { useStudioSession } from '../../../state/studioSessionContext.ts'
-import type { AutoPitchScale, AutoPitchTrackStatus } from '../../../types/studio.ts'
+import type {
+  AmpDistortionMode,
+  AutoPitchScale,
+  AutoPitchTrackStatus,
+} from '../../../types/studio.ts'
 import styles from './FxAutoPitchPanel.module.css'
 
 const SCALE_OPTIONS: readonly { readonly value: AutoPitchScale; readonly label: string }[] = [
@@ -17,6 +27,131 @@ const SCALE_OPTIONS: readonly { readonly value: AutoPitchScale; readonly label: 
   { value: 'major', label: 'Major' },
   { value: 'minor', label: 'Minor' },
   { value: 'minor_pentatonic', label: 'Minor Pentatonic' },
+]
+
+const AMP_MODE_OPTIONS: readonly { readonly value: AmpDistortionMode; readonly label: string }[] = [
+  { value: 'tube', label: 'Tube' },
+  { value: 'overdrive', label: 'Overdrive' },
+  { value: 'fuzz', label: 'Fuzz' },
+  { value: 'rectify', label: 'Rectify' },
+]
+
+interface FxPreset {
+  readonly id: string
+  readonly label: string
+  readonly patch: TrackFxPatch
+}
+
+const FX_PRESETS: readonly FxPreset[] = [
+  {
+    id: 'flat',
+    label: 'Flat',
+    patch: {
+      fxEnabled: false,
+      eq: { ...DEFAULT_EQ_PARAMS },
+      compressor: { ...DEFAULT_COMP_PARAMS },
+      amp: { ...DEFAULT_AMP_PARAMS },
+    },
+  },
+  {
+    id: 'heavy-distortion',
+    label: 'Heavy Distortion',
+    patch: {
+      fxEnabled: true,
+      eq: {
+        ...DEFAULT_EQ_PARAMS,
+        enabled: true,
+        hpfEnabled: true,
+        hpfHz: 90,
+        lowDb: 3,
+        midDb: -2.5,
+        midHz: 850,
+        midQ: 1.2,
+        highDb: 4,
+        highHz: 5500,
+      },
+      compressor: { ...DEFAULT_COMP_PARAMS, enabled: false },
+      amp: {
+        ...DEFAULT_AMP_PARAMS,
+        enabled: true,
+        mode: 'fuzz',
+        drive: 260,
+        toneHz: 3800,
+        cabSimEnabled: true,
+        mix: 100,
+        outputGainDb: -3,
+      },
+    },
+  },
+  {
+    id: 'radio-lofi',
+    label: 'Radio Lo-Fi',
+    patch: {
+      fxEnabled: true,
+      eq: {
+        ...DEFAULT_EQ_PARAMS,
+        enabled: true,
+        hpfEnabled: true,
+        hpfHz: 450,
+        lpfEnabled: true,
+        lpfHz: 2800,
+        lowDb: -6,
+        midDb: 8,
+        midHz: 1400,
+        midQ: 1.8,
+        highDb: -8,
+      },
+      compressor: {
+        ...DEFAULT_COMP_PARAMS,
+        enabled: true,
+        thresholdDb: -24,
+        ratio: 6,
+        attackMs: 3,
+        releaseMs: 100,
+        kneeDb: 4,
+        autoMakeup: true,
+      },
+      amp: {
+        ...DEFAULT_AMP_PARAMS,
+        enabled: true,
+        mode: 'overdrive',
+        drive: 70,
+        cabSimEnabled: false,
+        mix: 45,
+        outputGainDb: -1,
+      },
+    },
+  },
+  {
+    id: 'punchy-comp',
+    label: 'Punchy Comp',
+    patch: {
+      fxEnabled: true,
+      eq: {
+        ...DEFAULT_EQ_PARAMS,
+        enabled: true,
+        hpfEnabled: true,
+        hpfHz: 40,
+        lowDb: 2.5,
+        lowHz: 100,
+        midDb: 0,
+        highDb: 2,
+        highHz: 8000,
+      },
+      compressor: {
+        ...DEFAULT_COMP_PARAMS,
+        enabled: true,
+        thresholdDb: -22,
+        ratio: 5,
+        attackMs: 12,
+        releaseMs: 90,
+        kneeDb: 4,
+        autoMakeup: false,
+        makeupDb: 4,
+      },
+      amp: { ...DEFAULT_AMP_PARAMS, enabled: false },
+    },
+  },
 ]
 
 function formatAutoPitchStatus(status: AutoPitchTrackStatus | undefined, enabled: boolean): string {
@@ -37,12 +172,138 @@ function formatAutoPitchStatus(status: AutoPitchTrackStatus | undefined, enabled
   }
 }
 
+interface ParamControlProps {
+  readonly label: string
+  readonly value: number
+  readonly sliderMin: number
+  readonly sliderMax: number
+  readonly step: number
+  readonly unit: string
+  readonly ariaLabel: string
+  readonly disabled: boolean
+  readonly muted?: boolean
+  readonly testId?: string
+  readonly onChange: (next: number) => void
+}
+
+function ParamControl({
+  label,
+  value,
+  sliderMin,
+  sliderMax,
+  step,
+  unit,
+  ariaLabel,
+  disabled,
+  muted = false,
+  testId,
+  onChange,
+}: ParamControlProps) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const clampedSliderValue = Math.min(sliderMax, Math.max(sliderMin, value))
+
+  return (
+    <div className={`${styles.paramRow} ${muted ? styles.paramRowMuted : ''}`}>
+      <span className={styles.paramLabel}>{label}</span>
+      <input
+        type="range"
+        min={sliderMin}
+        max={sliderMax}
+        step={step}
+        value={clampedSliderValue}
+        disabled={disabled}
+        className={styles.range}
+        aria-label={`${ariaLabel} スライダー`}
+        onChange={(e) => {
+          setDraft(null)
+          onChange(Number(e.target.value))
+        }}
+      />
+      <div className={styles.numberWrap}>
+        <input
+          type="number"
+          step="any"
+          inputMode="decimal"
+          value={draft ?? String(value)}
+          disabled={disabled}
+          className={`${styles.numberInput} tabular-nums`}
+          aria-label={`${ariaLabel} 数値`}
+          data-testid={testId}
+          onChange={(e) => {
+            const raw = e.target.value
+            setDraft(raw)
+            if (raw !== '' && raw !== '-' && raw !== '.' && raw !== '-.') {
+              const parsed = Number(raw)
+              if (Number.isFinite(parsed)) {
+                onChange(parsed)
+              }
+            }
+          }}
+          onBlur={() => setDraft(null)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.currentTarget.blur()
+            }
+          }}
+        />
+        <span className={styles.unit}>{unit}</span>
+      </div>
+    </div>
+  )
+}
+
 export function FxAutoPitchPanel() {
   const { updateTrackFx, isReadOnly } = useProjects()
-  const { project, ui, autoPitchStatusByTrack, resumeAudio } = useStudioSession()
+  const { project, ui, autoPitchStatusByTrack, getCompressorReduction, resumeAudio } =
+    useStudioSession()
+
+  const grFillRef = useRef<HTMLDivElement>(null)
+  const grTextRef = useRef<HTMLSpanElement>(null)
 
   const selectedTrack =
     project.tracks.find((track) => track.id === ui.selectedTrackId) ?? project.tracks[0] ?? null
+
+  const compMeterActive = Boolean(
+    selectedTrack && selectedTrack.fx.fxEnabled && selectedTrack.fx.compressor?.enabled,
+  )
+  const selectedTrackId = selectedTrack?.id ?? null
+
+  // Direct DOM ref update for realtime Compressor GR meter (0 React re-renders)
+  useEffect(() => {
+    const resetMeter = () => {
+      if (grFillRef.current) {
+        grFillRef.current.style.transform = 'scaleX(0)'
+      }
+      if (grTextRef.current) {
+        grTextRef.current.textContent = '0.0 dB'
+      }
+    }
+
+    if (!compMeterActive || !selectedTrackId) {
+      resetMeter()
+      return undefined
+    }
+
+    let rafId = 0
+    const tick = () => {
+      const reductionDb = getCompressorReduction(selectedTrackId)
+      const clampedDb = Math.min(0, Number.isFinite(reductionDb) ? reductionDb : 0)
+      const fillRatio = Math.min(1, Math.max(0, -clampedDb / 24))
+      if (grFillRef.current) {
+        grFillRef.current.style.transform = `scaleX(${fillRatio})`
+      }
+      if (grTextRef.current) {
+        grTextRef.current.textContent = `${clampedDb.toFixed(1)} dB`
+      }
+      rafId = window.requestAnimationFrame(tick)
+    }
+
+    rafId = window.requestAnimationFrame(tick)
+    return () => {
+      window.cancelAnimationFrame(rafId)
+      resetMeter()
+    }
+  }, [compMeterActive, selectedTrackId, getCompressorReduction])
 
   if (!selectedTrack) {
     return (
@@ -63,7 +324,7 @@ export function FxAutoPitchPanel() {
   const apStatusLabel = formatAutoPitchStatus(apStatus, fx.autoPitchEnabled)
   const controlsDisabled = isReadOnly
 
-  const updateFxWithResume = (patch: Parameters<typeof updateTrackFx>[2]) => {
+  const updateFxWithResume = (patch: TrackFxPatch) => {
     void resumeAudio()
     updateTrackFx(project.id, selectedTrack.id, patch)
   }
@@ -73,7 +334,7 @@ export function FxAutoPitchPanel() {
       <div className={styles.header}>
         <div className={styles.titleRow}>
           <SlidersHorizontal size={15} aria-hidden="true" className={styles.icon} />
-          <span className={styles.title}>FX・AutoPitch</span>
+          <span className={styles.title}>FX・AutoPitch（Pro）</span>
           <span className={styles.trackBadge}>
             <span
               className={styles.trackDot}
@@ -83,6 +344,21 @@ export function FxAutoPitchPanel() {
             <span className={styles.trackName}>{selectedTrack.name}</span>
           </span>
         </div>
+
+        <div className={styles.presetGroup} role="group" aria-label="FX プリセット">
+          {FX_PRESETS.map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              className={styles.presetBtn}
+              disabled={controlsDisabled}
+              onClick={() => updateFxWithResume(preset.patch)}
+            >
+              {preset.label}
+            </button>
+          ))}
+        </div>
+
         <div className={styles.headerRight}>
           <span className={styles.neutralNote}>
             {isNeutral ? 'バイパス（DSP負荷 0）' : 'DSP 稼働中'}
@@ -101,223 +377,472 @@ export function FxAutoPitchPanel() {
       </div>
 
       <div className={styles.grid}>
-        {/* 3-Band EQ */}
+        {/* Parametric 3-Band EQ + HPF/LPF */}
         <section
           className={`${styles.moduleCard} ${!fx.fxEnabled ? styles.moduleBypassed : ''}`}
-          aria-label="3バンド EQ"
+          aria-label="パラメトリック 3バンド EQ"
         >
           <div className={styles.moduleHeader}>
-            <span className={styles.moduleTitle}>3-Band EQ</span>
+            <span className={styles.moduleTitle}>Parametric EQ</span>
+            <div className={styles.moduleHeaderActions}>
+              <button
+                type="button"
+                className={styles.resetBtn}
+                disabled={controlsDisabled}
+                title="EQ パラメータを初期化"
+                aria-label="EQ パラメータを初期化"
+                onClick={() =>
+                  updateFxWithResume({
+                    eq: { ...DEFAULT_EQ_PARAMS, enabled: eq.enabled },
+                  })
+                }
+              >
+                <RotateCcw size={11} aria-hidden="true" />
+                <span>初期化</span>
+              </button>
+              <button
+                type="button"
+                className={`${styles.moduleToggle} ${eq.enabled ? styles.moduleToggleOn : ''}`}
+                aria-pressed={eq.enabled}
+                aria-label="EQ を切替"
+                disabled={controlsDisabled}
+                onClick={() =>
+                  updateFxWithResume({
+                    fxEnabled: fx.fxEnabled || !eq.enabled,
+                    eq: { enabled: !eq.enabled },
+                  })
+                }
+              >
+                {eq.enabled ? 'ON' : 'OFF'}
+              </button>
+            </div>
+          </div>
+
+          <div className={styles.inlineToggleRow}>
             <button
               type="button"
-              className={`${styles.moduleToggle} ${eq.enabled ? styles.moduleToggleOn : ''}`}
-              aria-pressed={eq.enabled}
-              aria-label="EQ を切替"
+              className={`${styles.miniToggle} ${eq.hpfEnabled ? styles.miniToggleOn : ''}`}
+              aria-pressed={eq.hpfEnabled}
               disabled={controlsDisabled}
               onClick={() =>
                 updateFxWithResume({
-                  fxEnabled: fx.fxEnabled || !eq.enabled,
-                  eq: { enabled: !eq.enabled },
+                  fxEnabled: fx.fxEnabled || !eq.hpfEnabled,
+                  eq: { enabled: eq.enabled || !eq.hpfEnabled, hpfEnabled: !eq.hpfEnabled },
                 })
               }
             >
-              {eq.enabled ? 'ON' : 'OFF'}
+              HPF {eq.hpfEnabled ? 'ON' : 'OFF'}
+            </button>
+            <button
+              type="button"
+              className={`${styles.miniToggle} ${eq.lpfEnabled ? styles.miniToggleOn : ''}`}
+              aria-pressed={eq.lpfEnabled}
+              disabled={controlsDisabled}
+              onClick={() =>
+                updateFxWithResume({
+                  fxEnabled: fx.fxEnabled || !eq.lpfEnabled,
+                  eq: { enabled: eq.enabled || !eq.lpfEnabled, lpfEnabled: !eq.lpfEnabled },
+                })
+              }
+            >
+              LPF {eq.lpfEnabled ? 'ON' : 'OFF'}
             </button>
           </div>
-          <label className={styles.sliderRow}>
-            <span className={styles.sliderLabel}>Low 120Hz</span>
-            <input
-              type="range"
-              min={-24}
-              max={24}
-              step={0.5}
-              value={eq.lowDb}
+
+          {eq.hpfEnabled && (
+            <ParamControl
+              label="HPF"
+              value={eq.hpfHz}
+              sliderMin={20}
+              sliderMax={2000}
+              step={5}
+              unit="Hz"
+              ariaLabel="EQ HPF ローカット周波数"
               disabled={controlsDisabled}
-              className={styles.range}
-              aria-label="EQ Low ゲイン"
-              onChange={(e) =>
-                updateFxWithResume({
-                  eq: { lowDb: Number(e.target.value) },
-                })
-              }
+              testId="eq-hpf-hz-input"
+              onChange={(hpfHz) => updateFxWithResume({ eq: { hpfHz } })}
             />
-            <span className={`${styles.sliderValue} tabular-nums`}>
-              {eq.lowDb > 0 ? `+${eq.lowDb.toFixed(1)}` : eq.lowDb.toFixed(1)}dB
-            </span>
-          </label>
-          <label className={styles.sliderRow}>
-            <span className={styles.sliderLabel}>Mid 1kHz</span>
-            <input
-              type="range"
-              min={-24}
-              max={24}
-              step={0.5}
-              value={eq.midDb}
+          )}
+
+          {eq.lpfEnabled && (
+            <ParamControl
+              label="LPF"
+              value={eq.lpfHz}
+              sliderMin={500}
+              sliderMax={20000}
+              step={50}
+              unit="Hz"
+              ariaLabel="EQ LPF ハイカット周波数"
               disabled={controlsDisabled}
-              className={styles.range}
-              aria-label="EQ Mid ゲイン"
-              onChange={(e) =>
-                updateFxWithResume({
-                  eq: { midDb: Number(e.target.value) },
-                })
-              }
+              testId="eq-lpf-hz-input"
+              onChange={(lpfHz) => updateFxWithResume({ eq: { lpfHz } })}
             />
-            <span className={`${styles.sliderValue} tabular-nums`}>
-              {eq.midDb > 0 ? `+${eq.midDb.toFixed(1)}` : eq.midDb.toFixed(1)}dB
-            </span>
-          </label>
-          <label className={styles.sliderRow}>
-            <span className={styles.sliderLabel}>High 6kHz</span>
-            <input
-              type="range"
-              min={-24}
-              max={24}
-              step={0.5}
-              value={eq.highDb}
-              disabled={controlsDisabled}
-              className={styles.range}
-              aria-label="EQ High ゲイン"
-              onChange={(e) =>
-                updateFxWithResume({
-                  eq: { highDb: Number(e.target.value) },
-                })
-              }
-            />
-            <span className={`${styles.sliderValue} tabular-nums`}>
-              {eq.highDb > 0 ? `+${eq.highDb.toFixed(1)}` : eq.highDb.toFixed(1)}dB
-            </span>
-          </label>
+          )}
+
+          <ParamControl
+            label="Low Gain"
+            value={eq.lowDb}
+            sliderMin={-24}
+            sliderMax={24}
+            step={0.5}
+            unit="dB"
+            ariaLabel="EQ Low ゲイン"
+            disabled={controlsDisabled}
+            testId="eq-low-db-input"
+            onChange={(lowDb) => updateFxWithResume({ eq: { lowDb } })}
+          />
+          <ParamControl
+            label="Low Freq"
+            value={eq.lowHz}
+            sliderMin={20}
+            sliderMax={1000}
+            step={5}
+            unit="Hz"
+            ariaLabel="EQ Low 周波数"
+            disabled={controlsDisabled}
+            testId="eq-low-hz-input"
+            onChange={(lowHz) => updateFxWithResume({ eq: { lowHz } })}
+          />
+
+          <ParamControl
+            label="Mid Gain"
+            value={eq.midDb}
+            sliderMin={-24}
+            sliderMax={24}
+            step={0.5}
+            unit="dB"
+            ariaLabel="EQ Mid ゲイン"
+            disabled={controlsDisabled}
+            testId="eq-mid-db-input"
+            onChange={(midDb) => updateFxWithResume({ eq: { midDb } })}
+          />
+          <ParamControl
+            label="Mid Freq"
+            value={eq.midHz}
+            sliderMin={100}
+            sliderMax={10000}
+            step={10}
+            unit="Hz"
+            ariaLabel="EQ Mid 周波数"
+            disabled={controlsDisabled}
+            testId="eq-mid-hz-input"
+            onChange={(midHz) => updateFxWithResume({ eq: { midHz } })}
+          />
+          <ParamControl
+            label="Mid Q"
+            value={eq.midQ}
+            sliderMin={0.2}
+            sliderMax={12}
+            step={0.1}
+            unit="Q"
+            ariaLabel="EQ Mid Q値"
+            disabled={controlsDisabled}
+            testId="eq-mid-q-input"
+            onChange={(midQ) => updateFxWithResume({ eq: { midQ } })}
+          />
+
+          <ParamControl
+            label="High Gain"
+            value={eq.highDb}
+            sliderMin={-24}
+            sliderMax={24}
+            step={0.5}
+            unit="dB"
+            ariaLabel="EQ High ゲイン"
+            disabled={controlsDisabled}
+            testId="eq-high-db-input"
+            onChange={(highDb) => updateFxWithResume({ eq: { highDb } })}
+          />
+          <ParamControl
+            label="High Freq"
+            value={eq.highHz}
+            sliderMin={1000}
+            sliderMax={20000}
+            step={50}
+            unit="Hz"
+            ariaLabel="EQ High 周波数"
+            disabled={controlsDisabled}
+            testId="eq-high-hz-input"
+            onChange={(highHz) => updateFxWithResume({ eq: { highHz } })}
+          />
         </section>
 
-        {/* Compressor */}
+        {/* Pro Compressor */}
         <section
           className={`${styles.moduleCard} ${!fx.fxEnabled ? styles.moduleBypassed : ''}`}
-          aria-label="コンプレッサー"
+          aria-label="プロ コンプレッサー"
         >
           <div className={styles.moduleHeader}>
             <span className={styles.moduleTitle}>Compressor</span>
+            <div className={styles.moduleHeaderActions}>
+              <button
+                type="button"
+                className={styles.resetBtn}
+                disabled={controlsDisabled}
+                title="コンプレッサーを初期化"
+                aria-label="コンプレッサーを初期化"
+                onClick={() =>
+                  updateFxWithResume({
+                    compressor: { ...DEFAULT_COMP_PARAMS, enabled: comp.enabled },
+                  })
+                }
+              >
+                <RotateCcw size={11} aria-hidden="true" />
+                <span>初期化</span>
+              </button>
+              <button
+                type="button"
+                className={`${styles.moduleToggle} ${comp.enabled ? styles.moduleToggleOn : ''}`}
+                aria-pressed={comp.enabled}
+                aria-label="コンプレッサーを切替"
+                disabled={controlsDisabled}
+                onClick={() =>
+                  updateFxWithResume({
+                    fxEnabled: fx.fxEnabled || !comp.enabled,
+                    compressor: { enabled: !comp.enabled },
+                  })
+                }
+              >
+                {comp.enabled ? 'ON' : 'OFF'}
+              </button>
+            </div>
+          </div>
+
+          <div className={styles.grMeterRow} aria-label="ゲインリダクションメーター">
+            <span className={styles.grLabel}>GR</span>
+            <div className={styles.grTrack}>
+              <div ref={grFillRef} className={styles.grFill} />
+            </div>
+            <span
+              ref={grTextRef}
+              className={`${styles.grValue} tabular-nums`}
+              data-testid="comp-gr-value"
+            >
+              0.0 dB
+            </span>
+          </div>
+
+          <ParamControl
+            label="Thresh"
+            value={comp.thresholdDb}
+            sliderMin={-60}
+            sliderMax={0}
+            step={0.5}
+            unit="dB"
+            ariaLabel="コンプレッサー Threshold"
+            disabled={controlsDisabled}
+            testId="comp-threshold-input"
+            onChange={(thresholdDb) => updateFxWithResume({ compressor: { thresholdDb } })}
+          />
+          <ParamControl
+            label="Ratio"
+            value={comp.ratio}
+            sliderMin={1}
+            sliderMax={20}
+            step={0.5}
+            unit=":1"
+            ariaLabel="コンプレッサー Ratio"
+            disabled={controlsDisabled}
+            testId="comp-ratio-input"
+            onChange={(ratio) => updateFxWithResume({ compressor: { ratio } })}
+          />
+          <ParamControl
+            label="Attack"
+            value={comp.attackMs}
+            sliderMin={0}
+            sliderMax={200}
+            step={1}
+            unit="ms"
+            ariaLabel="コンプレッサー Attack"
+            disabled={controlsDisabled}
+            testId="comp-attack-input"
+            onChange={(attackMs) => updateFxWithResume({ compressor: { attackMs } })}
+          />
+          <ParamControl
+            label="Release"
+            value={comp.releaseMs}
+            sliderMin={10}
+            sliderMax={1000}
+            step={5}
+            unit="ms"
+            ariaLabel="コンプレッサー Release"
+            disabled={controlsDisabled}
+            testId="comp-release-input"
+            onChange={(releaseMs) => updateFxWithResume({ compressor: { releaseMs } })}
+          />
+          <ParamControl
+            label="Knee"
+            value={comp.kneeDb}
+            sliderMin={0}
+            sliderMax={40}
+            step={0.5}
+            unit="dB"
+            ariaLabel="コンプレッサー Knee"
+            disabled={controlsDisabled}
+            testId="comp-knee-input"
+            onChange={(kneeDb) => updateFxWithResume({ compressor: { kneeDb } })}
+          />
+
+          <div className={styles.inlineToggleRow}>
+            <span className={styles.subLabel}>Makeup</span>
             <button
               type="button"
-              className={`${styles.moduleToggle} ${comp.enabled ? styles.moduleToggleOn : ''}`}
-              aria-pressed={comp.enabled}
-              aria-label="コンプレッサーを切替"
+              className={`${styles.miniToggle} ${comp.autoMakeup ? styles.miniToggleOn : ''}`}
+              aria-pressed={comp.autoMakeup}
               disabled={controlsDisabled}
               onClick={() =>
-                updateFxWithResume({
-                  fxEnabled: fx.fxEnabled || !comp.enabled,
-                  compressor: { enabled: !comp.enabled },
-                })
+                updateFxWithResume({ compressor: { autoMakeup: !comp.autoMakeup } })
               }
             >
-              {comp.enabled ? 'ON' : 'OFF'}
+              {comp.autoMakeup ? 'Auto ON' : 'Manual'}
             </button>
           </div>
-          <label className={styles.sliderRow}>
-            <span className={styles.sliderLabel}>Threshold</span>
-            <input
-              type="range"
-              min={-60}
-              max={0}
-              step={1}
-              value={comp.thresholdDb}
-              disabled={controlsDisabled}
-              className={styles.range}
-              aria-label="コンプレッサー Threshold"
-              onChange={(e) =>
-                updateFxWithResume({
-                  compressor: { thresholdDb: Number(e.target.value) },
-                })
-              }
-            />
-            <span className={`${styles.sliderValue} tabular-nums`}>{comp.thresholdDb}dB</span>
-          </label>
-          <label className={styles.sliderRow}>
-            <span className={styles.sliderLabel}>Ratio</span>
-            <input
-              type="range"
-              min={1}
-              max={20}
-              step={0.5}
-              value={comp.ratio}
-              disabled={controlsDisabled}
-              className={styles.range}
-              aria-label="コンプレッサー Ratio"
-              onChange={(e) =>
-                updateFxWithResume({
-                  compressor: { ratio: Number(e.target.value) },
-                })
-              }
-            />
-            <span className={`${styles.sliderValue} tabular-nums`}>{comp.ratio.toFixed(1)}:1</span>
-          </label>
-          <p className={styles.moduleHint}>Knee 6dB / Attack 5ms / Release 150ms 固定</p>
+          <ParamControl
+            label="Makeup"
+            value={comp.makeupDb}
+            sliderMin={-24}
+            sliderMax={24}
+            step={0.5}
+            unit="dB"
+            ariaLabel="コンプレッサー 手動 Makeup Gain"
+            disabled={controlsDisabled}
+            muted={comp.autoMakeup}
+            testId="comp-makeup-input"
+            onChange={(makeupDb) =>
+              updateFxWithResume({ compressor: { autoMakeup: false, makeupDb } })
+            }
+          />
         </section>
 
-        {/* Guitar Amp */}
+        {/* Pro Guitar Amp / Distortion */}
         <section
           className={`${styles.moduleCard} ${!fx.fxEnabled ? styles.moduleBypassed : ''}`}
-          aria-label="ギターアンプ"
+          aria-label="ギターアンプ・ディストーション"
         >
           <div className={styles.moduleHeader}>
-            <span className={styles.moduleTitle}>Guitar Amp</span>
-            <button
-              type="button"
-              className={`${styles.moduleToggle} ${amp.enabled ? styles.moduleToggleOn : ''}`}
-              aria-pressed={amp.enabled}
-              aria-label="ギターアンプを切替"
+            <span className={styles.moduleTitle}>Guitar Amp / Dist</span>
+            <div className={styles.moduleHeaderActions}>
+              <button
+                type="button"
+                className={styles.resetBtn}
+                disabled={controlsDisabled}
+                title="ギターアンプを初期化"
+                aria-label="ギターアンプを初期化"
+                onClick={() =>
+                  updateFxWithResume({
+                    amp: { ...DEFAULT_AMP_PARAMS, enabled: amp.enabled },
+                  })
+                }
+              >
+                <RotateCcw size={11} aria-hidden="true" />
+                <span>初期化</span>
+              </button>
+              <button
+                type="button"
+                className={`${styles.moduleToggle} ${amp.enabled ? styles.moduleToggleOn : ''}`}
+                aria-pressed={amp.enabled}
+                aria-label="ギターアンプを切替"
+                disabled={controlsDisabled}
+                onClick={() =>
+                  updateFxWithResume({
+                    fxEnabled: fx.fxEnabled || !amp.enabled,
+                    amp: { enabled: !amp.enabled },
+                  })
+                }
+              >
+                {amp.enabled ? 'ON' : 'OFF'}
+              </button>
+            </div>
+          </div>
+
+          <div className={styles.ampModeRow}>
+            <select
+              className={styles.select}
+              value={amp.mode}
               disabled={controlsDisabled}
-              onClick={() =>
+              aria-label="歪みモード選択"
+              data-testid="amp-mode-select"
+              onChange={(e) =>
                 updateFxWithResume({
-                  fxEnabled: fx.fxEnabled || !amp.enabled,
-                  amp: { enabled: !amp.enabled },
+                  amp: { mode: e.target.value as AmpDistortionMode },
                 })
               }
             >
-              {amp.enabled ? 'ON' : 'OFF'}
+              {AMP_MODE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className={`${styles.miniToggle} ${amp.cabSimEnabled ? styles.miniToggleOn : ''}`}
+              aria-pressed={amp.cabSimEnabled}
+              disabled={controlsDisabled}
+              data-testid="amp-cab-toggle"
+              onClick={() =>
+                updateFxWithResume({ amp: { cabSimEnabled: !amp.cabSimEnabled } })
+              }
+            >
+              Cab {amp.cabSimEnabled ? 'ON' : 'OFF'}
             </button>
           </div>
-          <label className={styles.sliderRow}>
-            <span className={styles.sliderLabel}>Drive</span>
-            <input
-              type="range"
-              min={0}
-              max={100}
-              step={1}
-              value={amp.drive}
-              disabled={controlsDisabled}
-              className={styles.range}
-              aria-label="ギターアンプ Drive"
-              onChange={(e) =>
-                updateFxWithResume({
-                  amp: { drive: Number(e.target.value) },
-                })
-              }
-            />
-            <span className={`${styles.sliderValue} tabular-nums`}>{amp.drive}%</span>
-          </label>
-          <label className={styles.sliderRow}>
-            <span className={styles.sliderLabel}>Tone</span>
-            <input
-              type="range"
-              min={0}
-              max={100}
-              step={1}
-              value={amp.tone}
-              disabled={controlsDisabled}
-              className={styles.range}
-              aria-label="ギターアンプ Tone"
-              onChange={(e) =>
-                updateFxWithResume({
-                  amp: { tone: Number(e.target.value) },
-                })
-              }
-            />
-            <span className={`${styles.sliderValue} tabular-nums`}>{amp.tone}%</span>
-          </label>
-          <p className={styles.moduleHint}>Pre-Gain / 非対称 2x / Cab 500Hz–10kHz</p>
+
+          <ParamControl
+            label="Drive"
+            value={amp.drive}
+            sliderMin={0}
+            sliderMax={300}
+            step={1}
+            unit="%"
+            ariaLabel="ギターアンプ Drive"
+            disabled={controlsDisabled}
+            testId="amp-drive-input"
+            onChange={(drive) => updateFxWithResume({ amp: { drive } })}
+          />
+          <ParamControl
+            label="Tone"
+            value={amp.toneHz}
+            sliderMin={200}
+            sliderMax={16000}
+            step={50}
+            unit="Hz"
+            ariaLabel="ギターアンプ Tone 周波数"
+            disabled={controlsDisabled}
+            muted={!amp.cabSimEnabled}
+            testId="amp-tone-hz-input"
+            onChange={(toneHz) => updateFxWithResume({ amp: { toneHz } })}
+          />
+          <ParamControl
+            label="Mix"
+            value={amp.mix}
+            sliderMin={0}
+            sliderMax={100}
+            step={1}
+            unit="%"
+            ariaLabel="ギターアンプ Dry/Wet Mix"
+            disabled={controlsDisabled}
+            testId="amp-mix-input"
+            onChange={(mix) => updateFxWithResume({ amp: { mix } })}
+          />
+          <ParamControl
+            label="Output"
+            value={amp.outputGainDb}
+            sliderMin={-24}
+            sliderMax={24}
+            step={0.5}
+            unit="dB"
+            ariaLabel="ギターアンプ Output Gain"
+            disabled={controlsDisabled}
+            testId="amp-output-db-input"
+            onChange={(outputGainDb) => updateFxWithResume({ amp: { outputGainDb } })}
+          />
+          <p className={styles.moduleHint}>
+            数値欄で 300% / 500% / 1000% の過激ドライブや Cab OFF 生歪み直出しに対応
+          </p>
         </section>
 
-        {/* AutoPitch */}
+        {/* Pro AutoPitch */}
         <section
           className={`${styles.moduleCard} ${!isAudioTrack ? styles.moduleDisabled : ''}`}
           aria-label="AutoPitch 音程補正"
@@ -346,6 +871,21 @@ export function FxAutoPitchPanel() {
               )}
               <button
                 type="button"
+                className={styles.resetBtn}
+                disabled={controlsDisabled || !isAudioTrack}
+                title="AutoPitch を初期化"
+                aria-label="AutoPitch を初期化"
+                onClick={() =>
+                  updateFxWithResume({
+                    autoPitch: { ...DEFAULT_AUTOPITCH_PARAMS },
+                  })
+                }
+              >
+                <RotateCcw size={11} aria-hidden="true" />
+                <span>初期化</span>
+              </button>
+              <button
+                type="button"
                 className={`${styles.moduleToggle} ${
                   isAudioTrack && fx.autoPitchEnabled ? styles.moduleToggleOn : ''
                 }`}
@@ -361,13 +901,13 @@ export function FxAutoPitchPanel() {
 
           {!isAudioTrack ? (
             <p className={styles.moduleHint}>
-              Audio トラック専用機能です（ボーカル・単音楽器向け／90 秒以内のオーディオクリップに対応）。
+              Audio トラック専用機能です（ボーカル・単音楽器向け／自由なピッチシフト・長尺解除対応）。
             </p>
           ) : (
             <>
               <div className={styles.apSelectRow}>
                 <label className={styles.apField}>
-                  <span className={styles.sliderLabel}>Key</span>
+                  <span className={styles.paramLabel}>Key</span>
                   <select
                     className={styles.select}
                     value={autoPitch.key}
@@ -388,7 +928,7 @@ export function FxAutoPitchPanel() {
                 </label>
 
                 <label className={styles.apField}>
-                  <span className={styles.sliderLabel}>Scale</span>
+                  <span className={styles.paramLabel}>Scale</span>
                   <select
                     className={styles.select}
                     value={autoPitch.scale}
@@ -409,31 +949,59 @@ export function FxAutoPitchPanel() {
                 </label>
               </div>
 
-              <label className={styles.sliderRow}>
-                <span className={styles.sliderLabel}>Amount</span>
+              <ParamControl
+                label="Amount"
+                value={autoPitch.amount}
+                sliderMin={0}
+                sliderMax={100}
+                step={1}
+                unit="%"
+                ariaLabel="AutoPitch 補正強度"
+                disabled={controlsDisabled}
+                testId="ap-amount-input"
+                onChange={(amount) => updateFxWithResume({ autoPitch: { amount } })}
+              />
+              <ParamControl
+                label="Shift"
+                value={autoPitch.pitchShiftSemitones}
+                sliderMin={-24}
+                sliderMax={24}
+                step={1}
+                unit="st"
+                ariaLabel="AutoPitch ピッチシフト（半音）"
+                disabled={controlsDisabled}
+                testId="ap-shift-input"
+                onChange={(pitchShiftSemitones) =>
+                  updateFxWithResume({ autoPitch: { pitchShiftSemitones } })
+                }
+              />
+              <ParamControl
+                label="Mix"
+                value={autoPitch.mix}
+                sliderMin={0}
+                sliderMax={100}
+                step={1}
+                unit="%"
+                ariaLabel="AutoPitch Dry/Wet Mix"
+                disabled={controlsDisabled}
+                testId="ap-mix-input"
+                onChange={(mix) => updateFxWithResume({ autoPitch: { mix } })}
+              />
+
+              <label className={styles.checkboxRow}>
                 <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  step={1}
-                  value={autoPitch.amount}
+                  type="checkbox"
+                  checked={autoPitch.bypassDurationLimit}
                   disabled={controlsDisabled}
-                  className={styles.range}
-                  aria-label="AutoPitch 補正強度"
+                  data-testid="ap-bypass-limit-toggle"
                   onChange={(e) =>
                     updateFxWithResume({
-                      autoPitch: { amount: Number(e.target.value) },
+                      autoPitch: { bypassDurationLimit: e.target.checked },
                     })
                   }
                 />
-                <span className={`${styles.sliderValue} tabular-nums`}>
-                  {autoPitch.amount >= 90 ? `${autoPitch.amount}% HT` : `${autoPitch.amount}%`}
-                </span>
+                <span>90秒上限を解除（長尺クリップへ強制適用）</span>
               </label>
-
-              <p className={styles.moduleHint}>
-                ボーカル・単音楽器向け / 90 秒以内のオーディオクリップに対応
-              </p>
             </>
           )}
         </section>

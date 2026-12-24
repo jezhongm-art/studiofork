@@ -1,13 +1,30 @@
-import { GitFork, Sliders, Sparkles, Volume2 } from 'lucide-react'
+import { Cloud, CloudOff, GitFork, HardDrive, Headphones, Sparkles } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { NewTrackModal } from '../components/modals/NewTrackModal.tsx'
 import { getEffectiveClipDurationTicks } from '../domain/timebase.ts'
+import { useAuthSync, type SyncStatus } from '../state/authSyncContext.ts'
 import { useProjects } from '../state/projectsContext.ts'
 import type { Project, TrackKind } from '../types/studio.ts'
 import styles from './HomePage.module.css'
 
 const MAX_PREVIEW_TRACKS = 4
+
+function formatSyncBadgeLabel(isLoggedIn: boolean, syncStatus: SyncStatus): string {
+  if (!isLoggedIn) {
+    return 'ローカル保存 · ログインでクラウド同期可'
+  }
+  switch (syncStatus) {
+    case 'syncing':
+      return 'クラウド自動同期 ON（同期中…）'
+    case 'offline':
+      return 'クラウド自動同期 ON（オフライン待機）'
+    case 'error':
+      return 'クラウド自動同期 ON（同期エラー）'
+    default:
+      return 'クラウド自動同期 ON'
+  }
+}
 
 function TrackPreviewBars({ project }: { readonly project: Project }) {
   const maxClipEndTick = project.tracks.reduce(
@@ -79,6 +96,7 @@ export function HomePage() {
     createProject,
     resetSeedDemos,
   } = useProjects()
+  const { user, syncStatus } = useAuthSync()
 
   const [aiModalOpen, setAiModalOpen] = useState(false)
   const autoReseededRef = useRef(false)
@@ -107,19 +125,43 @@ export function HomePage() {
     navigate(`/studio/${created.id}`)
   }
 
+  const isLoggedIn = Boolean(user)
+  const syncBadgeLabel = formatSyncBadgeLabel(isLoggedIn, syncStatus)
+  const isSyncDegraded = isLoggedIn && (syncStatus === 'offline' || syncStatus === 'error')
+
   return (
     <main className={styles.page}>
       <div className={styles.header}>
         <div className={styles.headerCopy}>
           <h1 className={styles.heading}>デモ楽曲を Fork して制作を始める</h1>
           <p className={styles.subtitle}>
-            気になる構成をそのまま複製して Studio で編集できます。すべての変更はこのブラウザへローカル保存されます。
+            {isLoggedIn
+              ? '気になるデモを自分用に複製（Fork）して制作を始められます。作成・編集したプロジェクトはクラウドへ自動同期されます。'
+              : '気になるデモを自分用に複製（Fork）して制作を始められます。変更はこのブラウザへローカル保存され、ログインするとクラウド同期できます。'}
           </p>
         </div>
 
-        <div className={styles.silentNotice} role="status">
-          <Volume2 size={15} aria-hidden="true" className={styles.silentIcon} />
-          <span>Web Audio 実音対応（ローカル保存）</span>
+        <div
+          className={`${styles.syncNotice} ${
+            isLoggedIn
+              ? isSyncDegraded
+                ? styles.syncNoticeWarn
+                : styles.syncNoticeCloud
+              : styles.syncNoticeLocal
+          }`}
+          role="status"
+          data-testid="home-sync-status"
+        >
+          {isLoggedIn ? (
+            isSyncDegraded ? (
+              <CloudOff size={15} aria-hidden="true" className={styles.syncIcon} />
+            ) : (
+              <Cloud size={15} aria-hidden="true" className={styles.syncIcon} />
+            )
+          ) : (
+            <HardDrive size={15} aria-hidden="true" className={styles.syncIcon} />
+          )}
+          <span>{syncBadgeLabel}</span>
         </div>
       </div>
 
@@ -128,12 +170,33 @@ export function HomePage() {
           <div className={styles.sectionHeadingGroup}>
             <h2 className={styles.sectionTitle}>スターターデモ</h2>
             <p className={styles.sectionNote}>
-              Fork すると元デモを残したまま自分用に複製されます。
+              用途に合わせて「複製して制作（Fork）」と「そのまま試聴・確認」を使い分けられます。
             </p>
           </div>
           <span className={`${styles.sectionCount} tabular-nums`}>
             {demos.length} プロジェクト
           </span>
+        </div>
+
+        <div className={styles.actionGuide} aria-label="操作ガイド">
+          <div className={styles.guideItem}>
+            <span className={`${styles.guideBadge} ${styles.guideBadgeFork}`}>
+              <GitFork size={13} aria-hidden="true" />
+              <span>自分用に複製して制作（Fork）</span>
+            </span>
+            <p className={styles.guideDesc}>
+              元デモを残したまま自分専用のコピーを作成して編集・保存（ログイン時はクラウド同期対象）
+            </p>
+          </div>
+          <div className={styles.guideItem}>
+            <span className={`${styles.guideBadge} ${styles.guideBadgePreview}`}>
+              <Headphones size={13} aria-hidden="true" />
+              <span>デモをそのまま試聴・確認</span>
+            </span>
+            <p className={styles.guideDesc}>
+              コピーを増やさず元デモを開いて音を聴いたり中身を確認（編集しても「初期デモを復元」でいつでも戻せる）
+            </p>
+          </div>
         </div>
 
         {isReadOnly && (
@@ -163,7 +226,7 @@ export function HomePage() {
                 <div className={styles.cardTop}>
                   <h3 className={styles.cardTitle}>{demo.title}</h3>
                   <p className={`${styles.cardMeta} tabular-nums`}>
-                    {demo.bpm} BPM · {demo.tracks.length} トラック · 実音再生
+                    {demo.bpm} BPM · {demo.tracks.length} トラック · Web Audio 実音再生
                   </p>
                 </div>
 
@@ -175,18 +238,20 @@ export function HomePage() {
                     className={styles.primaryBtn}
                     onClick={() => handleForkDemo(demo.id)}
                     disabled={isReadOnly}
-                    aria-label={`${demo.title} を複製して編集（Fork）`}
+                    title="元デモを残したまま自分専用のコピーを作成して編集・保存します"
+                    aria-label={`${demo.title} を複製して制作（Fork）`}
                   >
                     <GitFork size={15} aria-hidden="true" />
-                    <span>複製して編集（Fork）</span>
+                    <span>複製して制作（Fork）</span>
                   </button>
                   <Link
                     to={`/studio/${demo.id}`}
                     className={styles.secondaryLink}
-                    aria-label={`${demo.title} の原本を開く`}
+                    title="コピーを増やさず元デモを開いて音を聴いたり構成を確認します"
+                    aria-label={`${demo.title} をそのまま試聴・確認`}
                   >
-                    <Sliders size={15} aria-hidden="true" />
-                    <span>原本を開く</span>
+                    <Headphones size={15} aria-hidden="true" />
+                    <span>そのまま試聴・確認</span>
                   </Link>
                 </div>
               </article>
@@ -199,7 +264,7 @@ export function HomePage() {
         <div className={styles.quickCopy}>
           <h2 className={styles.quickTitle}>AI Songstarter から下書きを始める</h2>
           <p className={styles.quickDesc}>
-            ジャンル・ムード・テンポの条件設定プレビュー、または指定トラックからの新規プロジェクト作成を開きます。
+            ジャンル・ムード・テンポの条件設定や、指定トラック構成からの新規プロジェクト作成をすぐ開始できます。
           </p>
         </div>
         <button
