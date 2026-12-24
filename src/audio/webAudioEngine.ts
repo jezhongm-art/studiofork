@@ -1,3 +1,4 @@
+import { createSoftTapeSaturationCurve } from '../domain/aiMastering.ts'
 import { isTrackAudible } from '../domain/audible.ts'
 import {
   evaluateAutomation,
@@ -51,6 +52,7 @@ import {
   type AudioTransportPort,
   type LoopRange,
   type Project,
+  type ProjectMasteringSettings,
   type StudioTransportSnapshot,
   type Tick,
   type Track,
@@ -107,6 +109,17 @@ interface FxBranch {
   readonly ampWetGain: GainNode | null
   readonly ampOutputGain: GainNode | null
   readonly allNodes: AudioNode[]
+}
+
+interface MasterChainNodes {
+  readonly eqLow: BiquadFilterNode
+  readonly eqMid: BiquadFilterNode
+  readonly eqHigh: BiquadFilterNode
+  readonly comp: DynamicsCompressorNode
+  readonly shaper: WaveShaperNode
+  readonly makeupGain: GainNode
+  readonly wetGain: GainNode
+  lastSaturationDrive: number
 }
 
 interface DrainingBranch {
@@ -176,6 +189,9 @@ export function createWebAudioEngine({
   // AudioContext graph nodes (lazily created on first user interaction or sync)
   let ctx: AudioContext | null = null
   let masterGain: GainNode | null = null
+  let masterDryGain: GainNode | null = null
+  let masterChain: MasterChainNodes | null = null
+  let lastMasteringRef: ProjectMasteringSettings | undefined = undefined
   let limiter: DynamicsCompressorNode | null = null
   let auditionGain: GainNode | null = null
   const trackBuses = new Map<string, TrackBus>()
@@ -960,6 +976,109 @@ export function createWebAudioEngine({
     }
   }
 
+  function syncMasterChain(
+    audioCtx: AudioContext,
+    mastering: ProjectMasteringSettings | undefined,
+  ): void {
+    if (!masterGain || !masterDryGain || !limiter) {
+      return
+    }
+    if (lastMasteringRef === mastering && (masterChain !== null || !mastering?.enabled)) {
+      return
+    }
+    lastMasteringRef = mastering
+    const now = audioCtx.currentTime
+    const enabled = mastering?.enabled === true
+
+    if (!enabled) {
+      masterDryGain.gain.setTargetAtTime(1, now, PARAM_TIME_CONSTANT_SEC)
+      if (masterChain) {
+        masterChain.wetGain.gain.setTargetAtTime(0, now, PARAM_TIME_CONSTANT_SEC)
+      }
+      limiter.threshold.setTargetAtTime(-1, now, PARAM_TIME_CONSTANT_SEC)
+      return
+    }
+
+    if (!masterChain) {
+      const sr = audioCtx.sampleRate
+      const eqLow = audioCtx.createBiquadFilter()
+      eqLow.type = 'lowshelf'
+      eqLow.frequency.setValueAtTime(clampFilterHz(120, sr), now)
+
+      const eqMid = audioCtx.createBiquadFilter()
+      eqMid.type = 'peaking'
+      eqMid.frequency.setValueAtTime(clampFilterHz(1000, sr), now)
+      eqMid.Q.setValueAtTime(0.8, now)
+
+      const eqHigh = audioCtx.createBiquadFilter()
+      eqHigh.type = 'highshelf'
+      eqHigh.frequency.setValueAtTime(clampFilterHz(6000, sr), now)
+
+      const comp = audioCtx.createDynamicsCompressor()
+      comp.knee.setValueAtTime(6, now)
+      comp.attack.setValueAtTime(0.01, now)
+      comp.release.setValueAtTime(0.15, now)
+
+      const shaper = audioCtx.createWaveShaper()
+      shaper.curve = createSoftTapeSaturationCurve(mastering.saturationDrive)
+      shaper.oversample = '2x'
+
+      const makeupGain = audioCtx.createGain()
+      const wetGain = audioCtx.createGain()
+      wetGain.gain.setValueAtTime(0, now)
+
+      masterGain.connect(eqLow)
+      eqLow.connect(eqMid)
+      eqMid.connect(eqHigh)
+      eqHigh.connect(comp)
+      comp.connect(shaper)
+      shaper.connect(makeupGain)
+      makeupGain.connect(wetGain)
+      wetGain.connect(limiter)
+
+      masterChain = {
+        eqLow,
+        eqMid,
+        eqHigh,
+        comp,
+        shaper,
+        makeupGain,
+        wetGain,
+        lastSaturationDrive: mastering.saturationDrive,
+      }
+    }
+
+    masterChain.eqLow.gain.setTargetAtTime(mastering.eqLowDb, now, PARAM_TIME_CONSTANT_SEC)
+    masterChain.eqMid.gain.setTargetAtTime(mastering.eqMidDb, now, PARAM_TIME_CONSTANT_SEC)
+    masterChain.eqHigh.gain.setTargetAtTime(mastering.eqHighDb, now, PARAM_TIME_CONSTANT_SEC)
+    masterChain.comp.threshold.setTargetAtTime(
+      Math.min(COMP_MAX_THRESHOLD_DB, Math.max(COMP_MIN_THRESHOLD_DB, mastering.compThresholdDb)),
+      now,
+      PARAM_TIME_CONSTANT_SEC,
+    )
+    masterChain.comp.ratio.setTargetAtTime(
+      Math.min(COMP_MAX_RATIO, Math.max(COMP_MIN_RATIO, mastering.compRatio)),
+      now,
+      PARAM_TIME_CONSTANT_SEC,
+    )
+    if (Math.abs(masterChain.lastSaturationDrive - mastering.saturationDrive) > 0.05) {
+      masterChain.shaper.curve = createSoftTapeSaturationCurve(mastering.saturationDrive)
+      masterChain.lastSaturationDrive = mastering.saturationDrive
+    }
+    masterChain.makeupGain.gain.setTargetAtTime(
+      dbToLinearGain(mastering.makeupGainDb),
+      now,
+      PARAM_TIME_CONSTANT_SEC,
+    )
+    limiter.threshold.setTargetAtTime(
+      Math.min(0, Math.max(-6, mastering.ceilingDb)),
+      now,
+      PARAM_TIME_CONSTANT_SEC,
+    )
+    masterDryGain.gain.setTargetAtTime(0, now, PARAM_TIME_CONSTANT_SEC)
+    masterChain.wetGain.gain.setTargetAtTime(1, now, PARAM_TIME_CONSTANT_SEC)
+  }
+
   function ensureAudioContext(): AudioContext | null {
     if (ctx) {
       return ctx
@@ -975,6 +1094,9 @@ export function createWebAudioEngine({
       const nextMaster = created.createGain()
       nextMaster.gain.value = 0.9
 
+      const nextMasterDry = created.createGain()
+      nextMasterDry.gain.setValueAtTime(1, created.currentTime)
+
       const nextLimiter = created.createDynamicsCompressor()
       nextLimiter.threshold.setValueAtTime(-1, created.currentTime)
       nextLimiter.knee.setValueAtTime(6, created.currentTime)
@@ -986,11 +1108,15 @@ export function createWebAudioEngine({
       nextAudition.gain.value = 0.85
 
       nextAudition.connect(nextMaster)
-      nextMaster.connect(nextLimiter)
+      nextMaster.connect(nextMasterDry)
+      nextMasterDry.connect(nextLimiter)
       nextLimiter.connect(created.destination)
 
       ctx = created
       masterGain = nextMaster
+      masterDryGain = nextMasterDry
+      masterChain = null
+      lastMasteringRef = undefined
       limiter = nextLimiter
       auditionGain = nextAudition
 
@@ -1022,6 +1148,7 @@ export function createWebAudioEngine({
         visibilityBound = true
       }
       applyTrackBusParams(created, project)
+      syncMasterChain(created, project.mastering)
       return created
     } catch (error) {
       console.warn('[audio]', { event: 'init-error', error: String(error) })
@@ -1753,6 +1880,18 @@ export function createWebAudioEngine({
           stateChangeHandler = null
         }
         try {
+          if (masterChain) {
+            disconnectNodes([
+              masterChain.eqLow,
+              masterChain.eqMid,
+              masterChain.eqHigh,
+              masterChain.comp,
+              masterChain.shaper,
+              masterChain.makeupGain,
+              masterChain.wetGain,
+            ])
+          }
+          masterDryGain?.disconnect()
           masterGain?.disconnect()
           limiter?.disconnect()
           auditionGain?.disconnect()
@@ -1764,6 +1903,9 @@ export function createWebAudioEngine({
         })
         ctx = null
         masterGain = null
+        masterDryGain = null
+        masterChain = null
+        lastMasteringRef = undefined
         limiter = null
         auditionGain = null
       }
@@ -1796,6 +1938,7 @@ export function createWebAudioEngine({
       project = nextProject
       if (ctx) {
         applyTrackBusParams(ctx, nextProject)
+        syncMasterChain(ctx, nextProject.mastering)
         preloadAudioAssets(nextProject)
       }
     },

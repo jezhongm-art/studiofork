@@ -20,12 +20,12 @@ import { useProjects } from '../../state/projectsContext.ts'
 import { useStudioSession } from '../../state/studioSessionContext.ts'
 import type { DockTab } from '../../types/studio.ts'
 import styles from './BottomDock.module.css'
+import { AiToolsPanel } from './dock/AiToolsPanel.tsx'
 import { FxAutoPitchPanel } from './dock/FxAutoPitchPanel.tsx'
 import { InstrumentPanel } from './dock/InstrumentPanel.tsx'
 import { MixerPanel } from './dock/MixerPanel.tsx'
 import { PianoRollPanel } from './dock/PianoRollPanel.tsx'
 import { SequencerPanel } from './dock/SequencerPanel.tsx'
-import { Tier2PreviewPanel } from './dock/Tier2PreviewPanel.tsx'
 
 interface DockTabDefinition {
   readonly id: DockTab
@@ -191,7 +191,7 @@ export function BottomDock() {
           {ui.activeDockTab === 'instrument' && <InstrumentPanel />}
           {ui.activeDockTab === 'sequencer' && <ContextAdaptiveEditor />}
           {ui.activeDockTab === 'fx' && <FxAutoPitchPanel />}
-          {ui.activeDockTab === 'ai' && <Tier2PreviewPanel />}
+          {ui.activeDockTab === 'ai' && <AiToolsPanel />}
           {ui.activeDockTab === 'mixer' && <MixerPanel />}
         </div>
       )}

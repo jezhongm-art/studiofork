@@ -11,14 +11,18 @@ import {
 } from 'lucide-react'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { fetchPublicProject } from '../cloud/cloudClient.ts'
+import { fetchPublicProject, type SongstarterResult } from '../cloud/cloudClient.ts'
 import { ExportShareModal } from '../components/modals/ExportShareModal.tsx'
 import { ModalFrame } from '../components/modals/ModalFrame.tsx'
-import { NewTrackModal } from '../components/modals/NewTrackModal.tsx'
+import { NewTrackModal, type SongstarterApplyMode } from '../components/modals/NewTrackModal.tsx'
 import { BottomDock, TrackDetailSheet } from '../components/studio/BottomDock.tsx'
 import { RightDrawer } from '../components/studio/RightDrawer.tsx'
 import { TimelineGrid } from '../components/studio/TimelineGrid.tsx'
 import { TransportBar } from '../components/studio/TransportBar.tsx'
+import {
+  buildTracksFromBlueprint,
+  createProjectFromBlueprint,
+} from '../domain/aiSongstarter.ts'
 import { useAuthSync } from '../state/authSyncContext.ts'
 import { useProjects } from '../state/projectsContext.ts'
 import { StudioSessionProvider } from '../state/StudioSessionProvider.tsx'
@@ -39,7 +43,13 @@ function isEditableElement(target: EventTarget | null): boolean {
 }
 
 function StudioWorkspace() {
-  const { addTrack, isReadOnly } = useProjects()
+  const navigate = useNavigate()
+  const {
+    addTrack,
+    applySongstarterTracks,
+    createProjectFromSongstarter,
+    isReadOnly,
+  } = useProjects()
   const {
     project,
     transport,
@@ -203,6 +213,26 @@ function StudioWorkspace() {
     }
   }
 
+  const handleSongstarterResult = (
+    result: SongstarterResult,
+    mode: SongstarterApplyMode,
+  ) => {
+    if (mode === 'newProject') {
+      const created = createProjectFromSongstarter(
+        createProjectFromBlueprint(result.blueprint, Date.now()),
+      )
+      navigate(`/studio/${created.id}`)
+      return
+    }
+    const tracks = buildTracksFromBlueprint(result.blueprint)
+    applySongstarterTracks(project.id, tracks, result.blueprint.bpm)
+    if (tracks[0]) {
+      selectTrack(tracks[0].id)
+    }
+    const sourceLabel = result.source === 'workers-ai' ? 'Workers AI' : 'ローカル生成'
+    setNotice(`Songstarter（${sourceLabel}）: ${result.blueprint.summary}`)
+  }
+
   return (
     <div className={styles.studioShell}>
       <TransportBar />
@@ -319,8 +349,10 @@ function StudioWorkspace() {
       <NewTrackModal
         open={ui.activeModal === 'newTrack'}
         initialTab="track"
+        allowAddTracks={true}
         onClose={closeModal}
         onCreateTrack={handleCreateTrack}
+        onSongstarterResult={handleSongstarterResult}
       />
 
       <ExportShareModal

@@ -172,6 +172,32 @@ export interface Track {
   readonly clips: readonly Clip[]
 }
 
+export type MasteringPreset = 'streaming' | 'club' | 'warm_tape' | 'clarity'
+
+export interface MasteringAnalysis {
+  readonly inputLufs: number
+  readonly outputLufs: number
+  readonly inputPeakDb: number
+  readonly lowRatio: number
+  readonly midRatio: number
+  readonly highRatio: number
+  readonly analyzedAt: number
+}
+
+export interface ProjectMasteringSettings {
+  readonly enabled: boolean
+  readonly preset: MasteringPreset
+  readonly eqLowDb: number
+  readonly eqMidDb: number
+  readonly eqHighDb: number
+  readonly compThresholdDb: number
+  readonly compRatio: number
+  readonly saturationDrive: number // 0..100
+  readonly makeupGainDb: number
+  readonly ceilingDb: number
+  readonly analysis?: MasteringAnalysis
+}
+
 export interface Project {
   readonly id: string
   readonly title: string
@@ -179,6 +205,7 @@ export interface Project {
   readonly timeSignature: TimeSignature
   readonly loop: LoopRange
   readonly tracks: readonly Track[]
+  readonly mastering?: ProjectMasteringSettings
   readonly isSeedDemo: boolean
   readonly forkedFromId: string | null
   readonly forkedFromTitle: string | null

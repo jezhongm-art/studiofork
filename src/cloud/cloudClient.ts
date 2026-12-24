@@ -1,4 +1,10 @@
 import {
+  generateSongstarterBlueprint,
+  sanitizeSongstarterBlueprint,
+  type SongstarterBlueprint,
+  type SongstarterRequest,
+} from '../domain/aiSongstarter.ts'
+import {
   DEFAULT_CLOUD_CHUNK_BYTES,
   sliceBlobToChunkRanges,
   type CloudProjectRecord,
@@ -229,6 +235,59 @@ export async function uploadRecordingAsset(record: RecordingAssetRecord): Promis
       peaks: record.peaks,
     },
   })
+}
+
+export type SongstarterSource = 'workers-ai' | 'local-theory'
+
+export interface SongstarterResult {
+  readonly source: SongstarterSource
+  readonly blueprint: SongstarterBlueprint
+}
+
+export async function requestSongstarter(
+  input: SongstarterRequest,
+): Promise<SongstarterResult> {
+  const controller = new AbortController()
+  const timerId = globalThis.setTimeout(() => controller.abort(), 11_000)
+  try {
+    const response = await fetch('/api/ai/songstarter', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-StudioFork-Client': '1',
+      },
+      body: JSON.stringify(input),
+      signal: controller.signal,
+    })
+    if (response.ok) {
+      const contentType = response.headers.get('Content-Type') ?? ''
+      if (contentType.includes('application/json')) {
+        const data = (await response.json()) as {
+          readonly ok?: boolean
+          readonly source?: unknown
+          readonly blueprint?: unknown
+        }
+        if (data?.ok && data.blueprint) {
+          const source: SongstarterSource =
+            data.source === 'workers-ai' ? 'workers-ai' : 'local-theory'
+          return {
+            source,
+            blueprint: sanitizeSongstarterBlueprint(data.blueprint, input),
+          }
+        }
+      }
+    }
+  } catch {
+    // Offline or Worker unavailable -> fall back to local music-theory engine
+  } finally {
+    globalThis.clearTimeout(timerId)
+  }
+
+  return {
+    source: 'local-theory',
+    blueprint: generateSongstarterBlueprint(input),
+  }
 }
 
 export async function downloadRecordingAsset(

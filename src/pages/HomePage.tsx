@@ -1,7 +1,9 @@
 import { Cloud, CloudOff, GitFork, HardDrive, Headphones, Sparkles } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
+import type { SongstarterResult } from '../cloud/cloudClient.ts'
 import { NewTrackModal } from '../components/modals/NewTrackModal.tsx'
+import { createProjectFromBlueprint } from '../domain/aiSongstarter.ts'
 import { getEffectiveClipDurationTicks } from '../domain/timebase.ts'
 import { useAuthSync, type SyncStatus } from '../state/authSyncContext.ts'
 import { useProjects } from '../state/projectsContext.ts'
@@ -94,6 +96,7 @@ export function HomePage() {
     isReadOnly,
     forkExistingProject,
     createProject,
+    createProjectFromSongstarter,
     resetSeedDemos,
   } = useProjects()
   const { user, syncStatus } = useAuthSync()
@@ -122,6 +125,13 @@ export function HomePage() {
 
   const handleCreateFromModal = (kind: TrackKind, name: string) => {
     const created = createProject(kind, name || undefined)
+    navigate(`/studio/${created.id}`)
+  }
+
+  const handleSongstarterFromHome = (result: SongstarterResult) => {
+    const created = createProjectFromSongstarter(
+      createProjectFromBlueprint(result.blueprint, Date.now()),
+    )
     navigate(`/studio/${created.id}`)
   }
 
@@ -281,8 +291,10 @@ export function HomePage() {
       <NewTrackModal
         open={aiModalOpen}
         initialTab="ai"
+        allowAddTracks={false}
         onClose={() => setAiModalOpen(false)}
         onCreateTrack={handleCreateFromModal}
+        onSongstarterResult={handleSongstarterFromHome}
       />
     </main>
   )

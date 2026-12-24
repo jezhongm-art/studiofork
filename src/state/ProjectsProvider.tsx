@@ -27,6 +27,7 @@ import type {
   LoopRange,
   MidiNote,
   Project,
+  ProjectMasteringSettings,
   ProjectStorePort,
   Track,
   TrackKind,
@@ -533,6 +534,88 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
     [],
   )
 
+  const applySongstarterTracks = useCallback(
+    (projectId: string, tracks: readonly Track[], bpm?: number) => {
+      if (readOnlyRef.current) return
+      dispatch({
+        type: 'APPLY_SONGSTARTER_TRACKS',
+        projectId,
+        tracks,
+        ...(bpm !== undefined ? { bpm } : {}),
+        now: Date.now(),
+      })
+    },
+    [],
+  )
+
+  const addGeneratedTracksAndFlush = useCallback(
+    async (
+      projectId: string,
+      tracks: readonly Track[],
+      bpm?: number,
+    ): Promise<{
+      readonly ok: boolean
+      readonly errorCode?: 'quota' | 'security' | 'readonly' | 'unknown'
+    }> => {
+      if (readOnlyRef.current) {
+        return { ok: false, errorCode: 'readonly' }
+      }
+      if (tracks.length === 0) {
+        return { ok: true }
+      }
+      const action = {
+        type: 'APPLY_SONGSTARTER_TRACKS' as const,
+        projectId,
+        tracks,
+        ...(bpm !== undefined ? { bpm } : {}),
+        now: Date.now(),
+      }
+      const nextState = projectReducer(
+        {
+          projects: projectsRef.current,
+          loadStatus: loadStatusRef.current,
+          hydrated: hydratedRef.current,
+        },
+        action,
+      )
+      if (nextState.projects === projectsRef.current) {
+        return { ok: false, errorCode: 'unknown' }
+      }
+      const saveResult = await store.save(nextState.projects)
+      if (!saveResult.ok) {
+        handleSaveResult(saveResult)
+        return saveResult
+      }
+      projectsRef.current = nextState.projects
+      dirtyRef.current = false
+      skipNextPersistRef.current = true
+      dispatch(action)
+      return { ok: true }
+    },
+    [store, handleSaveResult],
+  )
+
+  const createProjectFromSongstarter = useCallback((project: Project): Project => {
+    dispatch({
+      type: 'CREATE_PROJECT_FROM_SONGSTARTER',
+      project,
+    })
+    return project
+  }, [])
+
+  const setProjectMastering = useCallback(
+    (projectId: string, mastering: ProjectMasteringSettings | undefined) => {
+      if (readOnlyRef.current) return
+      dispatch({
+        type: 'SET_PROJECT_MASTERING',
+        projectId,
+        mastering,
+        now: Date.now(),
+      })
+    },
+    [],
+  )
+
   const value = useMemo<ProjectsContextValue>(
     () => ({
       projects: state.projects,
@@ -568,6 +651,10 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
       createMidiClip,
       upsertMidiNote,
       deleteMidiNote,
+      applySongstarterTracks,
+      addGeneratedTracksAndFlush,
+      createProjectFromSongstarter,
+      setProjectMastering,
     }),
     [
       state.projects,
@@ -602,6 +689,10 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
       createMidiClip,
       upsertMidiNote,
       deleteMidiNote,
+      applySongstarterTracks,
+      addGeneratedTracksAndFlush,
+      createProjectFromSongstarter,
+      setProjectMastering,
     ],
   )
 

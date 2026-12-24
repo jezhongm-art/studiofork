@@ -5,6 +5,7 @@ import type {
   LoopRange,
   MidiNote,
   Project,
+  ProjectMasteringSettings,
   ProjectStoreLoadResult,
   Track,
 } from '../types/studio.ts'
@@ -203,6 +204,23 @@ export type ProjectAction =
       readonly trackId: string
       readonly clipId: string
       readonly noteId: string
+      readonly now: number
+    }
+  | {
+      readonly type: 'APPLY_SONGSTARTER_TRACKS'
+      readonly projectId: string
+      readonly tracks: readonly Track[]
+      readonly bpm?: number
+      readonly now: number
+    }
+  | {
+      readonly type: 'CREATE_PROJECT_FROM_SONGSTARTER'
+      readonly project: Project
+    }
+  | {
+      readonly type: 'SET_PROJECT_MASTERING'
+      readonly projectId: string
+      readonly mastering: ProjectMasteringSettings | undefined
       readonly now: number
     }
 
@@ -624,6 +642,29 @@ export function projectReducer(
           return nextClip
         })
         return changed ? { ...track, clips } : track
+      })
+
+    case 'APPLY_SONGSTARTER_TRACKS':
+      return updateProject(state, action.projectId, action.now, (project) => ({
+        ...project,
+        ...(action.bpm !== undefined ? { bpm: clampBpm(action.bpm) } : {}),
+        tracks: [...project.tracks, ...action.tracks],
+      }))
+
+    case 'CREATE_PROJECT_FROM_SONGSTARTER':
+      return {
+        ...state,
+        projects: {
+          ...state.projects,
+          [action.project.id]: action.project,
+        },
+      }
+
+    case 'SET_PROJECT_MASTERING':
+      return updateProject(state, action.projectId, action.now, (project) => {
+        const { mastering: _prev, ...rest } = project
+        void _prev
+        return action.mastering ? { ...rest, mastering: action.mastering } : rest
       })
   }
 }

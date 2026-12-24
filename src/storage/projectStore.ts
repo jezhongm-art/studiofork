@@ -9,6 +9,7 @@ import {
   type StorageLike,
   type Track,
 } from '../types/studio.ts'
+import { sanitizeProjectMastering } from '../domain/aiMastering.ts'
 import { sanitizeTrackAutomation } from '../domain/automation.ts'
 import { sanitizeTrackFxSummary } from '../domain/fx.ts'
 import { MAX_MIDI_NOTES_PER_CLIP } from '../domain/midi.ts'
@@ -195,10 +196,15 @@ export function sanitizeProject(raw: unknown): Project | null {
     })
   }
 
+  const mastering = sanitizeProjectMastering(raw.mastering)
+  const { mastering: _rawMastering, ...projectRest } = raw as unknown as Project
+  void _rawMastering
+
   return {
-    ...(raw as unknown as Project),
+    ...projectRest,
     bpm: clampBpm(raw.bpm),
     tracks,
+    ...(mastering ? { mastering } : {}),
   }
 }
 

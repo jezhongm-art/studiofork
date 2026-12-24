@@ -24,6 +24,9 @@
   "include": [
     "tests",
     "src/domain",
+    "src/domain/aiSongstarter.ts",
+    "src/domain/aiMastering.ts",
+    "src/domain/stemSplitterDsp.ts",
     "src/storage/projectStore.ts",
     "src/storage/assetGc.ts",
     "src/audio/scheduler.ts",

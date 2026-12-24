@@ -7,6 +7,7 @@ import type {
   LoopRange,
   MidiNote,
   Project,
+  ProjectMasteringSettings,
   ProjectStoreLoadResult,
   Track,
   TrackKind,
@@ -104,6 +105,24 @@ export interface ProjectsContextValue {
     trackId: string,
     clipId: string,
     noteId: string,
+  ) => void
+  readonly applySongstarterTracks: (
+    projectId: string,
+    tracks: readonly Track[],
+    bpm?: number,
+  ) => void
+  readonly addGeneratedTracksAndFlush: (
+    projectId: string,
+    tracks: readonly Track[],
+    bpm?: number,
+  ) => Promise<{
+    readonly ok: boolean
+    readonly errorCode?: 'quota' | 'security' | 'readonly' | 'unknown'
+  }>
+  readonly createProjectFromSongstarter: (project: Project) => Project
+  readonly setProjectMastering: (
+    projectId: string,
+    mastering: ProjectMasteringSettings | undefined,
   ) => void
 }
 

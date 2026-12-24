@@ -7,9 +7,15 @@ import {
 } from '../../audio/exportCodec.ts'
 import { exportProjectToMidi } from '../../audio/midiExport.ts'
 import { renderProjectMixdown, type MixdownPhase } from '../../audio/offlineMixdown.ts'
+import {
+  analyzeMixdownAudio,
+  computeAiMasteringSettings,
+  MASTERING_PRESETS,
+} from '../../domain/aiMastering.ts'
 import { useAuthSync } from '../../state/authSyncContext.ts'
+import { useProjects } from '../../state/projectsContext.ts'
 import { getAssetStore } from '../../storage/assetStore.ts'
-import type { Project } from '../../types/studio.ts'
+import type { Project, ProjectMasteringSettings } from '../../types/studio.ts'
 import { ModalFrame } from './ModalFrame.tsx'
 import styles from './ExportShareModal.module.css'
 
@@ -64,10 +70,11 @@ function ExportShareModalContent({
   readonly onClose: () => void
 }) {
   const { user, sharingByProjectId, openAuthModal, updateProjectSharing } = useAuthSync()
+  const { setProjectMastering, isReadOnly } = useProjects()
   const savedSharing = sharingByProjectId[project.id]
 
   const [format, setFormat] = useState<ExportFormat>('WAV')
-  const [aiMastering, setAiMastering] = useState(false)
+  const [aiMastering, setAiMastering] = useState(project.mastering?.enabled ?? false)
   const [isPublic, setIsPublic] = useState(savedSharing?.isPublic ?? false)
   const [allowFork, setAllowFork] = useState(savedSharing?.allowFork ?? true)
   const [sharingBusy, setSharingBusy] = useState(false)
@@ -165,10 +172,37 @@ function ExportShareModalContent({
         return
       }
 
+      let masteringToApply: ProjectMasteringSettings | null = null
+      if (aiMastering) {
+        if (project.mastering) {
+          masteringToApply = { ...project.mastering, enabled: true }
+        } else {
+          if (mountedRef.current) {
+            setStatusMessage('AI マスタリング用の音響解析を実行しています…')
+          }
+          const dryMix = await renderProjectMixdown({
+            project,
+            assetStore: getAssetStore(),
+            signal: controller.signal,
+            applyMastering: false,
+          })
+          if (controller.signal.aborted) {
+            return
+          }
+          const analysis = analyzeMixdownAudio(dryMix.left, dryMix.right, dryMix.sampleRate)
+          masteringToApply = computeAiMasteringSettings(analysis, 'streaming', Date.now())
+          if (!isReadOnly) {
+            setProjectMastering(project.id, masteringToApply)
+          }
+        }
+      }
+
       const mixdown = await renderProjectMixdown({
         project,
         assetStore: getAssetStore(),
         signal: controller.signal,
+        applyMastering: aiMastering,
+        masteringOverride: masteringToApply,
         onPhase: (phase) => {
           if (mountedRef.current) {
             setStatusMessage(phaseLabel(phase, format))
@@ -278,14 +312,18 @@ function ExportShareModalContent({
         <div className={styles.toggleRow}>
           <div className={styles.toggleMeta}>
             <span className={styles.toggleTitle}>AI マスタリング</span>
-            <span className={styles.toggleDesc}>最終音圧バランスを自動調整（M4 連携予定）</span>
+            <span className={styles.toggleDesc}>
+              {project.mastering
+                ? `${MASTERING_PRESETS[project.mastering.preset].label} 設定を WAV / MP3 書き出しへ適用`
+                : 'ON にすると書き出し前に自動解析し Streaming (-14 LUFS) へ最適化'}
+            </span>
           </div>
           <button
             type="button"
             className={`${styles.switchBtn} ${aiMastering ? styles.switchOn : ''}`}
             aria-pressed={aiMastering}
             aria-label="AI マスタリングを切替"
-            disabled={isExporting}
+            disabled={isExporting || format === 'MIDI'}
             onClick={() => setAiMastering((prev) => !prev)}
           >
             {aiMastering ? 'ON' : 'OFF'}

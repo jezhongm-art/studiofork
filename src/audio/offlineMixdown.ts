@@ -1,3 +1,4 @@
+import { createSoftTapeSaturationCurve } from '../domain/aiMastering.ts'
 import { isTrackAudible } from '../domain/audible.ts'
 import {
   evaluateAutomation,
@@ -48,6 +49,7 @@ import {
   MAX_PROJECT_TICKS,
   type AssetStorePort,
   type Project,
+  type ProjectMasteringSettings,
   type Tick,
   type Track,
 } from '../types/studio.ts'
@@ -71,6 +73,8 @@ export interface RenderProjectMixdownOptions {
   readonly assetStore: AssetStorePort
   readonly onPhase?: (phase: MixdownPhase) => void
   readonly signal?: AbortSignal
+  readonly applyMastering?: boolean
+  readonly masteringOverride?: ProjectMasteringSettings | null
 }
 
 function createAbortError(): Error {
@@ -330,6 +334,8 @@ export async function renderProjectMixdown({
   assetStore,
   onPhase,
   signal,
+  applyMastering,
+  masteringOverride,
 }: RenderProjectMixdownOptions): Promise<MixdownResult> {
   throwIfAborted(signal)
   onPhase?.('preparing')
@@ -342,18 +348,87 @@ export async function renderProjectMixdown({
 
   const offlineCtx = new OfflineAudioContext(2, totalFrames, MIXDOWN_SAMPLE_RATE)
 
-  // Master gain + safety limiter matching live engine
+  // Master gain + optional AI mastering DSP chain + safety limiter matching live engine
   const masterGain = offlineCtx.createGain()
   masterGain.gain.setValueAtTime(0.9, 0)
 
+  const effectiveMastering: ProjectMasteringSettings | null =
+    applyMastering === false
+      ? null
+      : masteringOverride !== undefined
+        ? masteringOverride?.enabled
+          ? masteringOverride
+          : null
+        : project.mastering?.enabled
+          ? project.mastering
+          : null
+
   const limiter = offlineCtx.createDynamicsCompressor()
-  limiter.threshold.setValueAtTime(-1, 0)
+  limiter.threshold.setValueAtTime(
+    effectiveMastering ? Math.min(0, Math.max(-6, effectiveMastering.ceilingDb)) : -1,
+    0,
+  )
   limiter.knee.setValueAtTime(6, 0)
   limiter.ratio.setValueAtTime(20, 0)
   limiter.attack.setValueAtTime(0.003, 0)
   limiter.release.setValueAtTime(0.1, 0)
 
-  masterGain.connect(limiter)
+  if (effectiveMastering) {
+    const sr = offlineCtx.sampleRate
+    const eqLow = offlineCtx.createBiquadFilter()
+    eqLow.type = 'lowshelf'
+    eqLow.frequency.setValueAtTime(clampFilterHz(120, sr), 0)
+    eqLow.gain.setValueAtTime(effectiveMastering.eqLowDb, 0)
+
+    const eqMid = offlineCtx.createBiquadFilter()
+    eqMid.type = 'peaking'
+    eqMid.frequency.setValueAtTime(clampFilterHz(1000, sr), 0)
+    eqMid.Q.setValueAtTime(0.8, 0)
+    eqMid.gain.setValueAtTime(effectiveMastering.eqMidDb, 0)
+
+    const eqHigh = offlineCtx.createBiquadFilter()
+    eqHigh.type = 'highshelf'
+    eqHigh.frequency.setValueAtTime(clampFilterHz(6000, sr), 0)
+    eqHigh.gain.setValueAtTime(effectiveMastering.eqHighDb, 0)
+
+    const comp = offlineCtx.createDynamicsCompressor()
+    comp.threshold.setValueAtTime(
+      Math.min(
+        COMP_MAX_THRESHOLD_DB,
+        Math.max(COMP_MIN_THRESHOLD_DB, effectiveMastering.compThresholdDb),
+      ),
+      0,
+    )
+    comp.ratio.setValueAtTime(
+      Math.min(COMP_MAX_RATIO, Math.max(COMP_MIN_RATIO, effectiveMastering.compRatio)),
+      0,
+    )
+    comp.knee.setValueAtTime(6, 0)
+    comp.attack.setValueAtTime(0.01, 0)
+    comp.release.setValueAtTime(0.15, 0)
+
+    const makeupGain = offlineCtx.createGain()
+    makeupGain.gain.setValueAtTime(dbToLinearGain(effectiveMastering.makeupGainDb), 0)
+
+    masterGain.connect(eqLow)
+    eqLow.connect(eqMid)
+    eqMid.connect(eqHigh)
+    eqHigh.connect(comp)
+
+    if (effectiveMastering.saturationDrive > 0.1) {
+      const shaper = offlineCtx.createWaveShaper()
+      shaper.curve = createSoftTapeSaturationCurve(effectiveMastering.saturationDrive)
+      shaper.oversample = '2x'
+      comp.connect(shaper)
+      shaper.connect(makeupGain)
+    } else {
+      comp.connect(makeupGain)
+    }
+
+    makeupGain.connect(limiter)
+  } else {
+    masterGain.connect(limiter)
+  }
   limiter.connect(offlineCtx.destination)
 
   const audibleTracks = project.tracks.filter((track) => isTrackAudible(track, project.tracks))

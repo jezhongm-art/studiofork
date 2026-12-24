@@ -106,6 +106,14 @@ export function forkProject(source: Project, now: number): Project {
       endTick: source.loop.endTick,
     },
     tracks: source.tracks.map(cloneTrack),
+    ...(source.mastering
+      ? {
+          mastering: {
+            ...source.mastering,
+            ...(source.mastering.analysis ? { analysis: { ...source.mastering.analysis } } : {}),
+          },
+        }
+      : {}),
     isSeedDemo: false,
     forkedFromId: source.id,
     forkedFromTitle: source.title,
