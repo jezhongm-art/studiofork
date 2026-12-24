@@ -45,6 +45,7 @@ export function PianoRollPanel() {
     project,
     transport,
     ui,
+    seek,
     selectClip,
     selectNote,
     triggerKeyNoteOn,
@@ -81,6 +82,37 @@ export function PianoRollPanel() {
   const auditionTimerRef = useRef<number | null>(null)
   const auditionNoteIdRef = useRef<string | null>(null)
   const auditionSeqRef = useRef(0)
+  const playheadRef = useRef<HTMLDivElement>(null)
+
+  const totalSteps = activeClip
+    ? Math.max(16, Math.ceil(activeClip.durationTicks / TICKS_PER_SIXTEENTH))
+    : 0
+  const clipStartTick = activeClip?.startTick ?? 0
+  const clipEndTick = activeClip ? activeClip.startTick + activeClip.durationTicks : 0
+  const totalGridTicks = totalSteps * TICKS_PER_SIXTEENTH
+
+  // Direct DOM ref playhead update inside the active MIDI clip range (0 React re-renders)
+  useEffect(() => {
+    if (!activeClip) {
+      return
+    }
+    const updatePlayhead = (tick: number) => {
+      const el = playheadRef.current
+      if (!el) {
+        return
+      }
+      if (tick < clipStartTick || tick > clipEndTick || totalGridTicks <= 0) {
+        el.style.opacity = '0'
+        return
+      }
+      const ratio = Math.min(1, Math.max(0, (tick - clipStartTick) / totalGridTicks))
+      el.style.opacity = '1'
+      el.style.left = `${ratio * 100}%`
+    }
+
+    updatePlayhead(transport.getCurrentTick())
+    return transport.subscribeFrame(updatePlayhead)
+  }, [activeClip, clipStartTick, clipEndTick, totalGridTicks, transport])
 
   useEffect(() => {
     return () => {
@@ -170,7 +202,6 @@ export function PianoRollPanel() {
   }
 
   const notes = activeClip.notes ?? []
-  const totalSteps = Math.max(16, Math.ceil(activeClip.durationTicks / TICKS_PER_SIXTEENTH))
   const selectedNote =
     (ui.selectedNoteId ? notes.find((n) => n.id === ui.selectedNoteId) : null) ?? null
 
@@ -348,9 +379,20 @@ export function PianoRollPanel() {
           }}
         >
           {/* Step header */}
-          <div className={styles.stepHeaderRow} aria-hidden="true">
+          <div className={styles.stepHeaderRow}>
             <span className={styles.keyColHeader}>Key</span>
-            <div className={styles.stepHeaderCells}>
+            <div
+              className={styles.stepHeaderCells}
+              data-locked={isInputLocked ? 'true' : undefined}
+              onClick={(event) => {
+                if (isInputLocked) return
+                const rect = event.currentTarget.getBoundingClientRect()
+                if (rect.width <= 0) return
+                const x = Math.max(0, Math.min(rect.width - 1, event.clientX - rect.left))
+                const stepIndex = Math.min(totalSteps - 1, Math.floor((x / rect.width) * totalSteps))
+                seek(activeClip.startTick + stepIndex * TICKS_PER_SIXTEENTH)
+              }}
+            >
               {Array.from({ length: totalSteps }, (_, stepIdx) => (
                 <span
                   key={stepIdx}
@@ -366,6 +408,15 @@ export function PianoRollPanel() {
                 </span>
               ))}
             </div>
+          </div>
+
+          {/* Linked playhead line */}
+          <div className={styles.playheadLayer} aria-hidden="true">
+            <div
+              ref={playheadRef}
+              className={styles.playheadLine}
+              data-testid="piano-roll-playhead"
+            />
           </div>
 
           {/* Pitch rows */}

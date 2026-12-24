@@ -71,9 +71,60 @@
   z-index: var(--z-sticky-ruler);
   background-color: var(--bg-ruler);
   border-bottom: 1px solid var(--border-default);
-  cursor: pointer;
+  cursor: ew-resize;
   user-select: none;
-  overflow: hidden;
+  touch-action: none;
+  overflow: visible;
+}
+
+.rulerCell[data-scrubbing='true'],
+.rulerCell[data-scrubbing='true'] .rulerPlayheadHandle {
+  cursor: grabbing;
+}
+
+.rulerPlayheadHandle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 28px;
+  margin-left: -14px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
+  will-change: transform;
+  transform: translate3d(0px, 0, 0);
+}
+
+.rulerPlayheadCap {
+  flex-shrink: 0;
+  display: block;
+  fill: var(--accent-primary);
+  stroke: #f8fafc;
+  stroke-width: 1.5;
+  filter: drop-shadow(0 1px 4px rgba(56, 189, 248, 0.55));
+}
+
+.rulerPlayheadLine {
+  width: 2px;
+  flex: 1 1 auto;
+  background-color: #f8fafc;
+  box-shadow: 0 0 6px rgba(56, 189, 248, 0.75);
+  pointer-events: none;
+}
+
+.rulerPlayheadHandle[data-recording='true'] .rulerPlayheadCap {
+  fill: var(--status-rec);
+  filter: drop-shadow(0 1px 4px rgba(239, 68, 68, 0.65));
+}
+
+.rulerPlayheadHandle[data-recording='true'] .rulerPlayheadLine {
+  background-color: var(--status-rec);
+  box-shadow: 0 0 6px rgba(239, 68, 68, 0.75);
 }
 
 .loopRange {
@@ -507,7 +558,7 @@
 
 .playheadOverlay {
   grid-column: 2;
-  grid-row: 1 / -1;
+  grid-row: 2 / -1;
   position: relative;
   pointer-events: none;
   z-index: var(--z-playhead);
@@ -520,19 +571,15 @@
   bottom: 0;
   left: 0;
   width: 2px;
-  background-color: var(--accent-primary);
+  background-color: #f8fafc;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.75);
   will-change: transform;
   transform: translate3d(0px, 0, 0);
 }
 
-.playheadHead {
-  position: absolute;
-  top: 0;
-  left: -5px;
-  width: 12px;
-  height: 10px;
-  background-color: var(--accent-primary);
-  clip-path: polygon(0 0, 100% 0, 50% 100%);
+.playhead[data-recording='true'] {
+  background-color: var(--status-rec);
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.75);
 }
 
 @media (max-width: 767px) {

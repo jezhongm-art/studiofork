@@ -139,9 +139,33 @@
 }
 
 .rollGrid {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: calc(52px + var(--step-count, 32) * 24px);
+}
+
+.playheadLayer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 52px;
+  right: 0;
+  pointer-events: none;
+  z-index: 4;
+  overflow: hidden;
+}
+
+.playheadLine {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 2px;
+  background-color: #f8fafc;
+  box-shadow: 0 0 6px rgba(56, 189, 248, 0.75);
+  opacity: 0;
+  will-change: left, opacity;
 }
 
 .stepHeaderRow {
@@ -171,6 +195,11 @@
 .stepHeaderCells {
   display: grid;
   grid-template-columns: repeat(var(--step-count, 32), minmax(24px, 1fr));
+  cursor: pointer;
+}
+
+.stepHeaderCells[data-locked='true'] {
+  cursor: default;
 }
 
 .stepHeaderCell {
@@ -363,5 +392,9 @@
   .stepHeaderRow,
   .pitchRow {
     grid-template-columns: 48px 1fr;
+  }
+
+  .playheadLayer {
+    left: 48px;
   }
 }

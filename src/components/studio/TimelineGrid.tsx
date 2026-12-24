@@ -1,5 +1,12 @@
 import { AudioWaveform, Drum, Music2, Plus } from 'lucide-react'
-import { useEffect, useMemo, useRef, useSyncExternalStore, type MouseEvent } from 'react'
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+  type MouseEvent,
+  type PointerEvent,
+} from 'react'
 import { isTrackAudible } from '../../domain/audible.ts'
 import {
   isPanAutomationActive,
@@ -7,10 +14,13 @@ import {
 } from '../../domain/automation.ts'
 import { isTrackFxNeutral } from '../../domain/fx.ts'
 import {
+  formatTimecode,
   getEffectiveClipDurationTicks,
   pxToTicks,
   snapTicks,
   TICKS_PER_BAR,
+  TICKS_PER_SIXTEENTH,
+  ticksToBarBeatTick,
   ticksToPx,
 } from '../../domain/timebase.ts'
 import { useProjects } from '../../state/projectsContext.ts'
@@ -141,6 +151,7 @@ export function TimelineGrid() {
     transport,
     ui,
     getAssetPeaks,
+    togglePlay,
     seek,
     selectTrack,
     selectClip,
@@ -158,8 +169,16 @@ export function TimelineGrid() {
     transport.getSnapshot,
   )
   const isInputLocked = snapshot.isInputLocked
+  const isRecording = snapshot.isRecording
 
+  const scrollContainerRef = useRef<HTMLElement>(null)
+  const rulerCellRef = useRef<HTMLDivElement>(null)
   const playheadRef = useRef<HTMLDivElement>(null)
+  const rulerHandleRef = useRef<HTMLDivElement>(null)
+  const isScrubbingRef = useRef(false)
+  const scrubPointerIdRef = useRef<number | null>(null)
+  const wasPlayingRef = useRef(false)
+  const lastScrubTickRef = useRef<number | null>(null)
 
   const totalTicks = useMemo(() => {
     const maxClipEndTick = project.tracks.reduce(
@@ -187,23 +206,114 @@ export function TimelineGrid() {
   // Direct DOM ref playhead update on rAF frames and when pxPerBeat changes (0 React re-renders)
   useEffect(() => {
     const updatePosition = (tick: number) => {
-      if (!playheadRef.current) {
-        return
-      }
       const x = ticksToPx(tick, ui.pxPerBeat)
-      playheadRef.current.style.transform = `translate3d(${x}px, 0, 0)`
+      const transform = `translate3d(${x}px, 0, 0)`
+      if (playheadRef.current) {
+        playheadRef.current.style.transform = transform
+      }
+      if (rulerHandleRef.current) {
+        rulerHandleRef.current.style.transform = transform
+      }
+      if (rulerCellRef.current) {
+        rulerCellRef.current.setAttribute('aria-valuenow', String(tick))
+        rulerCellRef.current.setAttribute(
+          'aria-valuetext',
+          `${ticksToBarBeatTick(tick)} (${formatTimecode(tick, project.bpm)})`,
+        )
+      }
+
+      const container = scrollContainerRef.current
+      if (
+        container &&
+        transport.getSnapshot().isPlaying &&
+        !isScrubbingRef.current
+      ) {
+        const trackHeaderWidth = rulerCellRef.current?.offsetLeft ?? 0
+        const visibleTimelineWidth = container.clientWidth - trackHeaderWidth
+        if (visibleTimelineWidth > 64) {
+          if (x > container.scrollLeft + visibleTimelineWidth - 32) {
+            container.scrollLeft = Math.max(0, x - 32)
+          } else if (x < container.scrollLeft) {
+            container.scrollLeft = Math.max(0, x - 32)
+          }
+        }
+      }
     }
 
     updatePosition(transport.getCurrentTick())
     return transport.subscribeFrame(updatePosition)
-  }, [transport, ui.pxPerBeat])
+  }, [transport, ui.pxPerBeat, project.bpm])
 
-  const handleRulerClick = (event: MouseEvent<HTMLDivElement>) => {
-    const rect = event.currentTarget.getBoundingClientRect()
-    const offsetX = Math.max(0, event.clientX - rect.left)
+  const getTickFromClientX = (clientX: number, free: boolean): number => {
+    const rect = rulerCellRef.current?.getBoundingClientRect()
+    if (!rect) {
+      return 0
+    }
+    const offsetX = Math.max(0, Math.min(timelineWidthPx, clientX - rect.left))
     const rawTick = pxToTicks(offsetX, ui.pxPerBeat)
-    const snapped = snapTicks(rawTick, DEFAULT_SNAP_TICKS)
-    seek(snapped)
+    const snapped = free ? rawTick : snapTicks(rawTick, TICKS_PER_SIXTEENTH)
+    return Math.min(totalTicks, Math.max(0, snapped))
+  }
+
+  const handleRulerPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (isInputLocked || event.button !== 0) {
+      return
+    }
+    event.currentTarget.setPointerCapture(event.pointerId)
+    scrubPointerIdRef.current = event.pointerId
+    isScrubbingRef.current = true
+    event.currentTarget.dataset.scrubbing = 'true'
+
+    const snap = transport.getSnapshot()
+    wasPlayingRef.current = snap.isPlaying && !snap.isRecording
+    if (wasPlayingRef.current) {
+      transport.pause()
+    }
+
+    const nextTick = getTickFromClientX(event.clientX, event.shiftKey)
+    lastScrubTickRef.current = nextTick
+    seek(nextTick)
+  }
+
+  const handleRulerPointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    if (!isScrubbingRef.current || scrubPointerIdRef.current !== event.pointerId) {
+      return
+    }
+    const nextTick = getTickFromClientX(event.clientX, event.shiftKey)
+    lastScrubTickRef.current = nextTick
+    seek(nextTick)
+  }
+
+  const finishRulerScrub = (event: PointerEvent<HTMLDivElement>) => {
+    if (!isScrubbingRef.current || scrubPointerIdRef.current !== event.pointerId) {
+      return
+    }
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId)
+    }
+    isScrubbingRef.current = false
+    scrubPointerIdRef.current = null
+    delete event.currentTarget.dataset.scrubbing
+
+    const finalTick = lastScrubTickRef.current ?? getTickFromClientX(event.clientX, event.shiftKey)
+    lastScrubTickRef.current = null
+    seek(finalTick)
+
+    if (wasPlayingRef.current) {
+      wasPlayingRef.current = false
+      transport.play()
+    }
+  }
+
+  const handleRulerDoubleClick = (event: MouseEvent<HTMLDivElement>) => {
+    if (isInputLocked) {
+      return
+    }
+    const nextTick = getTickFromClientX(event.clientX, event.shiftKey)
+    seek(nextTick)
+    if (!transport.getSnapshot().isPlaying) {
+      togglePlay()
+    }
   }
 
   const handleTrackHeaderClick = (track: Track) => {
@@ -220,7 +330,11 @@ export function TimelineGrid() {
   )
 
   return (
-    <section className={styles.scrollContainer} aria-label="マルチトラックタイムライン">
+    <section
+      ref={scrollContainerRef}
+      className={styles.scrollContainer}
+      aria-label="マルチトラックタイムライン"
+    >
       <div
         className={styles.grid}
         style={{
@@ -244,18 +358,26 @@ export function TimelineGrid() {
 
         {/* Sticky top ruler */}
         <div
+          ref={rulerCellRef}
           className={styles.rulerCell}
-          onClick={handleRulerClick}
+          onPointerDown={handleRulerPointerDown}
+          onPointerMove={handleRulerPointerMove}
+          onPointerUp={finishRulerScrub}
+          onPointerCancel={finishRulerScrub}
+          onDoubleClick={handleRulerDoubleClick}
           role="slider"
-          aria-label="タイムラインルーラー（クリックでシーク）"
+          aria-label="タイムラインルーラー（クリック・ドラッグでシーク、ダブルクリックで再生）"
           aria-valuemin={0}
           aria-valuemax={totalTicks}
           aria-valuenow={0}
           tabIndex={0}
           onKeyDown={(e) => {
+            if (isInputLocked) {
+              return
+            }
             if (e.key === 'ArrowRight') {
               e.preventDefault()
-              seek(transport.getCurrentTick() + DEFAULT_SNAP_TICKS)
+              seek(Math.min(totalTicks, transport.getCurrentTick() + DEFAULT_SNAP_TICKS))
             } else if (e.key === 'ArrowLeft') {
               e.preventDefault()
               seek(Math.max(0, transport.getCurrentTick() - DEFAULT_SNAP_TICKS))
@@ -279,6 +401,24 @@ export function TimelineGrid() {
                 <span className={`${styles.barNumber} tabular-nums`}>{barIdx + 1}</span>
               </div>
             ))}
+          </div>
+          <div
+            ref={rulerHandleRef}
+            className={styles.rulerPlayheadHandle}
+            data-recording={isRecording ? 'true' : undefined}
+            data-testid="ruler-playhead-handle"
+            aria-hidden="true"
+          >
+            <svg
+              className={styles.rulerPlayheadCap}
+              width="14"
+              height="16"
+              viewBox="0 0 14 16"
+              aria-hidden="true"
+            >
+              <polygon points="1,1 13,1 13,10 7,15 1,10" />
+            </svg>
+            <span className={styles.rulerPlayheadLine} />
           </div>
         </div>
 
@@ -520,15 +660,14 @@ export function TimelineGrid() {
           )
         })}
 
-        {/* Playhead overlay spanning ruler + all track lanes (x = 0 at tick 0) */}
+        {/* Playhead line overlay across track lanes (stays below sticky track header z=20) */}
         <div className={styles.playheadOverlay} aria-hidden="true">
           <div
             ref={playheadRef}
             className={styles.playhead}
+            data-recording={isRecording ? 'true' : undefined}
             data-testid="timeline-playhead"
-          >
-            <div className={styles.playheadHead} />
-          </div>
+          />
         </div>
       </div>
     </section>

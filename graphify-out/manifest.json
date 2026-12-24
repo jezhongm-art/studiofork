@@ -114,15 +114,15 @@
     "semantic_hash": "31c9492ad5a3e3dbc9d0af84f349bb74"
   },
   "src/components/studio/TimelineGrid.module.css": {
-    "mtime": 1798112621.171451,
-    "seen": 1798113052.0923274,
-    "ast_hash": "3a95c00169cf887369d430add805b575",
+    "mtime": 1798114285.9237413,
+    "seen": 1798114341.513663,
+    "ast_hash": "79e0babde7423285690e51b1e6570992",
     "semantic_hash": ""
   },
   "src/components/studio/TimelineGrid.tsx": {
-    "mtime": 1798112621.163794,
-    "seen": 1798113052.0923274,
-    "ast_hash": "4891e4b52e48c2853427a00e2c6e3926",
+    "mtime": 1798114285.9170005,
+    "seen": 1798114341.513663,
+    "ast_hash": "ff13772acd3d9b1969c0acd101295e0e",
     "semantic_hash": ""
   },
   "src/components/studio/TransportBar.module.css": {
@@ -618,15 +618,15 @@
     "semantic_hash": ""
   },
   "src/components/studio/dock/PianoRollPanel.module.css": {
-    "mtime": 1798113772.5827384,
-    "seen": 1798113821.0180874,
-    "ast_hash": "b02d46a9188a01d3de08a5313ba00a57",
+    "mtime": 1798114285.9434247,
+    "seen": 1798114341.513663,
+    "ast_hash": "70e8a8370e77c4cfe519f1ce5b90151d",
     "semantic_hash": ""
   },
   "src/components/studio/dock/PianoRollPanel.tsx": {
-    "mtime": 1798113772.5734181,
-    "seen": 1798113821.0180874,
-    "ast_hash": "6e00ee7fa4da0d3248b667e385cf569f",
+    "mtime": 1798114285.933089,
+    "seen": 1798114341.513663,
+    "ast_hash": "1f131efc9bc29664c8d7445389029de6",
     "semantic_hash": ""
   },
   "src/domain/automation.ts": {
