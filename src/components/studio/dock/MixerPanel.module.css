@@ -325,6 +325,7 @@
 
   .channelStrip {
     width: 100%;
+    container-type: inline-size;
   }
 
   .rangeInput, .trackTitleBtn, .toggleBtn, .renameBtn {
@@ -336,12 +337,16 @@
   }
 
   .renameInput {
-    height: 36px;
+    height: 44px;
     font-size: 16px;
   }
 
   .panAutoReleaseBtn {
     min-height: 44px;
     padding: 0 8px;
+  }
+
+  @container (max-width: 187px) {
+    .buttonRowAudio { grid-template-columns: repeat(2, 1fr); }
   }
 }

@@ -739,8 +739,8 @@ export function HomePage() {
                       activeInvite ? (
                         <div className={styles.inviteBox}>
                           <div className={styles.inviteUrlRow}>
-                            <input
-                              type="text"
+                            <textarea
+                              rows={4}
                               readOnly
                               value={activeInvite.url}
                               className={styles.inviteUrlInput}

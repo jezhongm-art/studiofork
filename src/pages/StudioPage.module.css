@@ -323,6 +323,7 @@
 }
 
 .deleteDialogText {
+  overflow-wrap: anywhere;
   margin: 0;
   font-size: var(--text-sm);
   color: var(--text-primary);
@@ -527,7 +528,7 @@
   }
 
   .clipRenameInput {
-    height: 40px;
+    height: 44px;
     font-size: 16px;
     max-width: none;
   }
@@ -541,4 +542,14 @@
   .shortcutDesc {
     text-align: left;
   }
+}
+
+@media (max-width: 599px) {
+  .clipActionButtons:has(.clipNudgeGroup) {
+    display: grid;
+    grid-template-columns: 1fr 1fr 0.8fr minmax(90px, 1fr);
+  }
+  .clipToolBtn:nth-child(2) { grid-column: span 2; }
+  .clipNudgeBtn { flex: 1; }
+  .clipToolBtn, .clipClearBtn, .clipDeleteBtn { padding-inline: 4px; }
 }

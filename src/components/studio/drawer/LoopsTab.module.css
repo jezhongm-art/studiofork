@@ -6,6 +6,7 @@
   padding: var(--space-3);
   gap: var(--space-3);
   overflow-y: auto;
+  container-type: inline-size;
 }
 
 .filterBar {
@@ -137,6 +138,11 @@
 .addBtn:hover {
   background-color: rgba(56, 189, 248, 0.22);
   border-color: var(--accent-primary);
+}
+
+@container (max-width: 298px) {
+  .filterBtn { padding-inline: 2px; flex: 1 0 auto; }
+  .filterBar { gap: 3px; }
 }
 
 @media (max-width: 767px) {

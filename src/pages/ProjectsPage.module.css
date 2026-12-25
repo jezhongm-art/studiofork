@@ -211,6 +211,8 @@
 }
 
 .folderFilterPill {
+  max-width: 100%;
+  overflow-wrap: anywhere;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -414,7 +416,7 @@
 }
 
 .bandSelect {
-  max-width: 132px;
+  width: 132px;
   min-height: 36px;
   padding: 0 8px;
   border-radius: var(--radius-sm);
@@ -551,6 +553,7 @@
 }
 
 .dialogText {
+  overflow-wrap: anywhere;
   margin: 0;
   font-size: var(--text-sm);
   color: var(--text-primary);
@@ -583,7 +586,7 @@
   }
 
   .folderFilterPill {
-    min-height: 40px;
+    min-height: 44px;
   }
 
   .headerActions {
@@ -593,13 +596,15 @@
   }
 
   .rowInner {
-    flex-wrap: wrap;
-    gap: 8px;
-    padding: 10px;
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr);
+    gap: 6px 10px;
+    padding: 8px 10px;
   }
 
   .rowMainBtn {
-    flex: 1 1 160px;
+    padding-inline: 0;
+    width: 100%;
   }
 
   .rowMeta {
@@ -607,13 +612,14 @@
   }
 
   .rowRight {
-    width: 100%;
+    grid-column: 2;
+    min-width: 0;
     justify-content: flex-end;
-    padding-left: 52px;
   }
 
   .bandSelect {
     flex: 1 1 auto;
+    min-width: 0;
     max-width: none;
     min-height: 44px;
   }

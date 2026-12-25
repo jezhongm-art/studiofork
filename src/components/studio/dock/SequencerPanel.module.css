@@ -253,3 +253,7 @@
     justify-content: center;
   }
 }
+
+@media (max-width: 385px) {
+  .stepRow { grid-template-columns: repeat(4, minmax(44px, 1fr)); }
+}

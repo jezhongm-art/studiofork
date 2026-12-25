@@ -20,7 +20,7 @@
 .surface {
   display: flex;
   flex-direction: column;
-  max-height: 85dvh;
+  max-height: calc(85dvh - 2px);
 }
 
 .header {
@@ -81,7 +81,7 @@
   }
 
   .surface {
-    max-height: 88dvh;
+    max-height: calc(88dvh - 2px);
   }
 
   .closeBtn {

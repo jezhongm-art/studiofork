@@ -378,7 +378,8 @@
 
 .detailTitle {
   margin: 0;
-  font-size: 22px;
+  font-size: clamp(18px, 5vw, 22px);
+  text-wrap: balance;
   font-weight: 700;
   letter-spacing: -0.02em;
   overflow-wrap: anywhere;
@@ -483,7 +484,11 @@
   flex: 1 1 220px;
   min-width: 0;
   min-height: 44px;
-  padding: 0 12px;
+  padding: 10px 12px;
+  resize: none;
+  field-sizing: content;
+  overflow-wrap: anywhere;
+  word-break: break-all;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-default);
   background: var(--bg-panel);
@@ -541,6 +546,8 @@
 }
 
 .memberName {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -555,6 +562,7 @@
 }
 
 .selfTag {
+  flex: none;
   padding: 1px 6px;
   border-radius: 999px;
   background: var(--bg-surface);
@@ -615,6 +623,7 @@
 }
 
 .dialogText {
+  overflow-wrap: anywhere;
   margin: 0;
   font-size: var(--text-sm);
   color: var(--text-primary);
@@ -666,8 +675,11 @@
     flex: 1;
   }
 
+  .detailHeaderActions { width: 100%; }
+  .detailHeaderActions > button { flex: 1; }
+
   .detailPane {
-    padding: 18px;
+    padding: 15px;
     gap: 18px;
   }
 

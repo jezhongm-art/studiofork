@@ -296,8 +296,9 @@
 }
 
 @media (max-width: 767px) {
-  .panel { padding: 10px; }
-  .whiteKeyRow { gap: 1px; }
+  .panel { padding: 10px clamp(0px, 50vw - 176px, 10px); }
+  .keyboardStage { min-height: 124px; }
+  .whiteKeyRow { gap: 0; }
   .whiteKey { min-width: 0; padding-inline: 0; }
   .segmentBtn,
   .midiBtn {
@@ -315,8 +316,8 @@
   }
 
   .blackKey {
-    width: 12%;
-    margin-left: -2%;
+    width: max(44px, 8%);
+    margin-left: min(0px, 4% - 22px);
     padding-inline: 0;
   }
 

@@ -236,7 +236,7 @@
   font-size: var(--text-xs);
   font-weight: 600;
   color: var(--text-secondary);
-  max-width: clamp(0px, 50vw - 440px, 124px);
+  max-width: clamp(0px, 50vw - 395px, 124px);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

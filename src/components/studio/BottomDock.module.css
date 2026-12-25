@@ -59,7 +59,7 @@
 }
 
 .desktopOpen:has([id="dock-panel-fx"]:not([hidden])) {
-  height: var(--dock-height-custom, min(48dvh, 460px));
+  height: var(--dock-height-custom, min(var(--dock-height-desktop) + 12px, 460px));
 }
 
 .compactLabel { display: none; }
