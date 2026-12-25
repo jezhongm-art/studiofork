@@ -1,8 +1,9 @@
-import { AudioWaveform, Drum, Music2, Plus } from 'lucide-react'
+import { AudioWaveform, Drum, Headphones, Music2, Pencil, Plus, Trash2 } from 'lucide-react'
 import {
   useEffect,
   useMemo,
   useRef,
+  useState,
   useSyncExternalStore,
   type MouseEvent,
   type PointerEvent,
@@ -12,13 +13,15 @@ import {
   isPanAutomationActive,
   isVolumeAutomationActive,
 } from '../../domain/automation.ts'
+import { getAudioClipWaveformRange } from '../../domain/clipEdit.ts'
 import { isTrackFxNeutral } from '../../domain/fx.ts'
 import {
   formatTimecode,
   getEffectiveClipDurationTicks,
+  getTicksPerBar,
+  getTicksPerBeat,
   pxToTicks,
   snapTicks,
-  TICKS_PER_BAR,
   TICKS_PER_SIXTEENTH,
   ticksToBarBeatTick,
   ticksToPx,
@@ -26,8 +29,8 @@ import {
 import { useProjects } from '../../state/projectsContext.ts'
 import { useStudioSession } from '../../state/studioSessionContext.ts'
 import {
-  DEFAULT_SNAP_TICKS,
   MAX_PROJECT_TICKS,
+  PPQ,
   type AssetPeaksResult,
   type Clip,
   type Track,
@@ -39,6 +42,19 @@ import { WaveformCanvas } from './WaveformCanvas.tsx'
 
 const MIN_TIMELINE_BARS = 16
 const TAIL_PADDING_BARS = 4
+const CLIP_DRAG_THRESHOLD_PX = 4
+
+interface ClipDragSession {
+  readonly pointerId: number
+  readonly trackId: string
+  readonly clipId: string
+  readonly element: HTMLDivElement
+  readonly startClientX: number
+  readonly origStartTick: number
+  readonly effectiveDurationTicks: number
+  hasMoved: boolean
+  lastTargetTick: number
+}
 
 function TrackKindIcon({ kind }: { readonly kind: TrackKind }) {
   if (kind === 'drum') {
@@ -53,18 +69,25 @@ function TrackKindIcon({ kind }: { readonly kind: TrackKind }) {
 function ClipVisual({
   clip,
   color,
+  bpm,
   peaksResult,
 }: {
   readonly clip: Clip
   readonly color: string
+  readonly bpm: number
   readonly peaksResult?: AssetPeaksResult
 }) {
   if (clip.kind === 'pattern' && clip.pattern) {
+    const stepCount = Math.max(4, clip.pattern.stepsPerBar)
     return (
       <div className={styles.patternMiniGrid} aria-hidden="true">
         {clip.pattern.rows.slice(0, 4).map((row) => (
-          <div key={row.id} className={styles.patternMiniRow}>
-            {row.steps.map((active, idx) => (
+          <div
+            key={row.id}
+            className={styles.patternMiniRow}
+            style={{ gridTemplateColumns: `repeat(${stepCount}, 1fr)` }}
+          >
+            {row.steps.slice(0, stepCount).map((active, idx) => (
               <span
                 key={idx}
                 className={styles.patternMiniCell}
@@ -82,6 +105,7 @@ function ClipVisual({
 
   if (clip.kind === 'audio') {
     const resolved = peaksResult ?? { status: 'loading' as const, peaks: null }
+    const { startRatio, endRatio } = getAudioClipWaveformRange(clip, bpm)
     return (
       <WaveformCanvas
         assetId={clip.assetId}
@@ -89,6 +113,8 @@ function ClipVisual({
         status={resolved.status}
         color={color}
         clipName={clip.name}
+        startRatio={startRatio}
+        endRatio={endRatio}
       />
     )
   }
@@ -137,6 +163,8 @@ function ClipVisual({
 
 export function TimelineGrid() {
   const {
+    renameTrack,
+    moveClip,
     toggleMute,
     toggleSolo,
     toggleArm,
@@ -156,9 +184,11 @@ export function TimelineGrid() {
     selectTrack,
     selectClip,
     selectAutomationPoint,
+    requestDeleteTrack,
     openTrackFx,
     toggleAutomationOverlay,
     setActiveAutomationLane,
+    toggleTrackMonitor,
     setMobileOverlay,
     openModal,
   } = useStudioSession()
@@ -171,6 +201,10 @@ export function TimelineGrid() {
   const isInputLocked = snapshot.isInputLocked
   const isRecording = snapshot.isRecording
 
+  const [editingTrackId, setEditingTrackId] = useState<string | null>(null)
+  const [editingTrackName, setEditingTrackName] = useState('')
+  const renameCancelledRef = useRef(false)
+
   const scrollContainerRef = useRef<HTMLElement>(null)
   const rulerCellRef = useRef<HTMLDivElement>(null)
   const playheadRef = useRef<HTMLDivElement>(null)
@@ -179,6 +213,11 @@ export function TimelineGrid() {
   const scrubPointerIdRef = useRef<number | null>(null)
   const wasPlayingRef = useRef(false)
   const lastScrubTickRef = useRef<number | null>(null)
+  const clipDragRef = useRef<ClipDragSession | null>(null)
+  const suppressClipClickRef = useRef(false)
+
+  const ticksPerBeat = getTicksPerBeat(project.timeSignature)
+  const ticksPerBar = getTicksPerBar(project.timeSignature)
 
   const totalTicks = useMemo(() => {
     const maxClipEndTick = project.tracks.reduce(
@@ -195,13 +234,14 @@ export function TimelineGrid() {
     )
     return Math.min(
       MAX_PROJECT_TICKS,
-      Math.max(MIN_TIMELINE_BARS * TICKS_PER_BAR, maxClipEndTick + TAIL_PADDING_BARS * TICKS_PER_BAR),
+      Math.max(MIN_TIMELINE_BARS * ticksPerBar, maxClipEndTick + TAIL_PADDING_BARS * ticksPerBar),
     )
-  }, [project.tracks, project.bpm])
+  }, [project.tracks, project.bpm, ticksPerBar])
 
-  const totalBars = Math.ceil(totalTicks / TICKS_PER_BAR)
+  const totalBars = Math.ceil(totalTicks / ticksPerBar)
   const timelineWidthPx = ticksToPx(totalTicks, ui.pxPerBeat)
-  const barWidthPx = ui.pxPerBeat * 4
+  const beatWidthPx = ticksToPx(ticksPerBeat, ui.pxPerBeat)
+  const barWidthPx = ticksToPx(ticksPerBar, ui.pxPerBeat)
 
   const hasTracks = project.tracks.length > 0
 
@@ -220,7 +260,7 @@ export function TimelineGrid() {
         rulerCellRef.current.setAttribute('aria-valuenow', String(tick))
         rulerCellRef.current.setAttribute(
           'aria-valuetext',
-          `${ticksToBarBeatTick(tick)} (${formatTimecode(tick, project.bpm)})`,
+          `${ticksToBarBeatTick(tick, project.timeSignature)} (${formatTimecode(tick, project.bpm)})`,
         )
       }
 
@@ -244,7 +284,7 @@ export function TimelineGrid() {
 
     updatePosition(transport.getCurrentTick())
     return transport.subscribeFrame(updatePosition)
-  }, [transport, ui.pxPerBeat, project.bpm, hasTracks])
+  }, [transport, ui.pxPerBeat, project.bpm, project.timeSignature, hasTracks])
 
   const getTickFromClientX = (clientX: number, free: boolean): number => {
     const rect = rulerCellRef.current?.getBoundingClientRect()
@@ -325,6 +365,162 @@ export function TimelineGrid() {
     }
   }
 
+  const startTrackRename = (track: Track) => {
+    if (isReadOnly || isInputLocked) {
+      return
+    }
+    renameCancelledRef.current = false
+    setEditingTrackId(track.id)
+    setEditingTrackName(track.name)
+  }
+
+  // F2 shortcut to immediately rename the selected track
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key !== 'F2' ||
+        event.repeat ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.altKey ||
+        isReadOnly ||
+        isInputLocked
+      ) {
+        return
+      }
+      if (document.querySelector('dialog[open]') !== null) {
+        return
+      }
+      const target = event.target
+      if (
+        target instanceof HTMLElement &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return
+      }
+      const selected = project.tracks.find((track) => track.id === ui.selectedTrackId)
+      if (!selected) {
+        return
+      }
+      event.preventDefault()
+      renameCancelledRef.current = false
+      setEditingTrackId(selected.id)
+      setEditingTrackName(selected.name)
+    }
+
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [isReadOnly, isInputLocked, project.tracks, ui.selectedTrackId])
+
+  const commitTrackRename = (trackId: string, rawName: string) => {
+    setEditingTrackId(null)
+    if (renameCancelledRef.current) {
+      renameCancelledRef.current = false
+      return
+    }
+    const trimmed = rawName.trim().slice(0, 48)
+    if (trimmed.length > 0) {
+      renameTrack(project.id, trackId, trimmed)
+    }
+  }
+
+  const computeDragTargetTick = (
+    session: ClipDragSession,
+    clientX: number,
+    freeSnap: boolean,
+  ): number => {
+    const rawDxPx = clientX - session.startClientX
+    const deltaTicks = Math.round((rawDxPx / ui.pxPerBeat) * PPQ)
+    const maxStart = Math.max(0, MAX_PROJECT_TICKS - session.effectiveDurationTicks)
+    const rawTick = Math.max(0, Math.min(maxStart, session.origStartTick + deltaTicks))
+    const targetTick = freeSnap ? rawTick : snapTicks(rawTick, TICKS_PER_SIXTEENTH)
+    return Math.max(0, Math.min(maxStart, targetTick))
+  }
+
+  const handleClipPointerDown = (
+    event: PointerEvent<HTMLDivElement>,
+    trackId: string,
+    clip: Clip,
+    effectiveDurationTicks: number,
+    isEditingAuto: boolean,
+  ) => {
+    if (
+      isInputLocked ||
+      isReadOnly ||
+      isEditingAuto ||
+      event.button !== 0
+    ) {
+      return
+    }
+    // Mobile touch relies on scroll/tap; enable direct drag on mouse/pen pointers
+    if (event.pointerType === 'touch') {
+      return
+    }
+    event.stopPropagation()
+    clipDragRef.current = {
+      pointerId: event.pointerId,
+      trackId,
+      clipId: clip.id,
+      element: event.currentTarget,
+      startClientX: event.clientX,
+      origStartTick: clip.startTick,
+      effectiveDurationTicks,
+      hasMoved: false,
+      lastTargetTick: clip.startTick,
+    }
+  }
+
+  const handleClipPointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    const session = clipDragRef.current
+    if (!session || session.pointerId !== event.pointerId) {
+      return
+    }
+    const rawDx = event.clientX - session.startClientX
+    if (!session.hasMoved) {
+      if (Math.abs(rawDx) < CLIP_DRAG_THRESHOLD_PX) {
+        return
+      }
+      session.hasMoved = true
+      try {
+        event.currentTarget.setPointerCapture(event.pointerId)
+      } catch {
+        // ignore if pointer capture unavailable
+      }
+      session.element.dataset.dragging = 'true'
+    }
+    event.preventDefault()
+    const targetTick = computeDragTargetTick(session, event.clientX, event.shiftKey)
+    session.lastTargetTick = targetTick
+    const dxPx = ticksToPx(targetTick, ui.pxPerBeat) - ticksToPx(session.origStartTick, ui.pxPerBeat)
+    session.element.style.transform = `translate3d(${dxPx}px, 0, 0)`
+  }
+
+  const finishClipDrag = (event: PointerEvent<HTMLDivElement>, commit: boolean) => {
+    const session = clipDragRef.current
+    if (!session || session.pointerId !== event.pointerId) {
+      return
+    }
+    clipDragRef.current = null
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId)
+    }
+    const didMove = session.hasMoved
+    session.element.style.transform = ''
+    delete session.element.dataset.dragging
+    if (didMove) {
+      suppressClipClickRef.current = true
+      if (commit && session.lastTargetTick !== session.origStartTick) {
+        moveClip(project.id, session.trackId, session.clipId, session.lastTargetTick)
+      }
+      selectClip(session.trackId, session.clipId)
+    }
+  }
+
   const loopLeftPx = ticksToPx(project.loop.startTick, ui.pxPerBeat)
   const loopWidthPx = Math.max(
     0,
@@ -341,7 +537,7 @@ export function TimelineGrid() {
         className={styles.grid}
         style={{
           ['--timeline-width' as string]: `${timelineWidthPx}px`,
-          ['--beat-width' as string]: `${ui.pxPerBeat}px`,
+          ['--beat-width' as string]: `${beatWidthPx}px`,
           ['--bar-width' as string]: `${barWidthPx}px`,
         }}
       >
@@ -380,10 +576,10 @@ export function TimelineGrid() {
             }
             if (e.key === 'ArrowRight') {
               e.preventDefault()
-              seek(Math.min(totalTicks, transport.getCurrentTick() + DEFAULT_SNAP_TICKS))
+              seek(Math.min(totalTicks, transport.getCurrentTick() + ticksPerBeat))
             } else if (e.key === 'ArrowLeft') {
               e.preventDefault()
-              seek(Math.max(0, transport.getCurrentTick() - DEFAULT_SNAP_TICKS))
+              seek(Math.max(0, transport.getCurrentTick() - ticksPerBeat))
             }
           }}
         >
@@ -449,18 +645,71 @@ export function TimelineGrid() {
                 <div className={styles.trackColorBar} aria-hidden="true" />
 
                 <div className={styles.trackMetaRow}>
-                  <button
-                    type="button"
-                    className={styles.trackSelectBtn}
-                    title={track.name}
-                    onClick={() => handleTrackHeaderClick(track)}
-                    aria-label={`${track.name} トラックを選択`}
-                  >
-                    <span className={styles.trackKindIcon}>
-                      <TrackKindIcon kind={track.kind} />
-                    </span>
-                    <span className={styles.trackName}>{track.name}</span>
-                  </button>
+                  {editingTrackId === track.id ? (
+                    <div className={styles.trackRenameWrap}>
+                      <span className={styles.trackKindIcon}>
+                        <TrackKindIcon kind={track.kind} />
+                      </span>
+                      <input
+                        type="text"
+                        maxLength={48}
+                        value={editingTrackName}
+                        autoFocus
+                        className={styles.trackRenameInput}
+                        aria-label="トラック名を編集"
+                        data-testid={`track-rename-input-${track.id}`}
+                        onFocus={(e) => e.currentTarget.select()}
+                        onChange={(e) => setEditingTrackName(e.target.value)}
+                        onBlur={() => commitTrackRename(track.id, editingTrackName)}
+                        onKeyDown={(e) => {
+                          e.stopPropagation()
+                          if (e.key === 'Enter') {
+                            e.preventDefault()
+                            commitTrackRename(track.id, editingTrackName)
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault()
+                            renameCancelledRef.current = true
+                            setEditingTrackId(null)
+                          }
+                        }}
+                      />
+                    </div>
+                  ) : (
+                    <div className={styles.trackTitleCluster}>
+                      <button
+                        type="button"
+                        className={styles.trackSelectBtn}
+                        title={`${track.name}（クリックで選択 / ダブルクリック・鉛筆ボタン・F2キーで名前変更）`}
+                        onClick={() => handleTrackHeaderClick(track)}
+                        onDoubleClick={(e) => {
+                          e.stopPropagation()
+                          if (!window.matchMedia('(max-width: 767px)').matches) {
+                            startTrackRename(track)
+                          }
+                        }}
+                        aria-label={`${track.name} トラックを選択`}
+                      >
+                        <span className={styles.trackKindIcon}>
+                          <TrackKindIcon kind={track.kind} />
+                        </span>
+                        <span className={styles.trackName}>{track.name}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.trackIconBtn}
+                        disabled={isReadOnly || isInputLocked}
+                        title={`${track.name} の名前を変更（F2）`}
+                        aria-label={`${track.name} の名前を変更`}
+                        data-testid={`track-rename-btn-${track.id}`}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          startTrackRename(track)
+                        }}
+                      >
+                        <Pencil size={14} aria-hidden="true" />
+                      </button>
+                    </div>
+                  )}
 
                   <div className={styles.trackButtons}>
                     <button
@@ -510,6 +759,32 @@ export function TimelineGrid() {
                     >
                       R
                     </button>
+                    {track.kind === 'audio' && (
+                      <button
+                        type="button"
+                        className={`${styles.controlToggle} ${
+                          track.monitorEnabled
+                            ? audible
+                              ? styles.monitorActive
+                              : styles.monitorMutedWarn
+                            : ''
+                        }`}
+                        disabled={isReadOnly}
+                        title={
+                          track.monitorEnabled
+                            ? audible
+                              ? 'ライブモニター ON（クリックで OFF）'
+                              : 'モニター ON（トラックがミュート中のためモニター音が出ません）'
+                            : 'ライブモニター（入力音をリアルタイムで聴く）'
+                        }
+                        onClick={() => toggleTrackMonitor(track.id)}
+                        aria-label={`${track.name} のライブモニターを切替`}
+                        aria-pressed={track.monitorEnabled === true}
+                        data-testid={`track-monitor-btn-${track.id}`}
+                      >
+                        <Headphones size={13} aria-hidden="true" />
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -548,7 +823,7 @@ export function TimelineGrid() {
                         className={`${styles.fxBadgeBtn} ${
                           track.fx.autoPitchEnabled ? styles.apBadgeActive : ''
                         }`}
-                        onClick={() => openTrackFx(track.id)}
+                        onClick={() => openTrackFx(track.id, 'autopitch')}
                         title={`${track.name} の AutoPitch を開く`}
                         aria-label={`${track.name} の AutoPitch パネルを開く`}
                       >
@@ -571,6 +846,17 @@ export function TimelineGrid() {
                       data-testid={`track-au-btn-${track.id}`}
                     >
                       Au
+                    </button>
+                    <button
+                      type="button"
+                      className={`${styles.fxBadgeBtn} ${styles.deleteTrackIconBtn}`}
+                      disabled={isReadOnly || isInputLocked}
+                      onClick={() => requestDeleteTrack(track.id)}
+                      title={`${track.name} を削除`}
+                      aria-label={`${track.name} トラックを削除`}
+                      data-testid={`track-delete-btn-${track.id}`}
+                    >
+                      <Trash2 size={12} aria-hidden="true" />
                     </button>
                   </div>
                 </div>
@@ -598,6 +884,7 @@ export function TimelineGrid() {
                     <div
                       key={clip.id}
                       data-clip-id={clip.id}
+                      data-start-tick={clip.startTick}
                       data-selected={isSelected ? 'true' : undefined}
                       role="button"
                       tabIndex={0}
@@ -607,11 +894,27 @@ export function TimelineGrid() {
                         width: `${widthPx}px`,
                         ['--clip-color' as string]: track.color,
                       }}
-                      title={`${clip.name} (${clip.kind})`}
+                      title={`${clip.name} (${clip.kind}) · 左右ドラッグで移動`}
                       aria-label={`${clip.name} クリップを選択`}
                       aria-pressed={isSelected}
+                      onPointerDown={(event) =>
+                        handleClipPointerDown(
+                          event,
+                          track.id,
+                          clip,
+                          effectiveDurationTicks,
+                          isEditingAuto,
+                        )
+                      }
+                      onPointerMove={handleClipPointerMove}
+                      onPointerUp={(event) => finishClipDrag(event, true)}
+                      onPointerCancel={(event) => finishClipDrag(event, false)}
                       onClick={(event) => {
                         event.stopPropagation()
+                        if (suppressClipClickRef.current) {
+                          suppressClipClickRef.current = false
+                          return
+                        }
                         selectClip(track.id, clip.id)
                       }}
                       onKeyDown={(event) => {
@@ -633,6 +936,7 @@ export function TimelineGrid() {
                       <ClipVisual
                         clip={clip}
                         color={track.color}
+                        bpm={project.bpm}
                         peaksResult={clip.kind === 'audio' ? getAssetPeaks(clip.assetId) : undefined}
                       />
                     </div>
@@ -675,8 +979,9 @@ export function TimelineGrid() {
         </div>
         <div className={styles.shortcuts}>
           <span><kbd>Space</kbd> 再生・一時停止</span>
-          <span>ルーラーをドラッグして再生位置を移動</span>
-          <span><kbd>Shift</kbd> でスナップ解除</span>
+          <span><kbd>F2</kbd> トラック改名</span>
+          <span><kbd>Ctrl+Z</kbd> 元に戻す</span>
+          <span><kbd>?</kbd> ショートカット一覧</span>
         </div>
 
         {/* Playhead line overlay across all track lanes (stays below sticky track header z=20) */}

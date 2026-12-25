@@ -15,11 +15,12 @@ import {
 import { useAuthSync } from '../../state/authSyncContext.ts'
 import { useProjects } from '../../state/projectsContext.ts'
 import { getAssetStore } from '../../storage/assetStore.ts'
-import type { Project, ProjectMasteringSettings } from '../../types/studio.ts'
+import type { Project, ProjectMasteringSettings, Track } from '../../types/studio.ts'
 import { ModalFrame } from './ModalFrame.tsx'
 import styles from './ExportShareModal.module.css'
 
 type ExportFormat = 'WAV' | 'MP3' | 'MIDI'
+type ExportScope = 'master' | 'single' | 'stems'
 
 interface ExportShareModalProps {
   readonly open: boolean
@@ -32,6 +33,38 @@ const FORMAT_OPTIONS: readonly { readonly id: ExportFormat; readonly note: strin
   { id: 'MP3', note: '320 kbps 共有用' },
   { id: 'MIDI', note: 'SMF Format 1・ノート/テンポ' },
 ]
+
+const SCOPE_OPTIONS: readonly { readonly id: ExportScope; readonly label: string; readonly note: string }[] = [
+  { id: 'master', label: 'マスター全体', note: '全可聴トラックを1ファイルへ統合' },
+  { id: 'single', label: '選択トラック 1 本', note: '指定トラックのみソロで書き出し' },
+  { id: 'stems', label: '全トラック個別', note: 'トラック別ステムを順番に保存' },
+]
+
+function waitAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {
+      const err =
+        typeof DOMException === 'function'
+          ? new DOMException('Export cancelled', 'AbortError')
+          : Object.assign(new Error('Export cancelled'), { name: 'AbortError' })
+      reject(err)
+      return
+    }
+    const timer = window.setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = () => {
+      window.clearTimeout(timer)
+      const err =
+        typeof DOMException === 'function'
+          ? new DOMException('Export cancelled', 'AbortError')
+          : Object.assign(new Error('Export cancelled'), { name: 'AbortError' })
+      reject(err)
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
 
 function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === 'AbortError'
@@ -74,7 +107,37 @@ function ExportShareModalContent({
   const savedSharing = sharingByProjectId[project.id]
 
   const [format, setFormat] = useState<ExportFormat>('WAV')
+  const [scope, setScope] = useState<ExportScope>('master')
+  const [selectedTrackId, setSelectedTrackId] = useState<string>(
+    () => project.tracks[0]?.id ?? '',
+  )
   const [aiMastering, setAiMastering] = useState(project.mastering?.enabled ?? false)
+
+  const resolvedTrack: Track | null =
+    project.tracks.find((track) => track.id === selectedTrackId) ??
+    project.tracks[0] ??
+    null
+  const stemTargets: readonly Track[] =
+    format === 'MIDI'
+      ? project.tracks.filter((track) => track.kind === 'midi' || track.kind === 'drum')
+      : project.tracks
+
+  let scopeBlockReason: string | null = null
+  if (scope === 'single') {
+    if (!resolvedTrack) {
+      scopeBlockReason = '書き出すトラックがありません。'
+    } else if (format === 'MIDI' && resolvedTrack.kind === 'audio') {
+      scopeBlockReason =
+        'Audio トラックは MIDI 形式では書き出せません。WAV / MP3 を選択するか、MIDI / Drum トラックを選んでください。'
+    }
+  } else if (scope === 'stems') {
+    if (project.tracks.length === 0) {
+      scopeBlockReason = '書き出すトラックがありません。'
+    } else if (format === 'MIDI' && stemTargets.length === 0) {
+      scopeBlockReason =
+        'MIDI 形式で書き出せる MIDI / Drum トラックがありません。WAV または MP3 を選択してください。'
+    }
+  }
   const [isPublic, setIsPublic] = useState(savedSharing?.isPublic ?? false)
   const [allowFork, setAllowFork] = useState(savedSharing?.allowFork ?? true)
   const [sharingBusy, setSharingBusy] = useState(false)
@@ -149,7 +212,7 @@ function ExportShareModalContent({
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault()
-    if (isExporting) {
+    if (isExporting || scopeBlockReason !== null) {
       return
     }
 
@@ -160,11 +223,101 @@ function ExportShareModalContent({
     setProgress(null)
 
     try {
+      const renderAndDownloadAudio = async (
+        onlyTrackId: string | undefined,
+        suffix: string | undefined,
+        masteringToApply: ProjectMasteringSettings | null,
+        labelPrefix: string,
+        onEncodeRatio?: (ratio: number) => void,
+      ): Promise<string | null> => {
+        const mixdown = await renderProjectMixdown({
+          project,
+          assetStore: getAssetStore(),
+          signal: controller.signal,
+          applyMastering: aiMastering,
+          masteringOverride: masteringToApply,
+          onlyTrackId,
+          onPhase: (phase) => {
+            if (mountedRef.current) {
+              setStatusMessage(`${labelPrefix}${phaseLabel(phase, format)}`)
+            }
+          },
+        })
+        if (controller.signal.aborted) {
+          return null
+        }
+        if (mountedRef.current) {
+          setStatusMessage(`${labelPrefix}${phaseLabel('encoding', format)}`)
+        }
+        if (format === 'WAV') {
+          const blob = encodeStereoWav16(mixdown.left, mixdown.right, mixdown.sampleRate)
+          const filename = buildExportFilename(project.title, project.bpm, 'wav', suffix)
+          triggerDownload(blob, filename)
+          onEncodeRatio?.(1)
+          return filename
+        }
+        onEncodeRatio?.(0)
+        const blob = await encodeStereoMp3(
+          mixdown.left,
+          mixdown.right,
+          mixdown.sampleRate,
+          320,
+          (ratio) => {
+            onEncodeRatio?.(ratio)
+          },
+          controller.signal,
+        )
+        if (controller.signal.aborted) {
+          return null
+        }
+        const filename = buildExportFilename(project.title, project.bpm, 'mp3', suffix)
+        triggerDownload(blob, filename)
+        onEncodeRatio?.(1)
+        return filename
+      }
+
       if (format === 'MIDI') {
+        if (scope === 'stems') {
+          const targets = stemTargets
+          for (let i = 0; i < targets.length; i++) {
+            if (controller.signal.aborted) {
+              return
+            }
+            const track = targets[i]
+            if (mountedRef.current) {
+              setStatusMessage(`${i + 1} / ${targets.length} トラック書き出し中（${track.name}）…`)
+              setProgress(i / targets.length)
+            }
+            const midiBytes = exportProjectToMidi(project, { onlyTrackId: track.id })
+            const blob = new Blob([midiBytes], { type: 'audio/midi' })
+            const filename = buildExportFilename(project.title, project.bpm, 'mid', track.name)
+            triggerDownload(blob, filename)
+            if (mountedRef.current) {
+              setProgress((i + 1) / targets.length)
+            }
+            if (i < targets.length - 1) {
+              await waitAbortable(150, controller.signal)
+            }
+          }
+          if (mountedRef.current) {
+            setStatusMessage(`${targets.length} トラックの MIDI 個別書き出しが完了しました。`)
+          }
+          return
+        }
+
+        const onlyTrack = scope === 'single' ? resolvedTrack : null
         setStatusMessage('MIDI データを生成しています…')
-        const midiBytes = exportProjectToMidi(project)
+        const midiBytes = exportProjectToMidi(
+          project,
+          onlyTrack ? { onlyTrackId: onlyTrack.id } : undefined,
+        )
         const blob = new Blob([midiBytes], { type: 'audio/midi' })
-        const filename = buildExportFilename(project.title, project.bpm, 'mid')
+        const filename = buildExportFilename(
+          project.title,
+          project.bpm,
+          'mid',
+          onlyTrack?.name,
+        )
         triggerDownload(blob, filename)
         if (mountedRef.current) {
           setStatusMessage(`${filename} のダウンロードを開始しました。`)
@@ -185,6 +338,7 @@ function ExportShareModalContent({
             assetStore: getAssetStore(),
             signal: controller.signal,
             applyMastering: false,
+            onlyTrackId: scope === 'single' ? resolvedTrack?.id : undefined,
           })
           if (controller.signal.aborted) {
             return
@@ -197,55 +351,58 @@ function ExportShareModalContent({
         }
       }
 
-      const mixdown = await renderProjectMixdown({
-        project,
-        assetStore: getAssetStore(),
-        signal: controller.signal,
-        applyMastering: aiMastering,
-        masteringOverride: masteringToApply,
-        onPhase: (phase) => {
-          if (mountedRef.current) {
-            setStatusMessage(phaseLabel(phase, format))
+      if (scope === 'stems') {
+        const targets = stemTargets
+        for (let i = 0; i < targets.length; i++) {
+          if (controller.signal.aborted) {
+            return
           }
-        },
-      })
-
-      if (controller.signal.aborted) {
+          const track = targets[i]
+          const prefix = `${i + 1} / ${targets.length} トラック書き出し中（${track.name}）: `
+          if (mountedRef.current) {
+            setStatusMessage(`${i + 1} / ${targets.length} トラック書き出し中（${track.name}）…`)
+            setProgress(i / targets.length)
+          }
+          const filename = await renderAndDownloadAudio(
+            track.id,
+            track.name,
+            masteringToApply,
+            prefix,
+            (subRatio) => {
+              if (mountedRef.current) {
+                setProgress((i + subRatio) / targets.length)
+              }
+            },
+          )
+          if (!filename || controller.signal.aborted) {
+            return
+          }
+          if (i < targets.length - 1) {
+            await waitAbortable(150, controller.signal)
+          }
+        }
+        if (mountedRef.current) {
+          setProgress(1)
+          setStatusMessage(`${targets.length} トラックの個別書き出しが完了しました。`)
+        }
         return
       }
 
-      if (mountedRef.current) {
-        setStatusMessage(phaseLabel('encoding', format))
-      }
-
-      if (format === 'WAV') {
-        const blob = encodeStereoWav16(mixdown.left, mixdown.right, mixdown.sampleRate)
-        const filename = buildExportFilename(project.title, project.bpm, 'wav')
-        triggerDownload(blob, filename)
-        if (mountedRef.current) {
-          setProgress(1)
-          setStatusMessage(`${filename} のダウンロードを開始しました。`)
-        }
-      } else {
-        setProgress(0)
-        const blob = await encodeStereoMp3(
-          mixdown.left,
-          mixdown.right,
-          mixdown.sampleRate,
-          320,
-          (ratio) => {
-            if (mountedRef.current) {
-              setProgress(ratio)
-            }
-          },
-          controller.signal,
-        )
-        const filename = buildExportFilename(project.title, project.bpm, 'mp3')
-        triggerDownload(blob, filename)
-        if (mountedRef.current) {
-          setProgress(1)
-          setStatusMessage(`${filename} のダウンロードを開始しました。`)
-        }
+      const onlyTrack = scope === 'single' ? resolvedTrack : null
+      const filename = await renderAndDownloadAudio(
+        onlyTrack?.id,
+        onlyTrack?.name,
+        masteringToApply,
+        '',
+        (ratio) => {
+          if (mountedRef.current) {
+            setProgress(ratio)
+          }
+        },
+      )
+      if (filename && mountedRef.current) {
+        setProgress(1)
+        setStatusMessage(`${filename} のダウンロードを開始しました。`)
       }
     } catch (error) {
       if (isAbortError(error)) {
@@ -276,9 +433,72 @@ function ExportShareModalContent({
       <div className={styles.projectInfo}>
         <span className={styles.projectName}>{project.title}</span>
         <span className={`${styles.projectMeta} tabular-nums`}>
-          {project.bpm} BPM · {project.tracks.length} トラック
+          {project.bpm} BPM · {project.timeSignature.numerator}/{project.timeSignature.denominator} · {project.tracks.length} トラック
         </span>
       </div>
+
+      <fieldset className={styles.fieldset} disabled={isExporting}>
+        <legend className={styles.legend}>書き出し対象</legend>
+        <div className={styles.scopeGrid}>
+          {SCOPE_OPTIONS.map((item) => {
+            const selected = scope === item.id
+            return (
+              <label
+                key={item.id}
+                className={`${styles.formatOption} ${
+                  selected ? styles.formatOptionSelected : ''
+                }`}
+                data-testid={`export-scope-${item.id}`}
+              >
+                <input
+                  type="radio"
+                  name="exportScope"
+                  value={item.id}
+                  checked={selected}
+                  onChange={() => setScope(item.id)}
+                  className={styles.srOnly}
+                />
+                <span className={styles.formatLabel}>{item.label}</span>
+                <span className={styles.formatNote}>{item.note}</span>
+              </label>
+            )
+          })}
+        </div>
+
+        {scope === 'single' && project.tracks.length > 0 && (
+          <label className={styles.trackSelectField}>
+            <span className={styles.trackSelectLabel}>対象トラック</span>
+            <select
+              className={styles.trackSelect}
+              value={resolvedTrack?.id ?? ''}
+              disabled={isExporting}
+              onChange={(e) => setSelectedTrackId(e.target.value)}
+              aria-label="書き出し対象トラック"
+              data-testid="export-track-select"
+            >
+              {project.tracks.map((track) => (
+                <option key={track.id} value={track.id}>
+                  {track.name} ({track.kind})
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+
+        {scope === 'stems' && project.tracks.length > 0 && !scopeBlockReason && (
+          <p className={styles.scopeHint}>
+            {format === 'MIDI'
+              ? `MIDI / Drum トラック（${stemTargets.length} 本）を順番に個別ダウンロードします。`
+              : `全 ${stemTargets.length} トラックを 1 本ずつ順番に個別ダウンロードします（ミュート設定に関わらず全トラック対象）。`}
+          </p>
+        )}
+
+        {scopeBlockReason && (
+          <p className={styles.scopeWarn} role="status" data-testid="export-scope-warning">
+            {scopeBlockReason}
+          </p>
+        )}
+      </fieldset>
 
       <fieldset className={styles.fieldset} disabled={isExporting}>
         <legend className={styles.legend}>ファイル形式</legend>
@@ -449,13 +669,26 @@ function ExportShareModalContent({
             閉じる
           </button>
         )}
-        <button type="submit" className={styles.primaryBtn} disabled={isExporting}>
+        <button
+          type="submit"
+          className={styles.primaryBtn}
+          disabled={isExporting || scopeBlockReason !== null}
+          data-testid="export-submit-btn"
+        >
           {isExporting ? (
             <Loader2 size={15} aria-hidden="true" />
           ) : (
             <Download size={15} aria-hidden="true" />
           )}
-          <span>{isExporting ? '書き出し中…' : `${format} を書き出す`}</span>
+          <span>
+            {isExporting
+              ? '書き出し中…'
+              : scope === 'stems'
+                ? `${stemTargets.length} トラックを ${format} 書き出し`
+                : scope === 'single' && resolvedTrack
+                  ? `選択トラックを ${format} 書き出し`
+                  : `${format} を書き出す`}
+          </span>
         </button>
       </div>
     </form>

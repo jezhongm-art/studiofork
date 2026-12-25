@@ -2,6 +2,7 @@ import {
   ChevronRight,
   Cloud,
   CloudOff,
+  Folder,
   GitFork,
   HardDrive,
   LogIn,
@@ -11,11 +12,13 @@ import {
   RotateCcw,
   Trash2,
 } from 'lucide-react'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { ModalFrame } from '../components/modals/ModalFrame.tsx'
+import { collectBandFolders, sanitizeFolderName } from '../domain/bandFolder.ts'
 import { useAuthSync, type SyncStatus } from '../state/authSyncContext.ts'
 import { useProjects } from '../state/projectsContext.ts'
+import { useBandFolders } from '../state/useBandFolders.ts'
 import type { Project } from '../types/studio.ts'
 import styles from './ProjectsPage.module.css'
 
@@ -64,6 +67,8 @@ export function ProjectsPage() {
     deleteProjectEverywhere,
   } = useAuthSync()
 
+  const { savedFolders } = useBandFolders()
+  const [selectedFolderFilter, setSelectedFolderFilter] = useState<string>('__all__')
   const [resetDialogOpen, setResetDialogOpen] = useState(false)
   const [statusMessage, setStatusMessage] = useState<{
     readonly kind: 'ok' | 'error'
@@ -75,10 +80,51 @@ export function ProjectsPage() {
   } | null>(null)
   const [deletingProjectId, setDeletingProjectId] = useState<string | null>(null)
 
-  const projectList = Object.values(projects).sort((a, b) => b.updatedAt - a.updatedAt)
+  const projectList = useMemo(
+    () => Object.values(projects).sort((a, b) => b.updatedAt - a.updatedAt),
+    [projects],
+  )
+  const bandFolders = useMemo(
+    () => collectBandFolders(projectList, savedFolders),
+    [projectList, savedFolders],
+  )
+  const activeFilter =
+    selectedFolderFilter === '__all__' ||
+    selectedFolderFilter === '__uncategorized__' ||
+    bandFolders.includes(selectedFolderFilter)
+      ? selectedFolderFilter
+      : '__all__'
+
+  const filteredProjects = useMemo(() => {
+    if (activeFilter === '__all__') return projectList
+    if (activeFilter === '__uncategorized__') {
+      return projectList.filter((project) => !sanitizeFolderName(project.folderName))
+    }
+    return projectList.filter(
+      (project) => sanitizeFolderName(project.folderName) === activeFilter,
+    )
+  }, [projectList, activeFilter])
+
+  const folderCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    let uncategorized = 0
+    for (const project of projectList) {
+      const folder = sanitizeFolderName(project.folderName)
+      if (folder) {
+        counts.set(folder, (counts.get(folder) ?? 0) + 1)
+      } else {
+        uncategorized += 1
+      }
+    }
+    return { counts, uncategorized }
+  }, [projectList])
 
   const handleCreate = () => {
-    const created = createProject()
+    const targetFolder =
+      activeFilter !== '__all__' && activeFilter !== '__uncategorized__'
+        ? activeFilter
+        : undefined
+    const created = createProject('audio', undefined, targetFolder)
     navigate(`/studio/${created.id}`)
   }
 
@@ -238,70 +284,143 @@ export function ProjectsPage() {
           </div>
         </section>
       ) : (
-        <ul className={styles.list} aria-label="ローカルプロジェクト一覧">
-          {projectList.map((project) => {
-            const isCollabEditor = Boolean(user && roleByProjectId[project.id] === 'editor')
-            const actionLabel = isCollabEditor
-              ? `「${project.title}」から退出`
-              : `「${project.title}」を削除`
-
-            return (
-              <li key={project.id} className={styles.listItem}>
-                <Link to={`/studio/${project.id}`} className={styles.rowLink}>
-                  <span className={styles.cover} aria-hidden="true">
-                    {project.tracks.slice(0, 5).map((track) => (
-                      <span key={track.id} style={{ background: track.color }} />
-                    ))}
-                  </span>
-                  <div className={styles.rowMain}>
-                    <div className={styles.rowTitleLine}>
-                      <span className={styles.projectTitle}>{project.title}</span>
-                      {project.isSeedDemo && (
-                        <span className={styles.originLabel}>デモ</span>
-                      )}
-                      {isCollabEditor && (
-                        <span className={styles.originLabel}>コラボ参加中</span>
-                      )}
-                    </div>
-
-                    <div className={`${styles.rowMeta} tabular-nums`}>
-                      <span>{project.bpm} BPM</span>
-                      <span>{project.tracks.length} トラック</span>
-                      <span>更新 {formatUpdatedAt(project.updatedAt)}</span>
-                      {project.forkedFromTitle && (
-                        <span className={styles.forkOrigin}>
-                          <GitFork size={12} aria-hidden="true" />
-                          <span>Fork 元: {project.forkedFromTitle}</span>
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className={styles.rowRight}>
-                    <span className={styles.storageLabel}>
-                      {user && !project.isSeedDemo ? syncStatusText(syncStatus) : 'ローカル保存'}
-                    </span>
-                    <ChevronRight size={16} aria-hidden="true" className={styles.chevron} />
-                  </div>
-                </Link>
+        <>
+          {bandFolders.length > 0 && (
+            <div
+              className={styles.folderFilterBar}
+              role="tablist"
+              aria-label="バンドフォルダ絞り込み"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeFilter === '__all__'}
+                className={`${styles.folderFilterPill} ${
+                  activeFilter === '__all__' ? styles.folderFilterPillActive : ''
+                }`}
+                onClick={() => setSelectedFolderFilter('__all__')}
+              >
+                <span>すべて</span>
+                <span className={`${styles.filterCount} tabular-nums`}>{projectList.length}</span>
+              </button>
+              {bandFolders.map((folder) => (
                 <button
+                  key={folder}
                   type="button"
-                  className={styles.rowActionBtn}
-                  aria-label={actionLabel}
-                  title={isCollabEditor ? '退出' : '削除'}
-                  disabled={isReadOnly || deletingProjectId === project.id}
-                  onClick={() => setDeleteTarget({ project, isCollabEditor })}
+                  role="tab"
+                  aria-selected={activeFilter === folder}
+                  className={`${styles.folderFilterPill} ${
+                    activeFilter === folder ? styles.folderFilterPillActive : ''
+                  }`}
+                  onClick={() => setSelectedFolderFilter(folder)}
                 >
-                  {isCollabEditor ? (
-                    <LogOut size={16} aria-hidden="true" />
-                  ) : (
-                    <Trash2 size={16} aria-hidden="true" />
-                  )}
+                  <Folder size={13} aria-hidden="true" />
+                  <span>{folder}</span>
+                  <span className={`${styles.filterCount} tabular-nums`}>
+                    {folderCounts.counts.get(folder) ?? 0}
+                  </span>
                 </button>
-              </li>
-            )
-          })}
-        </ul>
+              ))}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeFilter === '__uncategorized__'}
+                className={`${styles.folderFilterPill} ${
+                  activeFilter === '__uncategorized__' ? styles.folderFilterPillActive : ''
+                }`}
+                onClick={() => setSelectedFolderFilter('__uncategorized__')}
+              >
+                <span>未分類</span>
+                <span className={`${styles.filterCount} tabular-nums`}>
+                  {folderCounts.uncategorized}
+                </span>
+              </button>
+            </div>
+          )}
+
+          {filteredProjects.length === 0 ? (
+            <section className={styles.emptyState} aria-label="絞り込み結果が空">
+              <h2 className={styles.emptyTitle}>このフォルダにはまだプロジェクトがありません</h2>
+              <p className={styles.emptyText}>
+                「新規作成」からこのフォルダに曲を追加するか、トップ画面から既存の曲を移動できます。
+              </p>
+            </section>
+          ) : (
+            <ul className={styles.list} aria-label="ローカルプロジェクト一覧">
+              {filteredProjects.map((project) => {
+                const isCollabEditor = Boolean(user && roleByProjectId[project.id] === 'editor')
+                const actionLabel = isCollabEditor
+                  ? `「${project.title}」から退出`
+                  : `「${project.title}」を削除`
+
+                return (
+                  <li key={project.id} className={styles.listItem}>
+                    <Link to={`/studio/${project.id}`} className={styles.rowLink}>
+                      <span className={styles.cover} aria-hidden="true">
+                        {project.tracks.slice(0, 5).map((track) => (
+                          <span key={track.id} style={{ background: track.color }} />
+                        ))}
+                      </span>
+                      <div className={styles.rowMain}>
+                        <div className={styles.rowTitleLine}>
+                          <span className={styles.projectTitle}>{project.title}</span>
+                          {project.folderName && (
+                            <span className={styles.folderBadge}>
+                              <Folder size={11} aria-hidden="true" />
+                              <span>{project.folderName}</span>
+                            </span>
+                          )}
+                          {project.isSeedDemo && (
+                            <span className={styles.originLabel}>デモ</span>
+                          )}
+                          {isCollabEditor && (
+                            <span className={styles.originLabel}>コラボ参加中</span>
+                          )}
+                        </div>
+
+                        <div className={`${styles.rowMeta} tabular-nums`}>
+                          <span>{project.bpm} BPM</span>
+                          <span>
+                            {project.timeSignature.numerator}/{project.timeSignature.denominator}
+                          </span>
+                          <span>{project.tracks.length} トラック</span>
+                          <span>更新 {formatUpdatedAt(project.updatedAt)}</span>
+                          {project.forkedFromTitle && (
+                            <span className={styles.forkOrigin}>
+                              <GitFork size={12} aria-hidden="true" />
+                              <span>Fork 元: {project.forkedFromTitle}</span>
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className={styles.rowRight}>
+                        <span className={styles.storageLabel}>
+                          {user && !project.isSeedDemo ? syncStatusText(syncStatus) : 'ローカル保存'}
+                        </span>
+                        <ChevronRight size={16} aria-hidden="true" className={styles.chevron} />
+                      </div>
+                    </Link>
+                    <button
+                      type="button"
+                      className={styles.rowActionBtn}
+                      aria-label={actionLabel}
+                      title={isCollabEditor ? '退出' : '削除'}
+                      disabled={isReadOnly || deletingProjectId === project.id}
+                      onClick={() => setDeleteTarget({ project, isCollabEditor })}
+                    >
+                      {isCollabEditor ? (
+                        <LogOut size={16} aria-hidden="true" />
+                      ) : (
+                        <Trash2 size={16} aria-hidden="true" />
+                      )}
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+        </>
       )}
 
       <ModalFrame

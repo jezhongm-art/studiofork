@@ -113,27 +113,34 @@ export async function encodeStereoMp3(
   return new Blob(chunks, { type: 'audio/mpeg' })
 }
 
+function sanitizeFilenameSegment(raw: string, maxLen: number): string {
+  let cleaned = ''
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i)
+    cleaned += code <= 0x1f ? '_' : raw[i]
+  }
+  return cleaned
+    .replace(/[<>:"/\\|?*]+/g, '_')
+    .replace(/\s+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^[._]+|[._]+$/g, '')
+    .slice(0, maxLen)
+}
+
 /**
- * Build a filesystem-safe export filename from project title, BPM, and extension.
+ * Build a filesystem-safe export filename from project title, BPM, extension, and optional track suffix.
  */
 export function buildExportFilename(
   title: string,
   bpm: number,
   ext: 'wav' | 'mp3' | 'mid',
+  suffix?: string,
 ): string {
-  let cleaned = ''
-  for (let i = 0; i < title.length; i++) {
-    const code = title.charCodeAt(i)
-    cleaned += code <= 0x1f ? '_' : title[i]
-  }
-  const sanitized = cleaned
-    .replace(/[<>:"/\\|?*]+/g, '_')
-    .replace(/\s+/g, '_')
-    .replace(/_+/g, '_')
-    .replace(/^[._]+|[._]+$/g, '')
-    .slice(0, 80)
-
-  const base = sanitized.length > 0 ? sanitized : 'studiofork-project'
+  const sanitizedTitle = sanitizeFilenameSegment(title, 80)
+  const base = sanitizedTitle.length > 0 ? sanitizedTitle : 'studiofork-project'
   const safeBpm = clampBpm(bpm)
-  return `${base}_${safeBpm}bpm.${ext}`
+  const sanitizedSuffix = suffix ? sanitizeFilenameSegment(suffix, 48) : ''
+  return sanitizedSuffix.length > 0
+    ? `${base}_${sanitizedSuffix}_${safeBpm}bpm.${ext}`
+    : `${base}_${safeBpm}bpm.${ext}`
 }

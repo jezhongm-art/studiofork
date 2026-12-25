@@ -7,7 +7,12 @@ import {
   MAX_MIDI_NOTES_PER_CLIP,
 } from '../../../domain/midi.ts'
 import { createDefaultMidiClip } from '../../../domain/seedProjects.ts'
-import { TICKS_PER_BAR, TICKS_PER_SIXTEENTH } from '../../../domain/timebase.ts'
+import {
+  getStepsPerBar,
+  getTicksPerBar,
+  getTicksPerBeat,
+  TICKS_PER_SIXTEENTH,
+} from '../../../domain/timebase.ts'
 import { createId } from '../../../domain/uuid.ts'
 import { useProjects } from '../../../state/projectsContext.ts'
 import { useStudioSession } from '../../../state/studioSessionContext.ts'
@@ -99,8 +104,13 @@ export function PianoRollPanel() {
     viewport.scrollTop += offset - viewport.clientHeight / 2
   }, [activeClip?.id])
 
+  const ticksPerBar = getTicksPerBar(project.timeSignature)
+  const ticksPerBeat = getTicksPerBeat(project.timeSignature)
+  const stepsPerBar = getStepsPerBar(project.timeSignature)
+  const stepsPerBeat = Math.max(1, Math.round(ticksPerBeat / TICKS_PER_SIXTEENTH))
+
   const totalSteps = activeClip
-    ? Math.max(16, Math.ceil(activeClip.durationTicks / TICKS_PER_SIXTEENTH))
+    ? Math.max(stepsPerBar, Math.ceil(activeClip.durationTicks / TICKS_PER_SIXTEENTH))
     : 0
   const clipStartTick = activeClip?.startTick ?? 0
   const clipEndTick = activeClip ? activeClip.startTick + activeClip.durationTicks : 0
@@ -173,8 +183,8 @@ export function PianoRollPanel() {
 
   const handleCreateClip = () => {
     if (!canEdit) return
-    const startTick = Math.floor(transport.getCurrentTick() / TICKS_PER_BAR) * TICKS_PER_BAR
-    const clip = createDefaultMidiClip(`${selectedTrack.name} Clip`, startTick)
+    const startTick = Math.floor(transport.getCurrentTick() / ticksPerBar) * ticksPerBar
+    const clip = createDefaultMidiClip(`${selectedTrack.name} Clip`, startTick, undefined, ticksPerBar)
     createMidiClip(project.id, selectedTrack.id, clip)
     selectClip(selectedTrack.id, clip.id)
   }
@@ -390,6 +400,8 @@ export function PianoRollPanel() {
           className={styles.rollGrid}
           style={{
             ['--step-count' as string]: String(totalSteps),
+            ['--steps-per-bar' as string]: String(stepsPerBar),
+            ['--steps-per-beat' as string]: String(stepsPerBeat),
             ['--track-accent' as string]: selectedTrack.color,
           }}
         >
@@ -412,14 +424,16 @@ export function PianoRollPanel() {
                 <span
                   key={stepIdx}
                   className={`${styles.stepHeaderCell} ${
-                    stepIdx % 16 === 0
+                    stepIdx % stepsPerBar === 0
                       ? styles.stepBarStart
-                      : stepIdx % 4 === 0
+                      : stepIdx % stepsPerBeat === 0
                         ? styles.stepBeatStart
                         : ''
                   } tabular-nums`}
                 >
-                  {stepIdx % 4 === 0 ? `${Math.floor(stepIdx / 16) + 1}.${Math.floor((stepIdx % 16) / 4) + 1}` : ''}
+                  {stepIdx % stepsPerBeat === 0
+                    ? `${Math.floor(stepIdx / stepsPerBar) + 1}.${Math.floor((stepIdx % stepsPerBar) / stepsPerBeat) + 1}`
+                    : ''}
                 </span>
               ))}
             </div>

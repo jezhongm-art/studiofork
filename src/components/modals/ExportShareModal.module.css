@@ -41,10 +41,56 @@
   color: var(--text-secondary);
 }
 
-.formatGrid {
+.formatGrid,
+.scopeGrid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--space-2);
+}
+
+.trackSelectField {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.trackSelectLabel {
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+
+.trackSelect {
+  width: 100%;
+  min-height: 40px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+}
+
+.trackSelect:focus {
+  border-color: var(--accent-primary);
+}
+
+.scopeHint {
+  margin: 2px 0 0;
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+.scopeWarn {
+  margin: 2px 0 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background-color: var(--status-warn-soft);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: #fde68a;
+  font-size: var(--text-xs);
+  line-height: 1.45;
 }
 
 .formatOption {
@@ -311,9 +357,14 @@
 
   .copyBtn { min-height: 44px; }
   .formatOption { flex-direction: row; align-items: center; gap: 14px; min-height: 48px; }
-  .formatLabel { min-width: 44px; }
-  .formatGrid {
+  .formatLabel { min-width: 44px; flex-shrink: 0; }
+  .formatGrid,
+  .scopeGrid {
     grid-template-columns: 1fr;
+  }
+
+  .trackSelect {
+    min-height: 44px;
   }
 
   .actions {

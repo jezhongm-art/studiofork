@@ -8,6 +8,8 @@ export interface WaveformCanvasProps {
   readonly status: AssetPeaksStatus
   readonly color: string
   readonly clipName: string
+  readonly startRatio?: number
+  readonly endRatio?: number
 }
 
 export function WaveformCanvas({
@@ -16,9 +18,16 @@ export function WaveformCanvas({
   status,
   color,
   clipName,
+  startRatio = 0,
+  endRatio = 1,
 }: WaveformCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const safeStartRatio = Math.max(0, Math.min(1, Number.isFinite(startRatio) ? startRatio : 0))
+  const safeEndRatio = Math.max(
+    safeStartRatio,
+    Math.min(1, Number.isFinite(endRatio) ? endRatio : 1),
+  )
 
   useEffect(() => {
     if (status !== 'ready' || !peaks || peaks.length === 0) {
@@ -47,9 +56,19 @@ export function WaveformCanvas({
       context.setTransform(dpr, 0, 0, dpr, 0, 0)
       context.clearRect(0, 0, width, height)
 
+      const startPeakIndex = Math.min(
+        peaks.length - 1,
+        Math.floor(safeStartRatio * peaks.length),
+      )
+      const endPeakIndex = Math.max(
+        startPeakIndex + 1,
+        Math.min(peaks.length, Math.ceil(safeEndRatio * peaks.length)),
+      )
+      const sliceLength = Math.max(1, endPeakIndex - startPeakIndex)
+
       const centerY = height / 2
       const maxHalfHeight = Math.max(2, height * 0.44)
-      const barStep = Math.max(2, Math.floor(width / Math.min(peaks.length, width)))
+      const barStep = Math.max(2, Math.floor(width / Math.min(sliceLength, width)))
       const barWidth = Math.max(1, barStep - 1)
       const barCount = Math.max(1, Math.floor(width / barStep))
 
@@ -57,8 +76,16 @@ export function WaveformCanvas({
       context.globalAlpha = 0.82
 
       for (let i = 0; i < barCount; i++) {
-        const peakIdx = Math.min(peaks.length - 1, Math.floor((i * peaks.length) / barCount))
-        const endIdx = Math.max(peakIdx + 1, Math.floor(((i + 1) * peaks.length) / barCount))
+        const peakIdx =
+          startPeakIndex +
+          Math.min(sliceLength - 1, Math.floor((i * sliceLength) / barCount))
+        const endIdx = Math.min(
+          endPeakIndex,
+          Math.max(
+            peakIdx + 1,
+            startPeakIndex + Math.floor(((i + 1) * sliceLength) / barCount),
+          ),
+        )
         let maxVal = 0
         for (let j = peakIdx; j < endIdx && j < peaks.length; j++) {
           const val = peaks[j]
@@ -84,7 +111,7 @@ export function WaveformCanvas({
       }
     }
     return undefined
-  }, [status, peaks, color])
+  }, [status, peaks, color, safeStartRatio, safeEndRatio])
 
   if (status === 'missing') {
     return (
@@ -155,6 +182,8 @@ export function WaveformCanvas({
         ref={canvasRef}
         data-waveform-status="ready"
         data-asset-id={assetId ?? undefined}
+        data-slice-start={safeStartRatio.toFixed(3)}
+        data-slice-end={safeEndRatio.toFixed(3)}
         aria-hidden="true"
         style={{ display: 'block', width: '100%', height: '100%' }}
       />

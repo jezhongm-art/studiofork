@@ -1,14 +1,17 @@
 import {
+  Check,
   ChevronDown,
   ChevronUp,
   Grid3x3,
+  Headphones,
   Piano,
   Sliders,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
   X,
 } from 'lucide-react'
-import { lazy, Suspense, useEffect, useRef, useSyncExternalStore, type ComponentType } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore, type ComponentType } from 'react'
 import { isTrackAudible } from '../../domain/audible.ts'
 import {
   formatPan,
@@ -236,6 +239,7 @@ export function BottomDock() {
 
 export function TrackDetailSheet() {
   const {
+    renameTrack,
     toggleMute,
     toggleSolo,
     toggleArm,
@@ -249,8 +253,10 @@ export function TrackDetailSheet() {
     transport,
     ui,
     autoPitchStatusByTrack,
+    requestDeleteTrack,
     openTrackFx,
     openTrackAutomation,
+    toggleTrackMonitor,
     setMobileOverlay,
   } = useStudioSession()
 
@@ -268,6 +274,11 @@ export function TrackDetailSheet() {
   const isOpen = ui.mobileOverlay === 'trackDetail'
   const track =
     project.tracks.find((item) => item.id === ui.selectedTrackId) ?? project.tracks[0] ?? null
+
+  const [nameDraft, setNameDraft] = useState<{
+    readonly trackId: string
+    readonly value: string
+  } | null>(null)
 
   useEffect(() => {
     if (isOpen && !wasOpenRef.current) {
@@ -292,6 +303,8 @@ export function TrackDetailSheet() {
   const isArmable = track.kind === 'audio' || track.kind === 'midi'
   const panAutoActive = isPanAutomationActive(track)
   const volAutoActive = isVolumeAutomationActive(track)
+  const currentNameDraft =
+    nameDraft && nameDraft.trackId === track.id ? nameDraft.value : track.name
 
   return (
     <section
@@ -321,7 +334,57 @@ export function TrackDetailSheet() {
       </div>
 
       <div className={styles.trackSheetBody}>
-        <div className={styles.sheetToggleRow}>
+        <form
+          className={styles.sheetRenameField}
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (isReadOnly || isInputLocked) return
+            const next = currentNameDraft.trim().slice(0, 48)
+            if (next.length > 0) {
+              renameTrack(project.id, track.id, next)
+            }
+            setNameDraft(null)
+          }}
+        >
+          <label htmlFor={`mobile-track-rename-${track.id}`} className={styles.sheetRenameLabel}>
+            トラック名
+          </label>
+          <div className={styles.sheetRenameRow}>
+            <input
+              id={`mobile-track-rename-${track.id}`}
+              type="text"
+              maxLength={48}
+              value={currentNameDraft}
+              disabled={isReadOnly || isInputLocked}
+              onChange={(e) => setNameDraft({ trackId: track.id, value: e.target.value })}
+              className={styles.sheetRenameInput}
+              aria-label="トラック名"
+              placeholder="トラック名"
+              data-testid="mobile-track-rename-input"
+            />
+            <button
+              type="submit"
+              className={styles.sheetRenameSaveBtn}
+              disabled={
+                isReadOnly ||
+                isInputLocked ||
+                currentNameDraft.trim().length === 0 ||
+                currentNameDraft.trim() === track.name
+              }
+              aria-label="トラック名を保存"
+              data-testid="mobile-track-rename-save"
+            >
+              <Check size={15} aria-hidden="true" />
+              <span>保存</span>
+            </button>
+          </div>
+        </form>
+
+        <div
+          className={`${styles.sheetToggleRow} ${
+            track.kind === 'audio' ? styles.sheetToggleRowAudio : ''
+          }`}
+        >
           <button
             type="button"
             className={`${styles.sheetToggleBtn} ${track.muted ? styles.muteActive : ''}`}
@@ -361,7 +424,31 @@ export function TrackDetailSheet() {
           >
             R 録音待機
           </button>
+          {track.kind === 'audio' && (
+            <button
+              type="button"
+              className={`${styles.sheetToggleBtn} ${
+                track.monitorEnabled
+                  ? audible
+                    ? styles.monitorActive
+                    : styles.monitorMutedWarn
+                  : ''
+              }`}
+              disabled={isReadOnly}
+              onClick={() => toggleTrackMonitor(track.id)}
+              aria-label={`${track.name} のライブモニターを切替`}
+              aria-pressed={track.monitorEnabled === true}
+            >
+              <Headphones size={14} aria-hidden="true" />
+              <span>モニター</span>
+            </button>
+          )}
         </div>
+        {track.kind === 'audio' && track.monitorEnabled === true && !audible && (
+          <p className={styles.sheetMonitorWarn} role="status">
+            トラックがミュート中のためモニター音が出ません
+          </p>
+        )}
 
         <label className={styles.sheetSliderField}>
           <div className={styles.sheetSliderHeader}>
@@ -460,6 +547,18 @@ export function TrackDetailSheet() {
             編集する
           </button>
         </div>
+
+        <button
+          type="button"
+          className={styles.sheetDeleteTrackBtn}
+          disabled={isReadOnly || isInputLocked}
+          onClick={() => requestDeleteTrack(track.id)}
+          aria-label={`${track.name} トラックを削除`}
+          data-testid="mobile-track-delete-btn"
+        >
+          <Trash2 size={16} aria-hidden="true" />
+          <span>このトラックを削除</span>
+        </button>
       </div>
     </section>
   )

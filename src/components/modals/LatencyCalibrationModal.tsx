@@ -1,0 +1,347 @@
+import { Gauge, Play, RotateCcw, Square } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  clampManualLatencyOffsetMs,
+  MAX_MANUAL_LATENCY_OFFSET_MS,
+  MIN_MANUAL_LATENCY_OFFSET_MS,
+} from '../../audio/wavCodec.ts'
+import { computeTapCalibrationOffsetMs } from '../../storage/audioCalibrationStore.ts'
+import { useStudioSession } from '../../state/studioSessionContext.ts'
+import { ModalFrame } from './ModalFrame.tsx'
+import styles from './LatencyCalibrationModal.module.css'
+
+interface LatencyCalibrationModalProps {
+  readonly open: boolean
+  readonly onClose: () => void
+}
+
+const CALIBRATION_BEATS = 4
+const CALIBRATION_BEAT_MS = 500 // 120 BPM
+
+export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationModalProps) {
+  const {
+    manualLatencyOffsetMs,
+    setManualLatencyOffsetMs,
+    getEstimatedRoundTripLatencyMs,
+    playCalibrationClick,
+    resumeAudio,
+  } = useStudioSession()
+
+  const [estimatedMs, setEstimatedMs] = useState<number>(() =>
+    getEstimatedRoundTripLatencyMs(),
+  )
+  const [draftValue, setDraftValue] = useState<string | null>(null)
+  const [testRunning, setTestRunning] = useState(false)
+  const [currentBeat, setCurrentBeat] = useState<number>(0)
+  const [tapDeltas, setTapDeltas] = useState<number[]>([])
+  const [recommendedMs, setRecommendedMs] = useState<number | null>(null)
+
+  const clickTimesRef = useRef<number[]>([])
+  const timersRef = useRef<number[]>([])
+  const testActiveRef = useRef(false)
+
+  const clearTestTimers = useCallback(() => {
+    for (const id of timersRef.current) {
+      window.clearTimeout(id)
+    }
+    timersRef.current = []
+    testActiveRef.current = false
+  }, [])
+
+  useEffect(() => {
+    if (!open) {
+      clearTestTimers()
+      return
+    }
+    let active = true
+    void resumeAudio().then(() => {
+      if (active) {
+        setEstimatedMs(getEstimatedRoundTripLatencyMs())
+      }
+    })
+    return () => {
+      active = false
+      clearTestTimers()
+    }
+  }, [open, resumeAudio, getEstimatedRoundTripLatencyMs, clearTestTimers])
+
+  const finishTest = useCallback(
+    (deltas: number[]) => {
+      clearTestTimers()
+      setTestRunning(false)
+      setCurrentBeat(0)
+      setRecommendedMs(computeTapCalibrationOffsetMs(deltas))
+    },
+    [clearTestTimers],
+  )
+
+  const startTapTest = useCallback(() => {
+    clearTestTimers()
+    void resumeAudio()
+    setTapDeltas([])
+    setRecommendedMs(null)
+    setTestRunning(true)
+    setCurrentBeat(1)
+    testActiveRef.current = true
+
+    const startMs = performance.now() + 200
+    const scheduled: number[] = []
+    for (let i = 0; i < CALIBRATION_BEATS; i++) {
+      scheduled.push(startMs + i * CALIBRATION_BEAT_MS)
+    }
+    clickTimesRef.current = scheduled
+
+    for (let i = 0; i < CALIBRATION_BEATS; i++) {
+      const beatNum = i + 1
+      const delay = Math.max(0, scheduled[i] - performance.now())
+      const id = window.setTimeout(() => {
+        if (!testActiveRef.current) return
+        setCurrentBeat(beatNum)
+        playCalibrationClick(beatNum === 1)
+      }, delay)
+      timersRef.current.push(id)
+    }
+
+    const endDelay = Math.max(
+      0,
+      scheduled[CALIBRATION_BEATS - 1] + CALIBRATION_BEAT_MS - performance.now(),
+    )
+    const endId = window.setTimeout(() => {
+      if (!testActiveRef.current) return
+      setTapDeltas((prev) => {
+        finishTest(prev)
+        return prev
+      })
+    }, endDelay)
+    timersRef.current.push(endId)
+  }, [clearTestTimers, resumeAudio, playCalibrationClick, finishTest])
+
+  const stopTapTest = useCallback(() => {
+    clearTestTimers()
+    setTestRunning(false)
+    setCurrentBeat(0)
+  }, [clearTestTimers])
+
+  const recordTap = useCallback(() => {
+    if (!testActiveRef.current) {
+      return
+    }
+    const now = performance.now()
+    const clicks = clickTimesRef.current
+    if (clicks.length === 0) {
+      return
+    }
+    let nearest = clicks[0]
+    let bestAbs = Math.abs(now - nearest)
+    for (let i = 1; i < clicks.length; i++) {
+      const dist = Math.abs(now - clicks[i])
+      if (dist < bestAbs) {
+        bestAbs = dist
+        nearest = clicks[i]
+      }
+    }
+    const deltaMs = Math.round(now - nearest)
+    setTapDeltas((prev) => {
+      if (prev.length >= CALIBRATION_BEATS) {
+        return prev
+      }
+      const next = [...prev, deltaMs]
+      if (next.length >= CALIBRATION_BEATS) {
+        finishTest(next)
+      }
+      return next
+    })
+  }, [finishTest])
+
+  useEffect(() => {
+    if (!open || !testRunning) {
+      return
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.code === 'Space' && !event.repeat) {
+        event.preventDefault()
+        event.stopPropagation()
+        recordTap()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [open, testRunning, recordTap])
+
+  const displayedInput = draftValue ?? String(manualLatencyOffsetMs)
+  const totalEstimatedMs = Math.round((estimatedMs + manualLatencyOffsetMs) * 10) / 10
+  const avgTapDeltaMs =
+    tapDeltas.length > 0
+      ? Math.round(tapDeltas.reduce((sum, v) => sum + v, 0) / tapDeltas.length)
+      : null
+
+  const commitDraft = (raw: string) => {
+    setDraftValue(null)
+    const parsed = Number(raw)
+    if (!Number.isFinite(parsed)) {
+      return
+    }
+    setManualLatencyOffsetMs(clampManualLatencyOffsetMs(parsed))
+  }
+
+  return (
+    <ModalFrame open={open} title="録音レイテンシ補正・キャリブレーション" onClose={onClose}>
+      <div className={styles.container}>
+        <div className={styles.statsRow}>
+          <div className={styles.statCard}>
+            <span className={styles.statLabel}>自動推定レイテンシ</span>
+            <span className={`${styles.statValue} tabular-nums`} data-testid="estimated-latency-ms">
+              {estimatedMs.toFixed(1)} ms
+            </span>
+          </div>
+          <div className={styles.statCard}>
+            <span className={styles.statLabel}>合計補正値</span>
+            <span className={`${styles.statValue} tabular-nums`}>
+              {totalEstimatedMs >= 0 ? `+${totalEstimatedMs.toFixed(1)}` : totalEstimatedMs.toFixed(1)} ms
+            </span>
+          </div>
+        </div>
+
+        <div className={styles.section}>
+          <div className={styles.sectionHeader}>
+            <label htmlFor="manual-latency-number" className={styles.sectionLabel}>
+              手動補正（端末・イヤホン別保存）
+            </label>
+            <button
+              type="button"
+              className={styles.resetBtn}
+              onClick={() => {
+                setDraftValue(null)
+                setManualLatencyOffsetMs(0)
+              }}
+              disabled={manualLatencyOffsetMs === 0}
+              aria-label="手動補正を 0ms にリセット"
+            >
+              <RotateCcw size={14} aria-hidden="true" />
+              <span>0ms</span>
+            </button>
+          </div>
+
+          <div className={styles.controlRow}>
+            <input
+              type="range"
+              min={MIN_MANUAL_LATENCY_OFFSET_MS}
+              max={MAX_MANUAL_LATENCY_OFFSET_MS}
+              step={1}
+              value={manualLatencyOffsetMs}
+              onChange={(e) => {
+                setDraftValue(null)
+                setManualLatencyOffsetMs(Number(e.target.value))
+              }}
+              className={styles.rangeInput}
+              aria-label="手動レイテンシ補正スライダー"
+            />
+            <div className={styles.numberWrap}>
+              <input
+                id="manual-latency-number"
+                type="number"
+                inputMode="numeric"
+                min={MIN_MANUAL_LATENCY_OFFSET_MS}
+                max={MAX_MANUAL_LATENCY_OFFSET_MS}
+                value={displayedInput}
+                onChange={(e) => {
+                  setDraftValue(e.target.value)
+                  const num = Number(e.target.value)
+                  if (
+                    e.target.value.trim() !== '' &&
+                    Number.isFinite(num) &&
+                    num >= MIN_MANUAL_LATENCY_OFFSET_MS &&
+                    num <= MAX_MANUAL_LATENCY_OFFSET_MS
+                  ) {
+                    setManualLatencyOffsetMs(num)
+                  }
+                }}
+                onBlur={(e) => commitDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    commitDraft(e.currentTarget.value)
+                    e.currentTarget.blur()
+                  }
+                }}
+                className={`${styles.numberInput} tabular-nums`}
+                aria-label="手動レイテンシ補正（ms）"
+              />
+              <span className={styles.unit}>ms</span>
+            </div>
+          </div>
+          <p className={styles.hint}>
+            正値（+）は録音クリップを前へ詰めます（Bluetooth 等の遅れ補正）。負値（-）は後方へずらします。
+          </p>
+        </div>
+
+        <div className={styles.section}>
+          <div className={styles.sectionHeader}>
+            <span className={styles.sectionLabel}>
+              <Gauge size={14} aria-hidden="true" />
+              ワンクリック遅延テスト（4拍タップ計測）
+            </span>
+          </div>
+          <p className={styles.hint}>
+            4拍のクリック音に合わせて「タップ」ボタンまたは Space キーを4回押すと推奨補正値を計算します。
+          </p>
+
+          <div className={styles.tapActions}>
+            {testRunning ? (
+              <>
+                <button
+                  type="button"
+                  className={styles.tapBtn}
+                  onClick={recordTap}
+                  data-testid="latency-tap-btn"
+                >
+                  ここをタップ / Space（{tapDeltas.length}/{CALIBRATION_BEATS} · 拍 {currentBeat}）
+                </button>
+                <button
+                  type="button"
+                  className={styles.secondaryBtn}
+                  onClick={stopTapTest}
+                  aria-label="遅延テストを中止"
+                >
+                  <Square size={14} aria-hidden="true" />
+                  <span>中止</span>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                className={styles.primaryBtn}
+                onClick={startTapTest}
+                data-testid="latency-test-start-btn"
+              >
+                <Play size={14} aria-hidden="true" />
+                <span>4拍クリックで計測開始</span>
+              </button>
+            )}
+          </div>
+
+          {!testRunning && recommendedMs !== null && avgTapDeltaMs !== null && (
+            <div className={styles.resultBox} role="status">
+              <div className={styles.resultText}>
+                <span>平均ズレ: {avgTapDeltaMs >= 0 ? `+${avgTapDeltaMs}` : avgTapDeltaMs} ms</span>
+                <span>
+                  推奨補正: <strong>{recommendedMs >= 0 ? `+${recommendedMs}` : recommendedMs} ms</strong>
+                </span>
+              </div>
+              <button
+                type="button"
+                className={styles.applyBtn}
+                onClick={() => {
+                  setDraftValue(null)
+                  setManualLatencyOffsetMs(recommendedMs)
+                }}
+                data-testid="latency-apply-recommended-btn"
+              >
+                推奨値を適用
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </ModalFrame>
+  )
+}

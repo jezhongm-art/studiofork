@@ -7,7 +7,7 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { createMicRecorder, formatMicErrorNotice } from '../audio/micRecorder.ts'
+import { createMicRecorder, formatMicErrorNotice, MicRecorderError } from '../audio/micRecorder.ts'
 import { createWebAudioEngine } from '../audio/webAudioEngine.ts'
 import {
   createInitialWebMidiStatus,
@@ -15,14 +15,25 @@ import {
   type WebMidiAdapter,
 } from '../audio/webMidiAdapter.ts'
 import { isTrackAudible } from '../domain/audible.ts'
+import { cloneClipForPaste, moveClipToTick } from '../domain/clipEdit.ts'
 import {
   countProjectMidiNotes,
   createMidiRecordingSession,
   formatMidiPitch,
   type MidiRecordingSession,
 } from '../domain/midi.ts'
+import {
+  getEffectiveClipDurationTicks,
+  getTicksPerBeat,
+  ticksToBarBeatTick,
+  ticksToSeconds,
+} from '../domain/timebase.ts'
 import { createId } from '../domain/uuid.ts'
 import { getAssetStore } from '../storage/assetStore.ts'
+import {
+  loadManualLatencyOffsetMs,
+  saveManualLatencyOffsetMs,
+} from '../storage/audioCalibrationStore.ts'
 import {
   MIN_CLIP_TICKS,
   type ActiveModal,
@@ -32,6 +43,7 @@ import {
   type Clip,
   type DockTab,
   type DrawerTab,
+  type FxCategory,
   type MobileOverlay,
   type NamTrackStatus,
   type Project,
@@ -43,6 +55,7 @@ import {
 import { useProjects } from './projectsContext.ts'
 import {
   StudioSessionContext,
+  type CopiedClipState,
   type LiveMidiTarget,
   type StudioSessionContextValue,
 } from './studioSessionContext.ts'
@@ -50,7 +63,6 @@ import {
 export const MIN_PX_PER_BEAT = 24
 export const MAX_PX_PER_BEAT = 240
 export const DEFAULT_PX_PER_BEAT = 64
-const COUNT_IN_BEATS = 4
 
 interface StudioSessionProviderProps {
   readonly project: Project
@@ -75,9 +87,14 @@ function formatFlushErrorNotice(
 export function StudioSessionProvider({ project, children }: StudioSessionProviderProps) {
   const {
     commitRecordingAndFlush,
+    deleteTrack,
     deleteClip,
+    splitClip,
+    moveClip,
+    pasteClip,
     deleteMidiNote,
     deleteAutomationPoint,
+    toggleMonitor,
     isReadOnly,
   } = useProjects()
 
@@ -116,8 +133,87 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
   const lastMidiNoteListenersRef = useRef<Set<(label: string | null) => void>>(new Set())
   const committingRef = useRef(false)
   const wasPlayingRef = useRef(false)
+  const sharedMonitorStreamRef = useRef<MediaStream | null>(null)
+  const monitorRequestGenRef = useRef(0)
+  const monitorTipShownRef = useRef(false)
+  const lastMonitorProjectIdRef = useRef(project.id)
+
+  const [manualLatencyOffsetMs, setManualLatencyOffsetMsState] = useState<number>(() =>
+    loadManualLatencyOffsetMs(),
+  )
+  const manualLatencyOffsetMsRef = useRef(manualLatencyOffsetMs)
+  useLayoutEffect(() => {
+    manualLatencyOffsetMsRef.current = manualLatencyOffsetMs
+  }, [manualLatencyOffsetMs])
+
+  const setManualLatencyOffsetMs = useCallback((offsetMs: number) => {
+    const saved = saveManualLatencyOffsetMs(offsetMs)
+    manualLatencyOffsetMsRef.current = saved
+    setManualLatencyOffsetMsState(saved)
+  }, [])
+
+  const getEstimatedRoundTripLatencyMs = useCallback(
+    () => audioEngine.getEstimatedRoundTripLatencyMs(),
+    [audioEngine],
+  )
+
+  const playCalibrationClick = useCallback(
+    (isAccent: boolean) => {
+      void audioEngine.resumeAudio()
+      audioEngine.playCountInClick(isAccent)
+    },
+    [audioEngine],
+  )
+
+  const stopSharedMonitorStream = useCallback(() => {
+    audioEngine.setMonitorInput([], null)
+    const stream = sharedMonitorStreamRef.current
+    sharedMonitorStreamRef.current = null
+    if (stream) {
+      for (const track of stream.getTracks()) {
+        try {
+          track.stop()
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }, [audioEngine])
+
+  const syncOrReleaseMonitorStream = useCallback(
+    (overrideTracks?: readonly Project['tracks'][number][]) => {
+      const tracks = overrideTracks ?? projectRef.current.tracks
+      const activeIds = tracks
+        .filter((track) => track.kind === 'audio' && track.monitorEnabled === true)
+        .map((track) => track.id)
+      const stream = sharedMonitorStreamRef.current
+      const isLive =
+        stream !== null && stream.getAudioTracks().some((t) => t.readyState === 'live')
+
+      if (activeIds.length === 0) {
+        audioEngine.setMonitorInput([], null)
+        const snap = transport.getSnapshot()
+        const isAudioRecording =
+          recordKindRef.current === 'audio' ||
+          snap.phase === 'preparingMic' ||
+          snap.phase === 'countIn' ||
+          snap.phase === 'recording'
+        if (!isAudioRecording) {
+          stopSharedMonitorStream()
+        }
+        return
+      }
+
+      if (isLive && stream) {
+        audioEngine.setMonitorInput(activeIds, stream)
+      }
+    },
+    [audioEngine, transport, stopSharedMonitorStream],
+  )
 
   const [recordingKind, setRecordingKind] = useState<'audio' | 'midi' | null>(null)
+  const [pendingDeleteTrackId, setPendingDeleteTrackId] = useState<string | null>(null)
+  const [copiedClip, setCopiedClip] = useState<CopiedClipState | null>(null)
   const [midiStatus, setMidiStatus] = useState<WebMidiStatus>(() => createInitialWebMidiStatus())
   const [peaksMap, setPeaksMap] = useState<Readonly<Record<string, AssetPeaksResult>>>({})
   const [autoPitchStatusByTrack, setAutoPitchStatusByTrack] = useState<
@@ -137,6 +233,7 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
     pxPerBeat: DEFAULT_PX_PER_BEAT,
     dockOpen: false,
     activeDockTab: 'sequencer',
+    activeFxCategory: 'dynamics',
     drawerOpen: false,
     activeDrawerTab: 'loops',
     mobileOverlay: 'none',
@@ -262,7 +359,8 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
     }
     transport.setRecording(false)
     transport.setPhase('idle', null)
-  }, [transport, micRecorder, clearCountInTimer, clearRecordingRefs])
+    syncOrReleaseMonitorStream()
+  }, [transport, micRecorder, clearCountInTimer, clearRecordingRefs, syncOrReleaseMonitorStream])
 
   const beginRecording = useCallback(
     (myGen: number) => {
@@ -288,8 +386,11 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
   const startCountIn = useCallback(
     (myGen: number) => {
       clearCountInTimer()
-      const bpm = recordBpmRef.current ?? projectRef.current.bpm
-      const beatMs = (60 / Math.max(40, Math.min(240, bpm))) * 1000
+      const currentProject = projectRef.current
+      const bpm = recordBpmRef.current ?? currentProject.bpm
+      const ts = currentProject.timeSignature
+      const countInBeats = Math.max(1, ts.numerator)
+      const beatMs = ticksToSeconds(getTicksPerBeat(ts), bpm) * 1000
       const startMs = performance.now()
       let nextBeat = 1
 
@@ -297,7 +398,7 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
         if (myGen !== sessionGenRef.current) {
           return
         }
-        if (nextBeat <= COUNT_IN_BEATS) {
+        if (nextBeat <= countInBeats) {
           transport.setPhase('countIn', nextBeat)
           try {
             audioEngine.playCountInClick(nextBeat === 1)
@@ -426,7 +527,12 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
 
       let markedPending = false
       try {
-        const result = await micRecorder.stop({ rawStartTick, bpm, assetId })
+        const result = await micRecorder.stop({
+          rawStartTick,
+          bpm,
+          assetId,
+          manualOffsetMs: manualLatencyOffsetMsRef.current,
+        })
         if (myGen !== sessionGenRef.current) {
           return
         }
@@ -555,9 +661,17 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
           transport.setRecording(false)
           transport.setPhase('idle', null)
         }
+        syncOrReleaseMonitorStream()
       }
     },
-    [transport, micRecorder, assetStore, commitRecordingAndFlush, clearRecordingRefs],
+    [
+      transport,
+      micRecorder,
+      assetStore,
+      commitRecordingAndFlush,
+      clearRecordingRefs,
+      syncOrReleaseMonitorStream,
+    ],
   )
 
   useEffect(() => {
@@ -571,8 +685,14 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
 
   // Sync project BPM, loop range, and track mixer graph to Web Audio engine
   useEffect(() => {
+    if (lastMonitorProjectIdRef.current !== project.id) {
+      lastMonitorProjectIdRef.current = project.id
+      monitorRequestGenRef.current += 1
+      stopSharedMonitorStream()
+    }
     audioEngine.syncProject(project)
-  }, [audioEngine, project])
+    syncOrReleaseMonitorStream(project.tracks)
+  }, [audioEngine, project, stopSharedMonitorStream, syncOrReleaseMonitorStream])
 
   useEffect(() => {
     transport.setBpm(project.bpm)
@@ -800,13 +920,22 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       unsubAutoPitch()
       unsubNam()
       sessionGenRef.current += 1
+      monitorRequestGenRef.current += 1
       clearCountInTimer()
       clearRecordingRefs()
       micRecorder.abort()
+      stopSharedMonitorStream()
       assetStore.releaseInactiveBuffers(new Set())
       audioEngine.dispose()
     }
-  }, [assetStore, audioEngine, micRecorder, clearCountInTimer, clearRecordingRefs])
+  }, [
+    assetStore,
+    audioEngine,
+    micRecorder,
+    clearCountInTimer,
+    clearRecordingRefs,
+    stopSharedMonitorStream,
+  ])
 
   const togglePlay = useCallback(() => {
     const snap = transport.getSnapshot()
@@ -919,7 +1048,13 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
 
     void (async () => {
       try {
-        await micRecorder.prepare()
+        const existingStream = sharedMonitorStreamRef.current
+        const liveSharedStream =
+          existingStream &&
+          existingStream.getAudioTracks().some((t) => t.readyState === 'live')
+            ? existingStream
+            : null
+        await micRecorder.prepare({ sharedStream: liveSharedStream })
         if (myGen !== sessionGenRef.current) {
           return
         }
@@ -936,6 +1071,7 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
         clearRecordingRefs()
         transport.setRecording(false)
         transport.setPhase('idle', null)
+        syncOrReleaseMonitorStream()
         setUi((prev) => ({
           ...prev,
           notice: formatMicErrorNotice(error),
@@ -952,7 +1088,119 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
     clearRecordingRefs,
     startCountIn,
     beginRecording,
+    syncOrReleaseMonitorStream,
   ])
+
+  const toggleTrackMonitor = useCallback(
+    (trackId: string) => {
+      if (isReadOnlyRef.current) {
+        return
+      }
+      const currentProject = projectRef.current
+      const target = currentProject.tracks.find((track) => track.id === trackId)
+      if (!target || target.kind !== 'audio') {
+        return
+      }
+      const currentlyEnabled = target.monitorEnabled === true
+
+      if (currentlyEnabled) {
+        monitorRequestGenRef.current += 1
+        toggleMonitor(currentProject.id, trackId, false)
+        const nextTracks = currentProject.tracks.map((track) =>
+          track.id === trackId ? { ...track, monitorEnabled: false } : track,
+        )
+        syncOrReleaseMonitorStream(nextTracks)
+        return
+      }
+
+      // Synchronous user gesture stack: resume AudioContext before async getUserMedia
+      void audioEngine.resumeAudio()
+      toggleMonitor(currentProject.id, trackId, true)
+
+      const nextTracks = currentProject.tracks.map((track) =>
+        track.id === trackId ? { ...track, monitorEnabled: true } : track,
+      )
+      const nextMonitorIds = nextTracks
+        .filter((track) => track.kind === 'audio' && track.monitorEnabled === true)
+        .map((track) => track.id)
+      const audible = isTrackAudible(target, nextTracks)
+
+      const showMonitorNotice = () => {
+        if (!monitorTipShownRef.current) {
+          monitorTipShownRef.current = true
+          setUi((prev) => ({
+            ...prev,
+            notice: audible
+              ? 'モニター ON：ハウリング防止のためイヤホン／ヘッドホンの使用を推奨します'
+              : 'モニター ON：トラックがミュート中のためモニター音が出ません（ハウリング防止のためイヤホン／ヘッドホン推奨）',
+          }))
+        } else if (!audible) {
+          setUi((prev) => ({
+            ...prev,
+            notice: 'トラックがミュート中のためモニター音が出ません',
+          }))
+        }
+      }
+
+      const existingStream = sharedMonitorStreamRef.current
+      if (
+        existingStream &&
+        existingStream.getAudioTracks().some((t) => t.readyState === 'live')
+      ) {
+        audioEngine.setMonitorInput(nextMonitorIds, existingStream)
+        showMonitorNotice()
+        return
+      }
+
+      const myGen = ++monitorRequestGenRef.current
+      void (async () => {
+        try {
+          if (typeof globalThis.isSecureContext === 'boolean' && !globalThis.isSecureContext) {
+            throw new MicRecorderError('insecure-context', 'Insecure context')
+          }
+          const mediaDevices = globalThis.navigator?.mediaDevices
+          if (!mediaDevices || typeof mediaDevices.getUserMedia !== 'function') {
+            throw new MicRecorderError('not-supported', 'getUserMedia unavailable')
+          }
+          const stream = await mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: false,
+              noiseSuppression: false,
+              autoGainControl: false,
+            },
+          })
+          if (myGen !== monitorRequestGenRef.current) {
+            for (const t of stream.getTracks()) {
+              try {
+                t.stop()
+              } catch {
+                // ignore
+              }
+            }
+            return
+          }
+          sharedMonitorStreamRef.current = stream
+          const latestIds = projectRef.current.tracks
+            .filter((track) => track.kind === 'audio' && track.monitorEnabled === true)
+            .map((track) => track.id)
+          const activeIds = latestIds.length > 0 ? latestIds : nextMonitorIds
+          audioEngine.setMonitorInput(activeIds, stream)
+          showMonitorNotice()
+        } catch (error) {
+          if (myGen !== monitorRequestGenRef.current) {
+            return
+          }
+          toggleMonitor(currentProject.id, trackId, false)
+          audioEngine.setMonitorInput([], null)
+          setUi((prev) => ({
+            ...prev,
+            notice: formatMicErrorNotice(error),
+          }))
+        }
+      })()
+    },
+    [audioEngine, toggleMonitor, syncOrReleaseMonitorStream],
+  )
 
   const toggleMetronome = useCallback(() => {
     const next = !transport.getSnapshot().metronomeEnabled
@@ -1203,6 +1451,168 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
     }))
   }, [resolvedUi.selectedClipId, transport, deleteClip])
 
+  const requestDeleteTrack = useCallback(
+    (trackId: string) => {
+      if (isReadOnlyRef.current || transport.getSnapshot().isInputLocked) {
+        return
+      }
+      if (!projectRef.current.tracks.some((t) => t.id === trackId)) {
+        return
+      }
+      setPendingDeleteTrackId(trackId)
+      setUi((prev) => ({ ...prev, mobileOverlay: 'none', activeModal: 'deleteTrack' }))
+    },
+    [transport],
+  )
+
+  const confirmDeleteTrack = useCallback(() => {
+    const targetId = pendingDeleteTrackId
+    if (!targetId || isReadOnlyRef.current || transport.getSnapshot().isInputLocked) {
+      setPendingDeleteTrackId(null)
+      setUi((prev) => (prev.activeModal === 'deleteTrack' ? { ...prev, activeModal: 'none' } : prev))
+      return
+    }
+    const currentProject = projectRef.current
+    const targetTrack = currentProject.tracks.find((track) => track.id === targetId)
+    if (targetTrack) {
+      deleteTrack(currentProject.id, targetId)
+    }
+    setPendingDeleteTrackId(null)
+    setUi((prev) => ({
+      ...prev,
+      selectedTrackId: prev.selectedTrackId === targetId ? null : prev.selectedTrackId,
+      selectedClipId: targetTrack?.clips.some((c) => c.id === prev.selectedClipId)
+        ? null
+        : prev.selectedClipId,
+      automationTrackId: prev.automationTrackId === targetId ? null : prev.automationTrackId,
+      activeModal: prev.activeModal === 'deleteTrack' ? 'none' : prev.activeModal,
+      notice: targetTrack ? `トラック「${targetTrack.name}」を削除しました。` : prev.notice,
+    }))
+  }, [pendingDeleteTrackId, transport, deleteTrack])
+
+  const copySelectedClip = useCallback((): boolean => {
+    const targetClipId = resolvedUi.selectedClipId
+    if (!targetClipId) {
+      return false
+    }
+    const currentProject = projectRef.current
+    for (const track of currentProject.tracks) {
+      const clip = track.clips.find((c) => c.id === targetClipId)
+      if (clip) {
+        setCopiedClip({ clip, sourceTrackKind: track.kind })
+        setUi((prev) => ({
+          ...prev,
+          notice: `クリップ「${clip.name}」をコピーしました。再生位置に合わせて貼付できます。`,
+        }))
+        return true
+      }
+    }
+    return false
+  }, [resolvedUi.selectedClipId])
+
+  const pasteCopiedClip = useCallback((): boolean => {
+    if (!copiedClip || isReadOnlyRef.current || transport.getSnapshot().isInputLocked) {
+      return false
+    }
+    const currentProject = projectRef.current
+    const selectedTrack =
+      currentProject.tracks.find((t) => t.id === resolvedUi.selectedTrackId) ?? null
+    const targetTrack =
+      selectedTrack && selectedTrack.kind === copiedClip.sourceTrackKind
+        ? selectedTrack
+        : (currentProject.tracks.find((t) => t.kind === copiedClip.sourceTrackKind) ?? null)
+
+    if (!targetTrack) {
+      setUi((prev) => ({
+        ...prev,
+        notice: `貼り付け先の ${copiedClip.sourceTrackKind} トラックが見つかりません。同種トラックを追加してください。`,
+      }))
+      return false
+    }
+
+    const playheadTick = transport.getCurrentTick()
+    const cloned = cloneClipForPaste(
+      copiedClip.clip,
+      playheadTick,
+      createId,
+      currentProject.bpm,
+    )
+    pasteClip(currentProject.id, targetTrack.id, cloned)
+    setUi((prev) => ({
+      ...prev,
+      selectedTrackId: targetTrack.id,
+      selectedClipId: cloned.id,
+      selectedNoteId: null,
+      notice: `「${cloned.name}」を ${targetTrack.name} の ${ticksToBarBeatTick(cloned.startTick, currentProject.timeSignature)} に貼り付けました。`,
+    }))
+    return true
+  }, [copiedClip, resolvedUi.selectedTrackId, transport, pasteClip])
+
+  const splitSelectedClipAtPlayhead = useCallback((): boolean => {
+    const targetClipId = resolvedUi.selectedClipId
+    if (!targetClipId || isReadOnlyRef.current || transport.getSnapshot().isInputLocked) {
+      return false
+    }
+    const currentProject = projectRef.current
+    let ownerTrack: (typeof currentProject.tracks)[number] | null = null
+    let targetClip: Clip | null = null
+    for (const track of currentProject.tracks) {
+      const found = track.clips.find((c) => c.id === targetClipId)
+      if (found) {
+        ownerTrack = track
+        targetClip = found
+        break
+      }
+    }
+    if (!ownerTrack || !targetClip) {
+      return false
+    }
+
+    const playheadTick = transport.getCurrentTick()
+    const effectiveDur = getEffectiveClipDurationTicks(targetClip, currentProject.bpm)
+    const clipEnd = targetClip.startTick + effectiveDur
+    if (
+      playheadTick < targetClip.startTick + MIN_CLIP_TICKS ||
+      playheadTick > clipEnd - MIN_CLIP_TICKS
+    ) {
+      setUi((prev) => ({
+        ...prev,
+        notice: `再生位置（${ticksToBarBeatTick(playheadTick, currentProject.timeSignature)}）がクリップの範囲外です。クリップの途中に再生位置を合わせてからカットしてください。`,
+      }))
+      return false
+    }
+
+    splitClip(currentProject.id, ownerTrack.id, targetClip.id, playheadTick)
+    setUi((prev) => ({
+      ...prev,
+      notice: `「${targetClip.name}」を ${ticksToBarBeatTick(playheadTick, currentProject.timeSignature)} で2分割しました。`,
+    }))
+    return true
+  }, [resolvedUi.selectedClipId, transport, splitClip])
+
+  const nudgeSelectedClip = useCallback(
+    (deltaTicks: number): boolean => {
+      const targetClipId = resolvedUi.selectedClipId
+      if (!targetClipId || isReadOnlyRef.current || transport.getSnapshot().isInputLocked) {
+        return false
+      }
+      const currentProject = projectRef.current
+      for (const track of currentProject.tracks) {
+        const clip = track.clips.find((c) => c.id === targetClipId)
+        if (clip) {
+          const moved = moveClipToTick(clip, clip.startTick + deltaTicks, currentProject.bpm)
+          if (moved.startTick !== clip.startTick) {
+            moveClip(currentProject.id, track.id, clip.id, moved.startTick)
+            return true
+          }
+          return false
+        }
+      }
+      return false
+    },
+    [resolvedUi.selectedClipId, transport, moveClip],
+  )
+
   const setPxPerBeat = useCallback((nextPx: number) => {
     const clamped = Math.min(MAX_PX_PER_BEAT, Math.max(MIN_PX_PER_BEAT, Math.round(nextPx)))
     setUi((prev) => (prev.pxPerBeat === clamped ? prev : { ...prev, pxPerBeat: clamped }))
@@ -1255,13 +1665,15 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
     })
   }, [])
 
-  const openTrackFx = useCallback((trackId: string) => {
+  const openTrackFx = useCallback((trackId: string, category?: FxCategory) => {
     const isMobile =
       typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches
     setUi((prev) => ({
       ...prev,
       selectedTrackId: trackId,
       activeDockTab: 'fx',
+      activeFxCategory:
+        category ?? (prev.activeFxCategory === 'autopitch' ? 'dynamics' : prev.activeFxCategory),
       dockOpen: true,
       selectedNoteId: null,
       ...(isMobile && prev.automationTrackId === null
@@ -1269,6 +1681,12 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
         : {}),
       ...(isMobile ? { mobileOverlay: 'dock' as const } : {}),
     }))
+  }, [])
+
+  const setActiveFxCategory = useCallback((category: FxCategory) => {
+    setUi((prev) =>
+      prev.activeFxCategory === category ? prev : { ...prev, activeFxCategory: category },
+    )
   }, [])
 
   const openTrackAutomation = useCallback(
@@ -1347,6 +1765,7 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
   }, [])
 
   const closeModal = useCallback(() => {
+    setPendingDeleteTrackId(null)
     setUi((prev) => (prev.activeModal === 'none' ? prev : { ...prev, activeModal: 'none' }))
   }, [])
 
@@ -1392,6 +1811,11 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       toggleCountIn,
       cancelCountIn,
       subscribeMicLevel,
+      manualLatencyOffsetMs,
+      setManualLatencyOffsetMs,
+      getEstimatedRoundTripLatencyMs,
+      playCalibrationClick,
+      toggleTrackMonitor,
       resumeAudio,
       triggerKeyNoteOn,
       triggerKeyNoteOff,
@@ -1401,6 +1825,7 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       autoPitchStatusByTrack,
       namStatusByTrack,
       openTrackFx,
+      setActiveFxCategory,
       openTrackAutomation,
       toggleAutomationOverlay,
       setActiveAutomationLane,
@@ -1412,6 +1837,14 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       deleteSelectedNote,
       deleteSelectedAutomationPoint,
       deleteSelectedClip,
+      pendingDeleteTrackId,
+      requestDeleteTrack,
+      confirmDeleteTrack,
+      copiedClip,
+      copySelectedClip,
+      pasteCopiedClip,
+      splitSelectedClipAtPlayhead,
+      nudgeSelectedClip,
       setPxPerBeat,
       toggleDock,
       setActiveDockTab,
@@ -1441,6 +1874,11 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       toggleCountIn,
       cancelCountIn,
       subscribeMicLevel,
+      manualLatencyOffsetMs,
+      setManualLatencyOffsetMs,
+      getEstimatedRoundTripLatencyMs,
+      playCalibrationClick,
+      toggleTrackMonitor,
       resumeAudio,
       triggerKeyNoteOn,
       triggerKeyNoteOff,
@@ -1450,6 +1888,7 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       autoPitchStatusByTrack,
       namStatusByTrack,
       openTrackFx,
+      setActiveFxCategory,
       openTrackAutomation,
       toggleAutomationOverlay,
       setActiveAutomationLane,
@@ -1461,6 +1900,14 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       deleteSelectedNote,
       deleteSelectedAutomationPoint,
       deleteSelectedClip,
+      pendingDeleteTrackId,
+      requestDeleteTrack,
+      confirmDeleteTrack,
+      copiedClip,
+      copySelectedClip,
+      pasteCopiedClip,
+      splitSelectedClipAtPlayhead,
+      nudgeSelectedClip,
       setPxPerBeat,
       toggleDock,
       setActiveDockTab,

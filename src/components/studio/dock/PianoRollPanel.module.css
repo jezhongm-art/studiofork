@@ -277,8 +277,8 @@
     linear-gradient(to right, rgba(255, 255, 255, 0.1) 1px, transparent 1px),
     linear-gradient(to right, rgba(255, 255, 255, 0.04) 1px, transparent 1px);
   background-size:
-    calc(1600% / var(--step-count, 32)) 100%,
-    calc(400% / var(--step-count, 32)) 100%,
+    calc(var(--steps-per-bar, 16) * 100% / var(--step-count, 32)) 100%,
+    calc(var(--steps-per-beat, 4) * 100% / var(--step-count, 32)) 100%,
     calc(100% / var(--step-count, 32)) 100%;
 }
 

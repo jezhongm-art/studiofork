@@ -4,8 +4,20 @@ import { DEFAULT_PEAK_BINS } from './peaks.ts'
 
 export const WAV_HEADER_BYTES = 44 as const
 export const MAX_LATENCY_COMPENSATION_SEC = 0.25 as const
+export const MAX_TOTAL_LATENCY_COMPENSATION_SEC = 0.5 as const
+export const MIN_MANUAL_LATENCY_OFFSET_MS = -200 as const
+export const MAX_MANUAL_LATENCY_OFFSET_MS = 300 as const
 export const MAX_RECORDING_DURATION_SEC = 180 as const
 export const MAX_RECORDING_BYTES = (20 * 1024 * 1024) as number
+
+export function clampManualLatencyOffsetMs(offsetMs: number): number {
+  if (!Number.isFinite(offsetMs)) {
+    return 0
+  }
+  return Math.round(
+    Math.min(MAX_MANUAL_LATENCY_OFFSET_MS, Math.max(MIN_MANUAL_LATENCY_OFFSET_MS, offsetMs)),
+  )
+}
 
 export interface TrimmedInt16Chunks {
   readonly chunks: Int16Array<ArrayBuffer>[]
@@ -191,7 +203,8 @@ export function computePeaksFromInt16Chunks(
 }
 
 /**
- * Compensate audio I/O latency by clamping to [0, 250ms], shifting clip startTick earlier where possible,
+ * Compensate audio I/O latency by clamping auto latency to [0, 250ms], adding clamped manualOffsetMs
+ * [-200ms, +300ms], shifting clip startTick earlier (positive total up to 500ms) or later (negative total),
  * and trimming any remaining leading latency (such as when recording starts at tick 0) from PCM samples.
  */
 export function computeLatencyCompensation(
@@ -200,13 +213,39 @@ export function computeLatencyCompensation(
   bpm: number,
   sampleRate: number,
   recordedSamples: number,
+  manualOffsetMs = 0,
 ): LatencyCompensationResult {
   const safeStartTick = clampTick(rawStartTick)
   const safeSampleRate = Math.max(1, Math.floor(Number.isFinite(sampleRate) ? sampleRate : 48000))
   const safeRecorded = Math.max(0, Math.floor(Number.isFinite(recordedSamples) ? recordedSamples : 0))
   const finiteLatency = Number.isFinite(rawLatencySec) ? rawLatencySec : 0
-  const clampedLatencySec = Math.min(MAX_LATENCY_COMPENSATION_SEC, Math.max(0, finiteLatency))
+  const autoLatencySec = Math.min(MAX_LATENCY_COMPENSATION_SEC, Math.max(0, finiteLatency))
+  const manualOffsetSec = clampManualLatencyOffsetMs(manualOffsetMs) / 1000
+  const totalSec = autoLatencySec + manualOffsetSec
 
+  if (totalSec < 0) {
+    const clampedLatencySec = Math.max(MIN_MANUAL_LATENCY_OFFSET_MS / 1000, totalSec)
+    const backwardTicks = secondsToTicks(-clampedLatencySec, bpm)
+    const adjustedStartTick = clampTick(safeStartTick + backwardTicks)
+    const durationSec = safeRecorded / safeSampleRate
+    const durationTicks = secondsToTicks(durationSec, bpm)
+    const isTooShort = safeRecorded <= 0 || durationTicks < MIN_CLIP_TICKS
+
+    return {
+      clampedLatencySec,
+      latencyTicks: -backwardTicks,
+      shiftTicks: -backwardTicks,
+      adjustedStartTick,
+      remainingLatencySec: 0,
+      trimSamples: 0,
+      remainingSamples: safeRecorded,
+      durationSec,
+      durationTicks,
+      isTooShort,
+    }
+  }
+
+  const clampedLatencySec = Math.min(MAX_TOTAL_LATENCY_COMPENSATION_SEC, totalSec)
   const latencyTicks = secondsToTicks(clampedLatencySec, bpm)
   const shiftTicks = Math.min(safeStartTick, latencyTicks)
   const adjustedStartTick = safeStartTick - shiftTicks

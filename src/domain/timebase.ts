@@ -5,12 +5,57 @@ import {
   type Clip,
   type LoopRange,
   type Tick,
+  type TimeSignature,
 } from '../types/studio.ts'
 
 export const MIN_BPM = 40 as const
 export const MAX_BPM = 240 as const
 export const TICKS_PER_BAR = (4 * PPQ) as number
 export const TICKS_PER_SIXTEENTH = (PPQ / 4) as number
+
+export const DEFAULT_TIME_SIGNATURE: TimeSignature = { numerator: 4, denominator: 4 }
+
+export const SUPPORTED_TIME_SIGNATURES: readonly TimeSignature[] = [
+  { numerator: 4, denominator: 4 },
+  { numerator: 3, denominator: 4 },
+  { numerator: 6, denominator: 8 },
+  { numerator: 2, denominator: 4 },
+  { numerator: 5, denominator: 4 },
+  { numerator: 7, denominator: 8 },
+] as const
+
+export function isSupportedTimeSignature(ts: unknown): ts is TimeSignature {
+  if (typeof ts !== 'object' || ts === null) {
+    return false
+  }
+  const candidate = ts as { readonly numerator?: unknown; readonly denominator?: unknown }
+  return SUPPORTED_TIME_SIGNATURES.some(
+    (supported) =>
+      supported.numerator === candidate.numerator &&
+      supported.denominator === candidate.denominator,
+  )
+}
+
+export function sanitizeTimeSignature(ts: unknown): TimeSignature {
+  if (isSupportedTimeSignature(ts)) {
+    return { numerator: ts.numerator, denominator: ts.denominator }
+  }
+  return { ...DEFAULT_TIME_SIGNATURE }
+}
+
+export function getTicksPerBeat(ts?: TimeSignature): number {
+  const denominator = ts && ts.denominator > 0 ? ts.denominator : 4
+  return Math.round(PPQ * (4 / denominator))
+}
+
+export function getTicksPerBar(ts?: TimeSignature): number {
+  const numerator = ts && ts.numerator > 0 ? ts.numerator : 4
+  return getTicksPerBeat(ts) * numerator
+}
+
+export function getStepsPerBar(ts?: TimeSignature): number {
+  return Math.max(4, Math.round(getTicksPerBar(ts) / TICKS_PER_SIXTEENTH))
+}
 
 export function assertValidTick(tick: number): Tick {
   if (!Number.isFinite(tick) || !Number.isInteger(tick) || tick < 0) {
@@ -48,13 +93,15 @@ export function secondsToTicks(seconds: number, bpm: number): Tick {
 }
 
 /**
- * 4/4 fixed, 1-based bar.beat.sixteenth (1.1.1 .. 1.1.4 -> 1.2.1 -> 2.1.1).
+ * 1-based bar.beat.sixteenth respecting the given time signature (defaults to 4/4).
  */
-export function ticksToBarBeatTick(ticks: Tick): string {
+export function ticksToBarBeatTick(ticks: Tick, ts?: TimeSignature): string {
   const safeTick = clampTick(ticks)
-  const bar = Math.floor(safeTick / TICKS_PER_BAR) + 1
-  const beat = Math.floor((safeTick % TICKS_PER_BAR) / PPQ) + 1
-  const sixteenth = Math.floor((safeTick % PPQ) / TICKS_PER_SIXTEENTH) + 1
+  const ticksPerBeat = getTicksPerBeat(ts)
+  const ticksPerBar = getTicksPerBar(ts)
+  const bar = Math.floor(safeTick / ticksPerBar) + 1
+  const beat = Math.floor((safeTick % ticksPerBar) / ticksPerBeat) + 1
+  const sixteenth = Math.floor((safeTick % ticksPerBeat) / TICKS_PER_SIXTEENTH) + 1
   return `${bar}.${beat}.${sixteenth}`
 }
 

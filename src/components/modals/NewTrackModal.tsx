@@ -14,11 +14,14 @@ interface NewTrackModalProps {
   readonly open: boolean
   readonly initialTab?: NewTrackModalTab
   readonly allowAddTracks?: boolean
+  readonly bandFolders?: readonly string[]
+  readonly defaultFolderName?: string
   readonly onClose: () => void
-  readonly onCreateTrack: (kind: TrackKind, name: string) => void
+  readonly onCreateTrack: (kind: TrackKind, name: string, folderName?: string) => void
   readonly onSongstarterResult?: (
     result: SongstarterResult,
     mode: SongstarterApplyMode,
+    folderName?: string,
   ) => void
 }
 
@@ -35,23 +38,29 @@ const TRACK_KIND_OPTIONS: readonly {
 function NewTrackModalContent({
   initialTab,
   allowAddTracks,
+  bandFolders,
+  defaultFolderName,
   onClose,
   onCreateTrack,
   onSongstarterResult,
 }: {
   readonly initialTab: NewTrackModalTab
   readonly allowAddTracks: boolean
+  readonly bandFolders: readonly string[]
+  readonly defaultFolderName?: string
   readonly onClose: () => void
-  readonly onCreateTrack: (kind: TrackKind, name: string) => void
+  readonly onCreateTrack: (kind: TrackKind, name: string, folderName?: string) => void
   readonly onSongstarterResult?: (
     result: SongstarterResult,
     mode: SongstarterApplyMode,
+    folderName?: string,
   ) => void
 }) {
   const [tab, setTab] = useState<NewTrackModalTab>(initialTab)
   const tabPrefix = useId()
   const [trackKind, setTrackKind] = useState<TrackKind>('audio')
   const [trackName, setTrackName] = useState('')
+  const [selectedFolder, setSelectedFolder] = useState<string>(defaultFolderName ?? '')
 
   const [prompt, setPrompt] = useState('')
   const [genre, setGenre] = useState<string>(SONGSTARTER_GENRES[0])
@@ -60,9 +69,14 @@ function NewTrackModalContent({
   const [isGenerating, setIsGenerating] = useState(false)
   const [aiError, setAiError] = useState<string | null>(null)
 
+  const folderOptions =
+    defaultFolderName && !bandFolders.includes(defaultFolderName)
+      ? [defaultFolderName, ...bandFolders]
+      : bandFolders
+
   const handleTrackSubmit = (event: FormEvent) => {
     event.preventDefault()
-    onCreateTrack(trackKind, trackName.trim())
+    onCreateTrack(trackKind, trackName.trim(), selectedFolder || undefined)
     onClose()
   }
 
@@ -78,7 +92,7 @@ function NewTrackModalContent({
         mood,
         bpm: safeTempo,
       })
-      onSongstarterResult?.(result, mode)
+      onSongstarterResult?.(result, mode, selectedFolder || undefined)
       onClose()
     } catch (error) {
       setAiError(error instanceof Error ? error.message : 'AI 生成に失敗しました。')
@@ -174,6 +188,26 @@ function NewTrackModalContent({
             />
           </label>
 
+          {!allowAddTracks && (
+            <label className={styles.field}>
+              <span className={styles.label}>バンドフォルダ（任意）</span>
+              <select
+                value={selectedFolder}
+                onChange={(e) => setSelectedFolder(e.target.value)}
+                className={styles.input}
+                aria-label="新規プロジェクトのバンドフォルダ"
+                data-testid="new-track-folder-select"
+              >
+                <option value="">未分類</option>
+                {folderOptions.map((folder) => (
+                  <option key={folder} value={folder}>
+                    {folder}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+
           <div className={styles.actions}>
             <button type="button" className={styles.secondaryBtn} onClick={onClose}>
               キャンセル
@@ -257,6 +291,27 @@ function NewTrackModalContent({
             />
           </label>
 
+          {!allowAddTracks && (
+            <label className={styles.field}>
+              <span className={styles.label}>バンドフォルダ（任意）</span>
+              <select
+                value={selectedFolder}
+                disabled={isGenerating}
+                onChange={(e) => setSelectedFolder(e.target.value)}
+                className={styles.input}
+                aria-label="AI Songstarter のバンドフォルダ"
+                data-testid="ai-songstarter-folder-select"
+              >
+                <option value="">未分類</option>
+                {folderOptions.map((folder) => (
+                  <option key={folder} value={folder}>
+                    {folder}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+
           {aiError && (
             <p className={styles.previewBox} role="alert">
               {aiError}
@@ -308,6 +363,8 @@ export function NewTrackModal({
   open,
   initialTab = 'track',
   allowAddTracks = false,
+  bandFolders = [],
+  defaultFolderName,
   onClose,
   onCreateTrack,
   onSongstarterResult,
@@ -318,6 +375,8 @@ export function NewTrackModal({
         <NewTrackModalContent
           initialTab={initialTab}
           allowAddTracks={allowAddTracks}
+          bandFolders={bandFolders}
+          defaultFolderName={defaultFolderName}
           onClose={onClose}
           onCreateTrack={onCreateTrack}
           onSongstarterResult={onSongstarterResult}

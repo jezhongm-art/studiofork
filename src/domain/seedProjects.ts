@@ -351,30 +351,46 @@ export const MOCK_LOOPS: readonly MockLoopItem[] = [
   },
 ]
 
-function makeSteps(activeIndices: readonly number[]): readonly boolean[] {
+function makeSteps(activeIndices: readonly number[], length = 16): readonly boolean[] {
   const activeSet = new Set(activeIndices)
-  return Array.from({ length: 16 }, (_, idx) => activeSet.has(idx))
+  return Array.from({ length }, (_, idx) => activeSet.has(idx))
 }
 
-export function createDefaultStepPattern(): StepPattern {
+export function createDefaultStepPattern(stepsPerBar = 16): StepPattern {
+  const safeSteps = Math.max(4, Math.min(32, Math.round(stepsPerBar)))
+  const kickIndices: number[] = []
+  for (let i = 0; i < safeSteps; i += 4) {
+    kickIndices.push(i)
+  }
+  const hihatIndices: number[] = []
+  for (let i = 0; i < safeSteps; i += 2) {
+    hihatIndices.push(i)
+  }
+  const snareIndices = safeSteps >= 12 ? [4, 12].filter((i) => i < safeSteps) : [4].filter((i) => i < safeSteps)
+  const clapIndices = safeSteps >= 13 ? [12] : safeSteps >= 8 ? [safeSteps - 4] : []
   return {
-    stepsPerBar: 16,
+    stepsPerBar: safeSteps,
     rows: [
-      { id: 'row-kick', label: 'Kick', steps: makeSteps([0, 4, 8, 12]) },
-      { id: 'row-snare', label: 'Snare', steps: makeSteps([4, 12]) },
-      { id: 'row-hihat', label: 'Hi-Hat', steps: makeSteps([0, 2, 4, 6, 8, 10, 12, 14]) },
-      { id: 'row-clap', label: 'Clap', steps: makeSteps([12]) },
+      { id: 'row-kick', label: 'Kick', steps: makeSteps(kickIndices, safeSteps) },
+      { id: 'row-snare', label: 'Snare', steps: makeSteps(snareIndices, safeSteps) },
+      { id: 'row-hihat', label: 'Hi-Hat', steps: makeSteps(hihatIndices, safeSteps) },
+      { id: 'row-clap', label: 'Clap', steps: makeSteps(clapIndices, safeSteps) },
     ],
   }
 }
 
-export function createDefaultMidiClip(name: string, startTick: Tick, id?: string): Clip {
+export function createDefaultMidiClip(
+  name: string,
+  startTick: Tick,
+  id?: string,
+  ticksPerBar = 4 * PPQ,
+): Clip {
   return {
     id: id ?? createId(),
     kind: 'midi',
     name,
     startTick: Math.max(0, Math.round(startTick)),
-    durationTicks: 2 * 4 * PPQ, // 2 bars = 3840 ticks
+    durationTicks: 2 * ticksPerBar,
     assetId: null,
     notes: [],
   }

@@ -54,6 +54,14 @@
   min-width: 0;
 }
 
+.titleCluster {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
 .trackTitleBtn {
   display: inline-flex;
   align-items: center;
@@ -64,6 +72,60 @@
   border: none;
   background: transparent;
   text-align: left;
+  cursor: pointer;
+}
+
+.trackTitleBtn:hover .trackName {
+  text-decoration: underline;
+  text-decoration-color: var(--accent-primary);
+  text-underline-offset: 2px;
+}
+
+.renameBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 4px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-panel);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+  transition: background-color var(--duration-fast), color var(--duration-fast), border-color var(--duration-fast);
+}
+
+.renameBtn:hover:not(:disabled) {
+  background-color: var(--accent-primary-soft);
+  border-color: var(--accent-primary-border);
+  color: var(--accent-primary);
+}
+
+.renameBtn:disabled {
+  opacity: 0.4;
+}
+
+.renameWrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.renameInput {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 0;
+  height: 26px;
+  padding: 0 6px;
+  border-radius: 4px;
+  border: 1px solid var(--accent-primary);
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  font-weight: 600;
 }
 
 .colorBar {
@@ -171,6 +233,10 @@
   gap: 4px;
 }
 
+.buttonRowAudio {
+  grid-template-columns: repeat(4, 1fr);
+}
+
 .toggleBtn {
   display: inline-flex;
   align-items: center;
@@ -216,6 +282,18 @@
   color: var(--status-rec);
 }
 
+.monitorActive {
+  background-color: var(--accent-primary-soft);
+  border-color: var(--accent-primary-border);
+  color: var(--accent-primary);
+}
+
+.monitorMutedWarn {
+  background-color: var(--status-warn-soft);
+  border-color: rgba(245, 158, 11, 0.55);
+  color: var(--status-warn);
+}
+
 .emptyState {
   display: flex;
   align-items: center;
@@ -249,8 +327,17 @@
     width: 100%;
   }
 
-  .rangeInput, .trackTitleBtn, .toggleBtn {
+  .rangeInput, .trackTitleBtn, .toggleBtn, .renameBtn {
     height: 44px;
+  }
+
+  .renameBtn {
+    width: 44px;
+  }
+
+  .renameInput {
+    height: 36px;
+    font-size: 16px;
   }
 
   .panAutoReleaseBtn {

@@ -7,30 +7,50 @@ import type {
   Project,
   ProjectMasteringSettings,
   ProjectStoreLoadResult,
+  Tick,
+  TimeSignature,
   Track,
 } from '../types/studio.ts'
 import {
   deleteAutomationPointInLane,
   upsertAutomationPointInLane,
 } from './automation.ts'
+import { sanitizeFolderName, sanitizeProjectTitle } from './bandFolder.ts'
+import { moveClipToTick, splitClipAtTick } from './clipEdit.ts'
 import { mergeTrackFxPatch, type TrackFxPatch } from './fx.ts'
 import {
   countProjectMidiNotes,
   deleteMidiNoteInClip,
   upsertMidiNoteInClip,
 } from './midi.ts'
-import { clampBpm, clampTick } from './timebase.ts'
+import {
+  clampBpm,
+  clampTick,
+  getStepsPerBar,
+  isSupportedTimeSignature,
+} from './timebase.ts'
+import {
+  clearProjectUndoHistory,
+  EMPTY_UNDO_HISTORY,
+  popRedo,
+  popUndo,
+  pushUndoSnapshot,
+  type UndoHistoryMap,
+} from './undoHistory.ts'
+import { createId } from './uuid.ts'
 
 export interface ProjectsState {
   readonly projects: Record<string, Project>
   readonly loadStatus: ProjectStoreLoadResult['status']
   readonly hydrated: boolean
+  readonly undoHistory?: UndoHistoryMap
 }
 
 export const initialProjectsState: ProjectsState = {
   projects: {},
   loadStatus: 'ok',
   hydrated: false,
+  undoHistory: EMPTY_UNDO_HISTORY,
 }
 
 export type ProjectAction =
@@ -62,6 +82,19 @@ export type ProjectAction =
       readonly now: number
     }
   | {
+      readonly type: 'DELETE_TRACK'
+      readonly projectId: string
+      readonly trackId: string
+      readonly now: number
+    }
+  | {
+      readonly type: 'RENAME_TRACK'
+      readonly projectId: string
+      readonly trackId: string
+      readonly name: string
+      readonly now: number
+    }
+  | {
       readonly type: 'TOGGLE_MUTE'
       readonly projectId: string
       readonly trackId: string
@@ -77,6 +110,13 @@ export type ProjectAction =
       readonly type: 'TOGGLE_ARM'
       readonly projectId: string
       readonly trackId: string
+      readonly now: number
+    }
+  | {
+      readonly type: 'TOGGLE_MONITOR'
+      readonly projectId: string
+      readonly trackId: string
+      readonly enabled?: boolean
       readonly now: number
     }
   | {
@@ -114,6 +154,12 @@ export type ProjectAction =
       readonly now: number
     }
   | {
+      readonly type: 'SET_TIME_SIGNATURE'
+      readonly projectId: string
+      readonly timeSignature: TimeSignature
+      readonly now: number
+    }
+  | {
       readonly type: 'SET_LOOP'
       readonly projectId: string
       readonly loop: LoopRange
@@ -132,6 +178,30 @@ export type ProjectAction =
       readonly projectId: string
       readonly trackId: string
       readonly clipId: string
+      readonly now: number
+    }
+  | {
+      readonly type: 'SPLIT_CLIP'
+      readonly projectId: string
+      readonly trackId: string
+      readonly clipId: string
+      readonly splitTick: Tick
+      readonly idFactory?: () => string
+      readonly now: number
+    }
+  | {
+      readonly type: 'MOVE_CLIP'
+      readonly projectId: string
+      readonly trackId: string
+      readonly clipId: string
+      readonly nextStartTick: Tick
+      readonly now: number
+    }
+  | {
+      readonly type: 'PASTE_CLIP'
+      readonly projectId: string
+      readonly trackId: string
+      readonly clip: Clip
       readonly now: number
     }
   | {
@@ -227,6 +297,36 @@ export type ProjectAction =
       readonly mastering: ProjectMasteringSettings | undefined
       readonly now: number
     }
+  | {
+      readonly type: 'SET_PROJECT_FOLDER'
+      readonly projectId: string
+      readonly folderName: string | undefined
+      readonly now: number
+    }
+  | {
+      readonly type: 'RENAME_CLIP'
+      readonly projectId: string
+      readonly trackId: string
+      readonly clipId: string
+      readonly name: string
+      readonly now: number
+    }
+  | {
+      readonly type: 'UNDO_PROJECT'
+      readonly projectId: string
+      readonly now: number
+    }
+  | {
+      readonly type: 'REDO_PROJECT'
+      readonly projectId: string
+      readonly now: number
+    }
+  | {
+      readonly type: 'RENAME_PROJECT'
+      readonly projectId: string
+      readonly title: string
+      readonly now: number
+    }
 
 function updateProject(
   state: ProjectsState,
@@ -251,6 +351,11 @@ function updateProject(
         updatedAt: now,
       },
     },
+    undoHistory: pushUndoSnapshot(
+      state.undoHistory ?? EMPTY_UNDO_HISTORY,
+      projectId,
+      existing,
+    ),
   }
 }
 
@@ -287,6 +392,7 @@ export function projectReducer(
         projects: action.projects,
         loadStatus: action.loadStatus,
         hydrated: true,
+        undoHistory: EMPTY_UNDO_HISTORY,
       }
 
     case 'UPSERT_PROJECT':
@@ -306,9 +412,12 @@ export function projectReducer(
 
     case 'RESET_SEED_DEMOS': {
       const preserved: Record<string, Project> = {}
+      let nextHistory = state.undoHistory ?? EMPTY_UNDO_HISTORY
       for (const [id, project] of Object.entries(state.projects)) {
         if (!project.isSeedDemo) {
           preserved[id] = project
+        } else {
+          nextHistory = clearProjectUndoHistory(nextHistory, id)
         }
       }
       return {
@@ -317,6 +426,7 @@ export function projectReducer(
           ...preserved,
           ...action.seedProjects,
         },
+        undoHistory: nextHistory,
       }
     }
 
@@ -329,6 +439,10 @@ export function projectReducer(
       return {
         ...state,
         projects: nextProjects,
+        undoHistory: clearProjectUndoHistory(
+          state.undoHistory ?? EMPTY_UNDO_HISTORY,
+          action.projectId,
+        ),
       }
     }
 
@@ -337,6 +451,34 @@ export function projectReducer(
         ...project,
         tracks: [...project.tracks, action.track],
       }))
+
+    case 'DELETE_TRACK':
+      return updateProject(state, action.projectId, action.now, (project) => {
+        const nextTracks = project.tracks.filter((track) => track.id !== action.trackId)
+        if (nextTracks.length === project.tracks.length) {
+          return project
+        }
+        return {
+          ...project,
+          tracks: nextTracks,
+        }
+      })
+
+    case 'RENAME_TRACK': {
+      const trimmed = action.name.trim().slice(0, 48)
+      if (trimmed.length === 0) {
+        return state
+      }
+      return updateTrack(state, action.projectId, action.trackId, action.now, (track) => {
+        if (track.name === trimmed) {
+          return track
+        }
+        return {
+          ...track,
+          name: trimmed,
+        }
+      })
+    }
 
     case 'TOGGLE_MUTE':
       return updateTrack(state, action.projectId, action.trackId, action.now, (track) => ({
@@ -367,6 +509,27 @@ export function projectReducer(
           return { ...track, armed: desired }
         })
         return changed ? { ...project, tracks } : project
+      })
+
+    case 'TOGGLE_MONITOR':
+      return updateTrack(state, action.projectId, action.trackId, action.now, (track) => {
+        if (track.kind !== 'audio') {
+          return track
+        }
+        const current = track.monitorEnabled === true
+        const next = action.enabled !== undefined ? action.enabled : !current
+        if (current === next) {
+          return track
+        }
+        if (!next) {
+          const { monitorEnabled: _prev, ...rest } = track
+          void _prev
+          return rest
+        }
+        return {
+          ...track,
+          monitorEnabled: true,
+        }
       })
 
     case 'SET_TRACK_VOLUME': {
@@ -410,6 +573,56 @@ export function projectReducer(
         ...project,
         bpm,
       }))
+    }
+
+    case 'SET_TIME_SIGNATURE': {
+      if (!isSupportedTimeSignature(action.timeSignature)) {
+        return state
+      }
+      const nextTs: TimeSignature = {
+        numerator: action.timeSignature.numerator,
+        denominator: action.timeSignature.denominator,
+      }
+      const nextSteps = getStepsPerBar(nextTs)
+      return updateProject(state, action.projectId, action.now, (project) => {
+        if (
+          project.timeSignature.numerator === nextTs.numerator &&
+          project.timeSignature.denominator === nextTs.denominator
+        ) {
+          return project
+        }
+        const tracks = project.tracks.map((track) => {
+          let trackChanged = false
+          const clips = track.clips.map((clip) => {
+            if (clip.kind !== 'pattern' || !clip.pattern) {
+              return clip
+            }
+            if (
+              clip.pattern.stepsPerBar === nextSteps &&
+              clip.pattern.rows.every((row) => row.steps.length === nextSteps)
+            ) {
+              return clip
+            }
+            trackChanged = true
+            return {
+              ...clip,
+              pattern: {
+                stepsPerBar: nextSteps,
+                rows: clip.pattern.rows.map((row) => ({
+                  ...row,
+                  steps: Array.from({ length: nextSteps }, (_, idx) => row.steps[idx] ?? false),
+                })),
+              },
+            }
+          })
+          return trackChanged ? { ...track, clips } : track
+        })
+        return {
+          ...project,
+          timeSignature: nextTs,
+          tracks,
+        }
+      })
     }
 
     case 'SET_LOOP': {
@@ -462,6 +675,71 @@ export function projectReducer(
           clips: nextClips,
         }
       })
+
+    case 'SPLIT_CLIP':
+      return updateProject(state, action.projectId, action.now, (project) => {
+        let changed = false
+        const idFactory = action.idFactory ?? createId
+        const tracks = project.tracks.map((track) => {
+          if (track.id !== action.trackId) {
+            return track
+          }
+          const idx = track.clips.findIndex((clip) => clip.id === action.clipId)
+          if (idx < 0) {
+            return track
+          }
+          const result = splitClipAtTick(
+            track.clips[idx],
+            action.splitTick,
+            project.bpm,
+            idFactory,
+          )
+          if (!result) {
+            return track
+          }
+          changed = true
+          const nextClips = [...track.clips]
+          nextClips.splice(idx, 1, result[0], result[1])
+          return {
+            ...track,
+            clips: nextClips,
+          }
+        })
+        return changed ? { ...project, tracks } : project
+      })
+
+    case 'MOVE_CLIP':
+      return updateProject(state, action.projectId, action.now, (project) => {
+        let changed = false
+        const tracks = project.tracks.map((track) => {
+          if (track.id !== action.trackId) {
+            return track
+          }
+          let trackChanged = false
+          const clips = track.clips.map((clip) => {
+            if (clip.id !== action.clipId) {
+              return clip
+            }
+            const moved = moveClipToTick(clip, action.nextStartTick, project.bpm)
+            if (moved !== clip) {
+              trackChanged = true
+            }
+            return moved
+          })
+          if (!trackChanged) {
+            return track
+          }
+          changed = true
+          return { ...track, clips }
+        })
+        return changed ? { ...project, tracks } : project
+      })
+
+    case 'PASTE_CLIP':
+      return updateTrack(state, action.projectId, action.trackId, action.now, (track) => ({
+        ...track,
+        clips: [...track.clips, action.clip],
+      }))
 
     case 'CREATE_PATTERN_CLIP':
       return updateTrack(state, action.projectId, action.trackId, action.now, (track) => ({
@@ -682,5 +960,104 @@ export function projectReducer(
         void _prev
         return action.mastering ? { ...rest, mastering: action.mastering } : rest
       })
+
+    case 'SET_PROJECT_FOLDER': {
+      const nextFolder = sanitizeFolderName(action.folderName)
+      return updateProject(state, action.projectId, action.now, (project) => {
+        const currentFolder = sanitizeFolderName(project.folderName)
+        if (currentFolder === nextFolder) {
+          return project
+        }
+        const { folderName: _prev, ...rest } = project
+        void _prev
+        return nextFolder ? { ...rest, folderName: nextFolder } : rest
+      })
+    }
+
+    case 'RENAME_CLIP': {
+      const trimmed = action.name.trim().slice(0, 64).trim()
+      if (trimmed.length === 0) {
+        return state
+      }
+      return updateTrack(state, action.projectId, action.trackId, action.now, (track) => {
+        let changed = false
+        const clips = track.clips.map((clip) => {
+          if (clip.id !== action.clipId || clip.name === trimmed) {
+            return clip
+          }
+          changed = true
+          return { ...clip, name: trimmed }
+        })
+        return changed ? { ...track, clips } : track
+      })
+    }
+
+    case 'UNDO_PROJECT': {
+      const current = state.projects[action.projectId]
+      if (!current) {
+        return state
+      }
+      const { history, restored } = popUndo(
+        state.undoHistory ?? EMPTY_UNDO_HISTORY,
+        action.projectId,
+        current,
+      )
+      if (!restored) {
+        return state
+      }
+      return {
+        ...state,
+        projects: {
+          ...state.projects,
+          [action.projectId]: {
+            ...restored,
+            updatedAt: action.now,
+          },
+        },
+        undoHistory: history,
+      }
+    }
+
+    case 'REDO_PROJECT': {
+      const current = state.projects[action.projectId]
+      if (!current) {
+        return state
+      }
+      const { history, restored } = popRedo(
+        state.undoHistory ?? EMPTY_UNDO_HISTORY,
+        action.projectId,
+        current,
+      )
+      if (!restored) {
+        return state
+      }
+      return {
+        ...state,
+        projects: {
+          ...state.projects,
+          [action.projectId]: {
+            ...restored,
+            updatedAt: action.now,
+          },
+        },
+        undoHistory: history,
+      }
+    }
+
+    case 'RENAME_PROJECT': {
+      const nextTitle = sanitizeProjectTitle(action.title)
+      if (!nextTitle) {
+        return state
+      }
+      return updateProject(state, action.projectId, action.now, (project) => {
+        if (project.title === nextTitle) {
+          return project
+        }
+        return {
+          ...project,
+          title: nextTitle,
+        }
+      })
+    }
   }
 }

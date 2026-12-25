@@ -37,7 +37,7 @@ import { createNamAudioNode, type NamNodeHandle } from './namRuntime.ts'
 import {
   clampBpm,
   getEffectiveClipDurationTicks,
-  TICKS_PER_BAR,
+  getTicksPerBar,
   ticksToSeconds,
 } from '../domain/timebase.ts'
 import {
@@ -70,6 +70,7 @@ export interface RenderProjectMixdownOptions {
   readonly signal?: AbortSignal
   readonly applyMastering?: boolean
   readonly masteringOverride?: ProjectMasteringSettings | null
+  readonly onlyTrackId?: string
 }
 
 function createAbortError(): Error {
@@ -87,10 +88,14 @@ function throwIfAborted(signal?: AbortSignal): void {
   }
 }
 
-function computeProjectEndTick(project: Project, bpm: number): Tick {
-  const audibleTracks = project.tracks.filter((track) => isTrackAudible(track, project.tracks))
+function computeProjectEndTick(
+  project: Project,
+  bpm: number,
+  targetTracks: readonly Track[],
+): Tick {
+  const ticksPerBar = getTicksPerBar(project.timeSignature)
   let maxEnd = 0
-  for (const track of audibleTracks) {
+  for (const track of targetTracks) {
     for (const clip of track.clips) {
       const end = clip.startTick + getEffectiveClipDurationTicks(clip, bpm)
       if (end > maxEnd) {
@@ -99,9 +104,9 @@ function computeProjectEndTick(project: Project, bpm: number): Tick {
     }
   }
   if (maxEnd <= 0) {
-    maxEnd = project.loop.endTick > 0 ? project.loop.endTick : TICKS_PER_BAR
+    maxEnd = project.loop.endTick > 0 ? project.loop.endTick : ticksPerBar
   }
-  return Math.min(MAX_PROJECT_TICKS, Math.max(TICKS_PER_BAR, maxEnd))
+  return Math.min(MAX_PROJECT_TICKS, Math.max(ticksPerBar, maxEnd))
 }
 
 function applyAutomationOps(param: AudioParam, ops: readonly AutomationRampOp[]): void {
@@ -207,12 +212,19 @@ export async function renderProjectMixdown({
   signal,
   applyMastering,
   masteringOverride,
+  onlyTrackId,
 }: RenderProjectMixdownOptions): Promise<MixdownResult> {
   throwIfAborted(signal)
   onPhase?.('preparing')
 
   const bpm = clampBpm(project.bpm)
-  const endTick = computeProjectEndTick(project, bpm)
+  const targetTracks: readonly Track[] = onlyTrackId
+    ? project.tracks
+        .filter((track) => track.id === onlyTrackId)
+        .map((track) => ({ ...track, muted: false, solo: false }))
+    : project.tracks.filter((track) => isTrackAudible(track, project.tracks))
+
+  const endTick = computeProjectEndTick(project, bpm, targetTracks)
   const contentDurationSec = ticksToSeconds(endTick, bpm)
   const totalDurationSec = contentDurationSec + MIXDOWN_RELEASE_TAIL_SEC
   const totalFrames = Math.max(1, Math.ceil(totalDurationSec * MIXDOWN_SAMPLE_RATE))
@@ -302,7 +314,7 @@ export async function renderProjectMixdown({
   }
   limiter.connect(offlineCtx.destination)
 
-  const audibleTracks = project.tracks.filter((track) => isTrackAudible(track, project.tracks))
+  const audibleTracks = targetTracks
   const needsDynamicsWorklet = audibleTracks.some(
     (track) => isNoiseGateActive(track.fx) || isAutoWahActive(track.fx),
   )
@@ -355,9 +367,10 @@ export async function renderProjectMixdown({
       builtFxChains.push(built.fxChain)
     }
 
-    // Disable loop wrapping for linear offline mixdown
+    // Disable loop wrapping for linear offline mixdown (using isolated targetTracks when onlyTrackId is set)
     const linearProject: Project = {
       ...project,
+      tracks: targetTracks,
       loop: { ...project.loop, enabled: false },
     }
     const events = collectScheduledEvents(linearProject, 0, endTick, {

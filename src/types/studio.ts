@@ -12,8 +12,8 @@ export type TrackKind = 'audio' | 'midi' | 'drum'
 export type ClipKind = 'audio' | 'midi' | 'pattern'
 
 export interface TimeSignature {
-  readonly numerator: 4
-  readonly denominator: 4
+  readonly numerator: number
+  readonly denominator: number
 }
 
 export interface LoopRange {
@@ -29,7 +29,7 @@ export interface StepRow {
 }
 
 export interface StepPattern {
-  readonly stepsPerBar: 16
+  readonly stepsPerBar: number
   readonly rows: readonly StepRow[]
 }
 
@@ -55,6 +55,8 @@ export interface Clip {
   readonly pattern?: StepPattern // kind === 'pattern' 時のみ使用
   readonly notes?: readonly MidiNote[] // kind === 'midi' 用の最小ノート列 (M1)
   readonly durationSec?: number // マイク録音の実秒数 (playbackRate = 1.0 正本)
+  readonly sourceOffsetSec?: number // Audio クリップの元音声内開始オフセット秒 (非破壊分割用、既定 0)
+  readonly sourceTotalDurationSec?: number // 元音声の総秒数 (波形切り出し比率算出用)
   readonly recordedBpm?: number // マイク録音時の BPM (乖離表示用)
   readonly sourceBpm?: number // デモ audio / MOCK_LOOPS の原曲 BPM (playbackRate 追従用)
 }
@@ -68,6 +70,7 @@ export type AmpModel =
   | 'british_vox'
   | 'british_plexi'
   | 'modern_metal'
+  | 'mesa_boogie'
   | 'vintage_fuzz'
   | 'bass_svt'
   | 'nam_custom'
@@ -282,6 +285,7 @@ export interface Track {
   readonly muted: boolean
   readonly solo: boolean
   readonly armed: boolean
+  readonly monitorEnabled?: boolean
   readonly fx: TrackFxSummary
   readonly automation?: TrackAutomation
   readonly clips: readonly Clip[]
@@ -316,6 +320,7 @@ export interface ProjectMasteringSettings {
 export interface Project {
   readonly id: string
   readonly title: string
+  readonly folderName?: string
   readonly bpm: number // 40 .. 240
   readonly timeSignature: TimeSignature
   readonly loop: LoopRange
@@ -428,6 +433,8 @@ export interface AssetPeaksResult {
 export interface AudioEnginePort {
   syncProject(project: Project): void
   getAudioContext(): AudioContext | null
+  getEstimatedRoundTripLatencyMs(): number
+  setMonitorInput(trackIds: readonly string[], stream: MediaStream | null): void
   resumeAudio(): Promise<AudioEngineStatus>
   triggerKeyNoteOn(
     noteId: string,
@@ -452,6 +459,7 @@ export interface StopRecordingOptions {
   readonly rawStartTick: Tick
   readonly bpm: number
   readonly assetId?: string
+  readonly manualOffsetMs?: number
 }
 
 export interface MicRecordingResult {
@@ -466,8 +474,12 @@ export interface MicRecordingResult {
   readonly limitReached: boolean
 }
 
+export interface PrepareMicOptions {
+  readonly sharedStream?: MediaStream | null
+}
+
 export interface MicRecorderPort {
-  prepare(): Promise<void>
+  prepare(options?: PrepareMicOptions): Promise<void>
   start(): void
   stop(options?: StopRecordingOptions): Promise<MicRecordingResult | null>
   abort(): void
@@ -507,9 +519,17 @@ export interface ProjectStorePort {
 }
 
 export type DockTab = 'instrument' | 'sequencer' | 'fx' | 'ai' | 'mixer'
+export type FxCategory = 'dynamics' | 'amp' | 'modulation' | 'space' | 'autopitch'
 export type DrawerTab = 'loops' | 'collab'
 export type MobileOverlay = 'none' | 'dock' | 'drawer' | 'trackDetail'
-export type ActiveModal = 'none' | 'newTrack' | 'exportShare' | 'deleteClip'
+export type ActiveModal =
+  | 'none'
+  | 'newTrack'
+  | 'exportShare'
+  | 'deleteClip'
+  | 'deleteTrack'
+  | 'latencyCalibration'
+  | 'shortcuts'
 
 export interface StudioUiState {
   readonly selectedTrackId: string | null
@@ -521,6 +541,7 @@ export interface StudioUiState {
   readonly pxPerBeat: number
   readonly dockOpen: boolean
   readonly activeDockTab: DockTab
+  readonly activeFxCategory: FxCategory
   readonly drawerOpen: boolean
   readonly activeDrawerTab: DrawerTab
   readonly mobileOverlay: MobileOverlay

@@ -2,11 +2,12 @@ import { isTrackAudible } from '../domain/audible.ts'
 import {
   clampBpm,
   getEffectiveClipDurationTicks,
-  TICKS_PER_BAR,
+  getTicksPerBar,
+  getTicksPerBeat,
   TICKS_PER_SIXTEENTH,
   ticksToSeconds,
 } from '../domain/timebase.ts'
-import { PPQ, type Project, type Tick } from '../types/studio.ts'
+import type { Project, Tick } from '../types/studio.ts'
 
 export interface MetronomeEvent {
   readonly kind: 'metronome'
@@ -167,6 +168,8 @@ export function collectScheduledEvents(
 
   const loopActive =
     project.loop.enabled && !isRecording && project.loop.endTick > project.loop.startTick
+  const ticksPerBeat = getTicksPerBeat(project.timeSignature)
+  const ticksPerBar = getTicksPerBar(project.timeSignature)
   const audibleTracks = project.tracks.filter((track) => isTrackAudible(track, project.tracks))
   const events: ScheduledEvent[] = []
 
@@ -176,14 +179,13 @@ export function collectScheduledEvents(
 
     // Metronome beats
     if (options.metronomeEnabled) {
-      const firstBeatIndex = Math.ceil(segStart / PPQ)
-      for (let beatTick = firstBeatIndex * PPQ; beatTick < segEnd; beatTick += PPQ) {
-        const beatInBar = Math.floor((beatTick % TICKS_PER_BAR) / PPQ)
+      const firstBeatIndex = Math.ceil(segStart / ticksPerBeat)
+      for (let beatTick = firstBeatIndex * ticksPerBeat; beatTick < segEnd; beatTick += ticksPerBeat) {
         events.push({
           kind: 'metronome',
           tick: beatTick,
           offsetTicks: seg.baseOffsetTicks + (beatTick - segStart),
-          isAccent: beatInBar === 0,
+          isAccent: beatTick % ticksPerBar === 0,
         })
       }
     }
@@ -273,7 +275,14 @@ export function collectScheduledEvents(
               ? bpm / clip.sourceBpm
               : 1.0
           const elapsedTimelineTicks = Math.max(0, triggerTick - clipStart)
-          const audioOffsetSec = ticksToSeconds(elapsedTimelineTicks, bpm) * playbackRate
+          const baseSourceOffsetSec =
+            typeof clip.sourceOffsetSec === 'number' &&
+            Number.isFinite(clip.sourceOffsetSec) &&
+            clip.sourceOffsetSec > 0
+              ? clip.sourceOffsetSec
+              : 0
+          const audioOffsetSec =
+            baseSourceOffsetSec + ticksToSeconds(elapsedTimelineTicks, bpm) * playbackRate
           const remainingDurationSec = ticksToSeconds(remainingTicks, bpm)
 
           events.push({

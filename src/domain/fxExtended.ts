@@ -24,6 +24,7 @@ export const VALID_AMP_MODELS: readonly AmpModel[] = [
   'british_vox',
   'british_plexi',
   'modern_metal',
+  'mesa_boogie',
   'vintage_fuzz',
   'bass_svt',
   'nam_custom',
@@ -235,6 +236,20 @@ export const AMP_MODEL_PROFILES: Record<AmpModel, AmpModelProfile> = {
     shaperMode: 'rectify',
     asymmetry: 0.32,
     stageDriveBias: 2.1,
+    defaultCabinet: '4x12_v30',
+  },
+  mesa_boogie: {
+    id: 'mesa_boogie',
+    label: 'Mesa Boogie（メサブギー）',
+    hpfHz: 95,
+    midContourHz: 750,
+    midContourDb: -4.5,
+    midContourQ: 1.3,
+    preGainScale: 3.4,
+    makeupDb: -2.0,
+    shaperMode: 'rectify',
+    asymmetry: 0.34,
+    stageDriveBias: 1.55,
     defaultCabinet: '4x12_v30',
   },
   vintage_fuzz: {
@@ -614,7 +629,7 @@ export function createAmpModelCurve(
     if (ampModel === 'clean_jc') {
       const k = 1.0 + d * 2.2
       y = Math.tanh(k * x) / (Math.tanh(k) || 1)
-    } else if (ampModel === 'modern_metal') {
+    } else if (ampModel === 'modern_metal' || ampModel === 'mesa_boogie') {
       // Cascaded 2-stage tight high-gain saturation with smooth amplitude-dependent asymmetry
       const localAsym = asym * Math.min(1, Math.abs(x) * 8)
       const k1 = 2.2 + Math.pow(d, 1.2) * 14

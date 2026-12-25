@@ -77,6 +77,7 @@ import type {
   AutoPitchScale,
   AutoPitchTrackStatus,
   CabinetModel,
+  FxCategory,
   FxSyncDivision,
   NamTrackStatus,
   PhaserStages,
@@ -95,8 +96,6 @@ import {
   SYNC_DIVISION_OPTIONS,
   TREMOLO_WAVEFORM_OPTIONS,
 } from './fxPresets.ts'
-
-type FxCategory = 'dynamics' | 'amp' | 'modulation' | 'space' | 'autopitch'
 
 function formatAutoPitchStatus(status: AutoPitchTrackStatus | undefined, enabled: boolean): string {
   if (!enabled) {
@@ -233,9 +232,10 @@ export function FxAutoPitchPanel() {
     namStatusByTrack,
     getCompressorReduction,
     resumeAudio,
+    setActiveFxCategory,
   } = useStudioSession()
 
-  const [activeCategory, setActiveCategory] = useState<FxCategory>('dynamics')
+  const activeCategory = ui.activeFxCategory
   const [namAssets, setNamAssets] = useState<readonly FxCustomAssetRecord[]>([])
   const [irAssets, setIrAssets] = useState<readonly FxCustomAssetRecord[]>([])
   const [namError, setNamError] = useState<string | null>(null)
@@ -554,7 +554,7 @@ export function FxAutoPitchPanel() {
             aria-selected={activeCategory === cat.id}
             className={`${styles.catBtn} ${activeCategory === cat.id ? styles.catBtnActive : ''}`}
             data-cat={cat.id}
-            onClick={() => setActiveCategory(cat.id)}
+            onClick={() => setActiveFxCategory(cat.id)}
           >
             <span className={styles.catLabel}>{cat.label}</span>
             {cat.count > 0 && (

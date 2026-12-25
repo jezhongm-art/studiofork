@@ -634,8 +634,11 @@ export async function handleCloudForkPublicProject(
     }
   })
 
+  const { folderName: _droppedFolderName, ...parsedWithoutFolder } = parsed
+  void _droppedFolderName
+
   const forkedPayload = {
-    ...parsed,
+    ...parsedWithoutFolder,
     id: newProjectId,
     title: newTitle,
     bpm: source.bpm,

@@ -177,6 +177,10 @@ export function createWebAudioEngine({
   let limiter: DynamicsCompressorNode | null = null
   let auditionGain: GainNode | null = null
   const trackBuses = new Map<string, TrackBus>()
+  let monitorStream: MediaStream | null = null
+  let monitorSourceNode: MediaStreamAudioSourceNode | null = null
+  let monitorTrackIds: string[] = []
+  const connectedMonitorTrackIds = new Set<string>()
   const playbackVoicePool = createPolyVoicePool(14)
   const liveVoicePool = createPolyVoicePool(6)
   const liveRoutedTrackIds = new Set<string>()
@@ -908,6 +912,14 @@ export function createWebAudioEngine({
     }
     for (const [trackId, bus] of trackBuses.entries()) {
       if (!activeIds.has(trackId)) {
+        if (connectedMonitorTrackIds.has(trackId)) {
+          try {
+            monitorSourceNode?.disconnect(bus.fxInput)
+          } catch {
+            // ignore
+          }
+          connectedMonitorTrackIds.delete(trackId)
+        }
         if (liveRoutedTrackIds.has(trackId)) {
           liveVoicePool.stopAll(CANCEL_FADE_SEC)
           liveRoutedTrackIds.delete(trackId)
@@ -916,6 +928,63 @@ export function createWebAudioEngine({
         setTrackNamStatus(trackId, 'idle')
         disposeTrackBus(bus)
         trackBuses.delete(trackId)
+      }
+    }
+    syncMonitorRouting(audioCtx)
+  }
+
+  function disconnectMonitorNode(): void {
+    if (monitorSourceNode) {
+      try {
+        monitorSourceNode.disconnect()
+      } catch {
+        // ignore
+      }
+      monitorSourceNode = null
+    }
+    connectedMonitorTrackIds.clear()
+  }
+
+  function syncMonitorRouting(audioCtx: AudioContext): void {
+    if (!monitorStream || monitorTrackIds.length === 0) {
+      disconnectMonitorNode()
+      return
+    }
+    if (!monitorSourceNode) {
+      try {
+        monitorSourceNode = audioCtx.createMediaStreamSource(monitorStream)
+      } catch (error) {
+        console.warn('[audio]', { event: 'monitor-source-error', error: String(error) })
+        return
+      }
+    }
+    const desiredSet = new Set(monitorTrackIds)
+    for (const prevId of [...connectedMonitorTrackIds]) {
+      if (!desiredSet.has(prevId) || !trackBuses.has(prevId)) {
+        const bus = trackBuses.get(prevId)
+        if (bus) {
+          try {
+            monitorSourceNode.disconnect(bus.fxInput)
+          } catch {
+            // ignore
+          }
+        }
+        connectedMonitorTrackIds.delete(prevId)
+      }
+    }
+    for (const trackId of desiredSet) {
+      if (connectedMonitorTrackIds.has(trackId)) {
+        continue
+      }
+      const bus = trackBuses.get(trackId)
+      if (!bus) {
+        continue
+      }
+      try {
+        monitorSourceNode.connect(bus.fxInput)
+        connectedMonitorTrackIds.add(trackId)
+      } catch (error) {
+        console.warn('[audio]', { event: 'monitor-connect-error', trackId, error: String(error) })
       }
     }
   }
@@ -1034,7 +1103,12 @@ export function createWebAudioEngine({
       return null
     }
     try {
-      const created = new AudioCtx()
+      let created: AudioContext
+      try {
+        created = new AudioCtx({ latencyHint: 'interactive' })
+      } catch {
+        created = new AudioCtx()
+      }
       const nextMaster = created.createGain()
       nextMaster.gain.value = 0.9
 
@@ -1809,6 +1883,9 @@ export function createWebAudioEngine({
       lifecycleGen += 1
       stopAudioTimers()
       cancelActiveSources()
+      disconnectMonitorNode()
+      monitorStream = null
+      monitorTrackIds = []
       liveVoicePool.stopAll(CANCEL_FADE_SEC)
       liveRoutedTrackIds.clear()
       teardownFallback()
@@ -1894,6 +1971,38 @@ export function createWebAudioEngine({
 
     getAudioContext(): AudioContext | null {
       return ctx
+    },
+
+    getEstimatedRoundTripLatencyMs(): number {
+      if (!ctx) {
+        return 0
+      }
+      const base =
+        typeof ctx.baseLatency === 'number' && Number.isFinite(ctx.baseLatency)
+          ? ctx.baseLatency
+          : 0
+      const out =
+        typeof ctx.outputLatency === 'number' && Number.isFinite(ctx.outputLatency)
+          ? ctx.outputLatency
+          : 0
+      return Math.round((base + out) * 1000 * 10) / 10
+    },
+
+    setMonitorInput(trackIds: readonly string[], stream: MediaStream | null): void {
+      if (monitorStream !== stream) {
+        disconnectMonitorNode()
+      }
+      monitorStream = stream
+      monitorTrackIds = [...trackIds]
+      if (!stream || monitorTrackIds.length === 0) {
+        disconnectMonitorNode()
+        return
+      }
+      const audioCtx = ensureAudioContext()
+      if (!audioCtx) {
+        return
+      }
+      syncMonitorRouting(audioCtx)
     },
 
     resumeAudio(): Promise<AudioEngineStatus> {

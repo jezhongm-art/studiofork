@@ -67,7 +67,7 @@
 .headerRow,
 .stepRow {
   display: grid;
-  grid-template-columns: 68px repeat(16, minmax(26px, 1fr));
+  grid-template-columns: 68px repeat(var(--seq-steps, 16), minmax(26px, 1fr));
   gap: 4px;
   align-items: center;
 }
@@ -150,7 +150,11 @@
 .grid[data-active-step='12'] .stepCell[data-step='12'],
 .grid[data-active-step='13'] .stepCell[data-step='13'],
 .grid[data-active-step='14'] .stepCell[data-step='14'],
-.grid[data-active-step='15'] .stepCell[data-step='15'] {
+.grid[data-active-step='15'] .stepCell[data-step='15'],
+.grid[data-active-step='16'] .stepCell[data-step='16'],
+.grid[data-active-step='17'] .stepCell[data-step='17'],
+.grid[data-active-step='18'] .stepCell[data-step='18'],
+.grid[data-active-step='19'] .stepCell[data-step='19'] {
   border-color: var(--text-primary);
   box-shadow: inset 0 0 0 1px var(--text-primary);
 }

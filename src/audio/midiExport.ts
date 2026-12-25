@@ -2,6 +2,7 @@ import { isTrackAudible } from '../domain/audible.ts'
 import {
   clampBpm,
   getEffectiveClipDurationTicks,
+  sanitizeTimeSignature,
   TICKS_PER_SIXTEENTH,
 } from '../domain/timebase.ts'
 import { PPQ, type Project, type Tick, type Track } from '../types/studio.ts'
@@ -189,18 +190,28 @@ function nextMelodicChannel(index: number): number {
   return ch >= MIDI_DRUM_CHANNEL ? ch + 1 : ch
 }
 
+export interface ExportProjectToMidiOptions {
+  readonly onlyTrackId?: string
+}
+
 /**
- * Export audible MIDI and Drum tracks of a project as a Standard MIDI File (Format 1, 480 PPQ, 4/4).
+ * Export audible MIDI and Drum tracks (or a single specified track) of a project
+ * as a Standard MIDI File (Format 1, 480 PPQ, dynamic time signature).
  */
-export function exportProjectToMidi(project: Project): Uint8Array<ArrayBuffer> {
+export function exportProjectToMidi(
+  project: Project,
+  options?: ExportProjectToMidiOptions,
+): Uint8Array<ArrayBuffer> {
   const bpm = clampBpm(project.bpm)
   const mpqn = Math.round(60_000_000 / bpm)
+  const ts = sanitizeTimeSignature(project.timeSignature)
+  const tsDenominatorPow = Math.max(0, Math.round(Math.log2(ts.denominator)))
 
-  // Track 0: tempo, time signature (4/4), and project title
+  // Track 0: tempo, time signature, and project title
   const metaData: number[] = []
   pushTrackNameMeta(metaData, project.title)
-  // Time signature: 4/4, 24 MIDI clocks per quarter, 8 32nd-notes per 24 clocks
-  metaData.push(0x00, 0xff, 0x58, 0x04, 0x04, 0x02, 0x18, 0x08)
+  // Time signature: FF 58 04 nn dd 18 08 (24 MIDI clocks/quarter, 8 32nd-notes/24 clocks)
+  metaData.push(0x00, 0xff, 0x58, 0x04, ts.numerator & 0xff, tsDenominatorPow & 0xff, 0x18, 0x08)
   // Tempo meta: microseconds per quarter note (3 bytes BE)
   metaData.push(
     0x00,
@@ -216,10 +227,12 @@ export function exportProjectToMidi(project: Project): Uint8Array<ArrayBuffer> {
   const trackChunks: number[][] = [buildTrackChunk(metaData)]
   let melodicChannelIdx = 0
 
-  for (const track of project.tracks) {
-    if (!isTrackAudible(track, project.tracks)) {
-      continue
-    }
+  const onlyTrackId = options?.onlyTrackId
+  const targetTracks = onlyTrackId
+    ? project.tracks.filter((track) => track.id === onlyTrackId)
+    : project.tracks.filter((track) => isTrackAudible(track, project.tracks))
+
+  for (const track of targetTracks) {
     if (track.kind === 'midi') {
       const channel = nextMelodicChannel(melodicChannelIdx++)
       const events = collectMidiTrackEvents(track, channel, bpm)

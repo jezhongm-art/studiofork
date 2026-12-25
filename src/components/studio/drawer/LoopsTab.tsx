@@ -5,11 +5,11 @@ import {
   MOCK_LOOPS,
   type MockLoopItem,
 } from '../../../domain/seedProjects.ts'
-import { snapTicks, TICKS_PER_BAR } from '../../../domain/timebase.ts'
+import { getTicksPerBar, getTicksPerBeat, snapTicks } from '../../../domain/timebase.ts'
 import { createId } from '../../../domain/uuid.ts'
 import { useProjects } from '../../../state/projectsContext.ts'
 import { useStudioSession } from '../../../state/studioSessionContext.ts'
-import { DEFAULT_SNAP_TICKS, type Clip } from '../../../types/studio.ts'
+import type { Clip } from '../../../types/studio.ts'
 import styles from './LoopsTab.module.css'
 
 type CategoryFilter = 'All' | MockLoopItem['category']
@@ -43,11 +43,14 @@ export function LoopsTab() {
       ? MOCK_LOOPS
       : MOCK_LOOPS.filter((loop) => loop.category === category)
 
+  const ticksPerBar = getTicksPerBar(project.timeSignature)
+  const ticksPerBeat = getTicksPerBeat(project.timeSignature)
+
   const handleAddLoop = (loop: MockLoopItem) => {
     if (addDisabled) {
       return
     }
-    const startTick = snapTicks(transport.getCurrentTick(), DEFAULT_SNAP_TICKS)
+    const startTick = snapTicks(transport.getCurrentTick(), ticksPerBeat)
     const clip: Clip = {
       id: createId(),
       kind: 'audio',
@@ -111,7 +114,7 @@ export function LoopsTab() {
       <div id="loop-results" role="tabpanel" aria-labelledby={`loop-tab-${category}`}>
         <ul className={styles.loopList}>
           {filteredLoops.map((loop) => {
-            const bars = Math.max(1, Math.round(loop.durationTicks / TICKS_PER_BAR))
+            const bars = Math.max(1, Math.round(loop.durationTicks / ticksPerBar))
             return (
               <li key={loop.id} className={styles.loopItem}>
                 <div className={styles.loopMain}>

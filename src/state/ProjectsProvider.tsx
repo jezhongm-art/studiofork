@@ -8,9 +8,16 @@ import {
   useState,
   type ReactNode,
 } from 'react'
+import { sanitizeFolderName } from '../domain/bandFolder.ts'
 import { forkProject } from '../domain/fork.ts'
 import type { TrackFxPatch } from '../domain/fx.ts'
 import { initialProjectsState, projectReducer } from '../domain/projectReducer.ts'
+import {
+  canRedoProject,
+  canUndoProject,
+  EMPTY_UNDO_HISTORY,
+  type UndoHistoryMap,
+} from '../domain/undoHistory.ts'
 import {
   createBlankProject,
   createEmptyTrack,
@@ -29,6 +36,8 @@ import type {
   Project,
   ProjectMasteringSettings,
   ProjectStorePort,
+  Tick,
+  TimeSignature,
   Track,
   TrackKind,
 } from '../types/studio.ts'
@@ -54,6 +63,7 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
   const [storageNotice, setStorageNotice] = useState<StorageNotice | null>(null)
 
   const projectsRef = useRef<Record<string, Project>>(state.projects)
+  const undoHistoryRef = useRef<UndoHistoryMap>(state.undoHistory ?? EMPTY_UNDO_HISTORY)
   const readOnlyRef = useRef(false)
   const hydratedRef = useRef(false)
   const loadStatusRef = useRef(state.loadStatus)
@@ -61,10 +71,11 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
 
   useLayoutEffect(() => {
     projectsRef.current = state.projects
+    undoHistoryRef.current = state.undoHistory ?? EMPTY_UNDO_HISTORY
     readOnlyRef.current = state.loadStatus === 'future-schema-readonly'
     hydratedRef.current = state.hydrated
     loadStatusRef.current = state.loadStatus
-  }, [state.projects, state.loadStatus, state.hydrated])
+  }, [state.projects, state.undoHistory, state.loadStatus, state.hydrated])
 
   const dirtyRef = useRef(false)
   const skipNextPersistRef = useRef(true)
@@ -202,12 +213,17 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
   }, [])
 
   const createProject = useCallback(
-    (initialTrackKind: TrackKind = 'audio', initialTrackName?: string): Project => {
+    (
+      initialTrackKind: TrackKind = 'audio',
+      initialTrackName?: string,
+      folderName?: string,
+    ): Project => {
       const now = Date.now()
       const projectId = createId()
       const trackId = createId()
       const base = createBlankProject(projectId, trackId, now)
-      const project: Project =
+      const cleanFolder = sanitizeFolderName(folderName)
+      const withTracks: Project =
         initialTrackKind === 'audio' && !initialTrackName
           ? base
           : {
@@ -225,6 +241,9 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
                 ),
               ],
             }
+      const project: Project = cleanFolder
+        ? { ...withTracks, folderName: cleanFolder }
+        : withTracks
       dispatch({ type: 'UPSERT_PROJECT', project })
       return project
     },
@@ -283,6 +302,29 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
     [flushNow],
   )
 
+  const setProjectFolder = useCallback(
+    (projectId: string, folderName: string | undefined) => {
+      if (readOnlyRef.current) return
+      dispatch({
+        type: 'SET_PROJECT_FOLDER',
+        projectId,
+        folderName,
+        now: Date.now(),
+      })
+    },
+    [],
+  )
+
+  const renameProject = useCallback((projectId: string, title: string) => {
+    if (readOnlyRef.current) return
+    dispatch({
+      type: 'RENAME_PROJECT',
+      projectId,
+      title,
+      now: Date.now(),
+    })
+  }, [])
+
   const addTrack = useCallback(
     (projectId: string, kind: TrackKind, name?: string): Track | null => {
       if (readOnlyRef.current) {
@@ -306,6 +348,16 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
     [],
   )
 
+  const deleteTrack = useCallback((projectId: string, trackId: string) => {
+    if (readOnlyRef.current) return
+    dispatch({ type: 'DELETE_TRACK', projectId, trackId, now: Date.now() })
+  }, [])
+
+  const renameTrack = useCallback((projectId: string, trackId: string, name: string) => {
+    if (readOnlyRef.current) return
+    dispatch({ type: 'RENAME_TRACK', projectId, trackId, name, now: Date.now() })
+  }, [])
+
   const toggleMute = useCallback((projectId: string, trackId: string) => {
     if (readOnlyRef.current) return
     dispatch({ type: 'TOGGLE_MUTE', projectId, trackId, now: Date.now() })
@@ -319,6 +371,17 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
   const toggleArm = useCallback((projectId: string, trackId: string) => {
     if (readOnlyRef.current) return
     dispatch({ type: 'TOGGLE_ARM', projectId, trackId, now: Date.now() })
+  }, [])
+
+  const toggleMonitor = useCallback((projectId: string, trackId: string, enabled?: boolean) => {
+    if (readOnlyRef.current) return
+    dispatch({
+      type: 'TOGGLE_MONITOR',
+      projectId,
+      trackId,
+      ...(enabled !== undefined ? { enabled } : {}),
+      now: Date.now(),
+    })
   }, [])
 
   const setTrackVolume = useCallback((projectId: string, trackId: string, volume: number) => {
@@ -352,6 +415,11 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
     dispatch({ type: 'SET_BPM', projectId, bpm, now: Date.now() })
   }, [])
 
+  const setTimeSignature = useCallback((projectId: string, timeSignature: TimeSignature) => {
+    if (readOnlyRef.current) return
+    dispatch({ type: 'SET_TIME_SIGNATURE', projectId, timeSignature, now: Date.now() })
+  }, [])
+
   const setLoop = useCallback((projectId: string, loop: LoopRange) => {
     if (readOnlyRef.current) return
     dispatch({ type: 'SET_LOOP', projectId, loop, now: Date.now() })
@@ -379,6 +447,98 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
       projectId,
       trackId,
       clipId,
+      now: Date.now(),
+    })
+  }, [])
+
+  const renameClip = useCallback(
+    (projectId: string, trackId: string, clipId: string, name: string) => {
+      if (readOnlyRef.current) return
+      dispatch({
+        type: 'RENAME_CLIP',
+        projectId,
+        trackId,
+        clipId,
+        name,
+        now: Date.now(),
+      })
+    },
+    [],
+  )
+
+  const undoProject = useCallback((projectId: string): boolean => {
+    if (readOnlyRef.current || !canUndoProject(undoHistoryRef.current, projectId)) {
+      return false
+    }
+    dispatch({
+      type: 'UNDO_PROJECT',
+      projectId,
+      now: Date.now(),
+    })
+    return true
+  }, [])
+
+  const redoProject = useCallback((projectId: string): boolean => {
+    if (readOnlyRef.current || !canRedoProject(undoHistoryRef.current, projectId)) {
+      return false
+    }
+    dispatch({
+      type: 'REDO_PROJECT',
+      projectId,
+      now: Date.now(),
+    })
+    return true
+  }, [])
+
+  const undoHistoryState = state.undoHistory ?? EMPTY_UNDO_HISTORY
+
+  const canUndo = useCallback(
+    (projectId: string): boolean => canUndoProject(undoHistoryState, projectId),
+    [undoHistoryState],
+  )
+
+  const canRedo = useCallback(
+    (projectId: string): boolean => canRedoProject(undoHistoryState, projectId),
+    [undoHistoryState],
+  )
+
+  const splitClip = useCallback(
+    (projectId: string, trackId: string, clipId: string, splitTick: Tick) => {
+      if (readOnlyRef.current) return
+      dispatch({
+        type: 'SPLIT_CLIP',
+        projectId,
+        trackId,
+        clipId,
+        splitTick,
+        now: Date.now(),
+      })
+    },
+    [],
+  )
+
+  const moveClip = useCallback(
+    (projectId: string, trackId: string, clipId: string, nextStartTick: Tick) => {
+      if (readOnlyRef.current) return
+      dispatch({
+        type: 'MOVE_CLIP',
+        projectId,
+        trackId,
+        clipId,
+        nextStartTick,
+        now: Date.now(),
+      })
+    },
+    [],
+  )
+
+  const pasteClip = useCallback((projectId: string, trackId: string, clip: Clip) => {
+    if (readOnlyRef.current) return
+    dispatch({
+      type: 'PASTE_CLIP',
+      projectId,
+      trackId,
+      clip,
       now: Date.now(),
     })
   }, [])
@@ -614,13 +774,20 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
     [store, handleSaveResult],
   )
 
-  const createProjectFromSongstarter = useCallback((project: Project): Project => {
-    dispatch({
-      type: 'CREATE_PROJECT_FROM_SONGSTARTER',
-      project,
-    })
-    return project
-  }, [])
+  const createProjectFromSongstarter = useCallback(
+    (project: Project, folderName?: string): Project => {
+      const cleanFolder = sanitizeFolderName(folderName ?? project.folderName)
+      const normalized: Project = cleanFolder
+        ? { ...project, folderName: cleanFolder }
+        : project
+      dispatch({
+        type: 'CREATE_PROJECT_FROM_SONGSTARTER',
+        project: normalized,
+      })
+      return normalized
+    },
+    [],
+  )
 
   const setProjectMastering = useCallback(
     (projectId: string, mastering: ProjectMasteringSettings | undefined) => {
@@ -649,18 +816,32 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
       mergeCloudProjects,
       resetSeedDemos,
       deleteProject,
+      setProjectFolder,
+      renameProject,
       addTrack,
+      deleteTrack,
+      renameTrack,
       toggleMute,
       toggleSolo,
       toggleArm,
+      toggleMonitor,
       setTrackVolume,
       setTrackPan,
       toggleTrackFx,
       updateTrackFx,
       setBpm,
+      setTimeSignature,
       setLoop,
       addClip,
       deleteClip,
+      renameClip,
+      undoProject,
+      redoProject,
+      canUndo,
+      canRedo,
+      splitClip,
+      moveClip,
+      pasteClip,
       createPatternClip,
       toggleStep,
       commitRecordingAndFlush,
@@ -688,18 +869,32 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
       mergeCloudProjects,
       resetSeedDemos,
       deleteProject,
+      setProjectFolder,
+      renameProject,
       addTrack,
+      deleteTrack,
+      renameTrack,
       toggleMute,
       toggleSolo,
       toggleArm,
+      toggleMonitor,
       setTrackVolume,
       setTrackPan,
       toggleTrackFx,
       updateTrackFx,
       setBpm,
+      setTimeSignature,
       setLoop,
       addClip,
       deleteClip,
+      renameClip,
+      undoProject,
+      redoProject,
+      canUndo,
+      canRedo,
+      splitClip,
+      moveClip,
+      pasteClip,
       createPatternClip,
       toggleStep,
       commitRecordingAndFlush,

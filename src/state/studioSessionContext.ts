@@ -5,20 +5,28 @@ import type {
   AudioTransportPort,
   AutomationLaneKind,
   AutoPitchTrackStatus,
+  Clip,
   DockTab,
   DrawerTab,
+  FxCategory,
   MobileOverlay,
   NamTrackStatus,
   Project,
   StudioUiState,
   Tick,
   Track,
+  TrackKind,
   WebMidiStatus,
 } from '../types/studio.ts'
 
 export interface LiveMidiTarget {
   readonly track: Track | null
   readonly isMutedFallback: boolean
+}
+
+export interface CopiedClipState {
+  readonly clip: Clip
+  readonly sourceTrackKind: TrackKind
 }
 
 export interface StudioSessionContextValue {
@@ -39,6 +47,11 @@ export interface StudioSessionContextValue {
   readonly toggleCountIn: () => void
   readonly cancelCountIn: () => void
   readonly subscribeMicLevel: (listener: (level: number) => void) => () => void
+  readonly manualLatencyOffsetMs: number
+  readonly setManualLatencyOffsetMs: (offsetMs: number) => void
+  readonly getEstimatedRoundTripLatencyMs: () => number
+  readonly playCalibrationClick: (isAccent: boolean) => void
+  readonly toggleTrackMonitor: (trackId: string) => void
   readonly resumeAudio: () => Promise<void>
   readonly triggerKeyNoteOn: (noteId: string, pitch: number, velocity?: number) => void
   readonly triggerKeyNoteOff: (noteId: string) => void
@@ -47,7 +60,8 @@ export interface StudioSessionContextValue {
   readonly getCompressorReduction: (trackId: string) => number
   readonly autoPitchStatusByTrack: Readonly<Record<string, AutoPitchTrackStatus>>
   readonly namStatusByTrack: Readonly<Record<string, NamTrackStatus>>
-  readonly openTrackFx: (trackId: string) => void
+  readonly openTrackFx: (trackId: string, category?: FxCategory) => void
+  readonly setActiveFxCategory: (category: FxCategory) => void
   readonly openTrackAutomation: (trackId: string, lane?: AutomationLaneKind) => void
   readonly toggleAutomationOverlay: (trackId: string) => void
   readonly setActiveAutomationLane: (lane: AutomationLaneKind) => void
@@ -59,6 +73,14 @@ export interface StudioSessionContextValue {
   readonly deleteSelectedNote: () => boolean
   readonly deleteSelectedAutomationPoint: () => boolean
   readonly deleteSelectedClip: () => void
+  readonly pendingDeleteTrackId: string | null
+  readonly requestDeleteTrack: (trackId: string) => void
+  readonly confirmDeleteTrack: () => void
+  readonly copiedClip: CopiedClipState | null
+  readonly copySelectedClip: () => boolean
+  readonly pasteCopiedClip: () => boolean
+  readonly splitSelectedClipAtPlayhead: () => boolean
+  readonly nudgeSelectedClip: (deltaTicks: number) => boolean
   readonly setPxPerBeat: (pxPerBeat: number) => void
   readonly toggleDock: (tab?: DockTab) => void
   readonly setActiveDockTab: (tab: DockTab) => void

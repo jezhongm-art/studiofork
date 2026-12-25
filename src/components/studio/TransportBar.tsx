@@ -5,36 +5,48 @@ import {
   Circle,
   Cloud,
   CloudOff,
+  Folder,
+  Gauge,
+  HelpCircle,
   LogIn,
   Pause,
+  Pencil,
   Play,
+  Redo2,
   RefreshCw,
   Repeat,
   Share2,
   SkipBack,
   Square,
   Timer,
+  Undo2,
   Volume2,
   VolumeX,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react'
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Link } from 'react-router-dom'
+import { isTrackAudible } from '../../domain/audible.ts'
+import { collectBandFolders, MAX_PROJECT_TITLE_LENGTH } from '../../domain/bandFolder.ts'
 import {
   clampBpm,
   formatTimecode,
+  getTicksPerBar,
   MAX_BPM,
   MIN_BPM,
+  SUPPORTED_TIME_SIGNATURES,
   ticksToBarBeatTick,
 } from '../../domain/timebase.ts'
 import { useAuthSync, type SyncStatus } from '../../state/authSyncContext.ts'
 import { useProjects } from '../../state/projectsContext.ts'
+import { useBandFolders } from '../../state/useBandFolders.ts'
 import {
   MAX_PX_PER_BEAT,
   MIN_PX_PER_BEAT,
 } from '../../state/StudioSessionProvider.tsx'
 import { useStudioSession } from '../../state/studioSessionContext.ts'
+import { MAX_PROJECT_TICKS } from '../../types/studio.ts'
 import styles from './TransportBar.module.css'
 
 function transportSyncLabel(status: SyncStatus): string {
@@ -53,7 +65,20 @@ function transportSyncLabel(status: SyncStatus): string {
 }
 
 export function TransportBar() {
-  const { setBpm, setLoop, isReadOnly } = useProjects()
+  const {
+    projects,
+    setBpm,
+    setTimeSignature,
+    setLoop,
+    setProjectFolder,
+    renameProject,
+    undoProject,
+    redoProject,
+    canUndo,
+    canRedo,
+    isReadOnly,
+  } = useProjects()
+  const { savedFolders } = useBandFolders()
   const { user, syncStatus, syncError, openAuthModal, syncNow } = useAuthSync()
   const {
     project,
@@ -68,9 +93,11 @@ export function TransportBar() {
     toggleMetronome,
     toggleCountIn,
     subscribeMicLevel,
+    manualLatencyOffsetMs,
     resumeAudio,
     setPxPerBeat,
     openModal,
+    setNotice,
   } = useStudioSession()
 
   const snapshot = useSyncExternalStore(
@@ -80,6 +107,23 @@ export function TransportBar() {
   )
 
   const [bpmDraft, setBpmDraft] = useState<string | null>(null)
+  const [titleDraft, setTitleDraft] = useState<string | null>(null)
+  const [loopStartDraft, setLoopStartDraft] = useState<string | null>(null)
+  const [loopEndDraft, setLoopEndDraft] = useState<string | null>(null)
+
+  const bandFolders = useMemo(
+    () => collectBandFolders(Object.values(projects), savedFolders),
+    [projects, savedFolders],
+  )
+  const canEditProjectMeta = !isReadOnly && Boolean(projects[project.id])
+
+  const commitTitle = (raw: string) => {
+    const trimmed = raw.trim().slice(0, MAX_PROJECT_TITLE_LENGTH).trim()
+    setTitleDraft(null)
+    if (trimmed.length > 0 && trimmed !== project.title) {
+      renameProject(project.id, trimmed)
+    }
+  }
 
   const barBeatRef = useRef<HTMLSpanElement>(null)
   const timecodeRef = useRef<HTMLSpanElement>(null)
@@ -95,7 +139,14 @@ export function TransportBar() {
     null
   const isMidiRecMode =
     recordingKind === 'midi' || (recordingKind === null && armedTrack?.kind === 'midi')
-  const showRecStrip = armedTrack !== null || isInputLocked
+  const monitoredAudioTracks = project.tracks.filter(
+    (track) => track.kind === 'audio' && track.monitorEnabled === true,
+  )
+  const hasMonitoredAudio = monitoredAudioTracks.length > 0
+  const hasMutedMonitoredAudio = monitoredAudioTracks.some(
+    (track) => !isTrackAudible(track, project.tracks),
+  )
+  const showRecStrip = armedTrack !== null || isInputLocked || hasMonitoredAudio
 
   const audioStatusLabel =
     snapshot.audioStatus === 'running'
@@ -128,7 +179,7 @@ export function TransportBar() {
     let lastTimecode = ''
 
     const renderTick = (tick: number) => {
-      const nextBarBeat = ticksToBarBeatTick(tick)
+      const nextBarBeat = ticksToBarBeatTick(tick, project.timeSignature)
       if (nextBarBeat !== lastBarBeat && barBeatRef.current) {
         barBeatRef.current.textContent = nextBarBeat
         lastBarBeat = nextBarBeat
@@ -142,7 +193,7 @@ export function TransportBar() {
 
     renderTick(transport.getCurrentTick())
     return transport.subscribeFrame(renderTick)
-  }, [transport, project.bpm])
+  }, [transport, project.bpm, project.timeSignature])
 
   // Direct DOM ref updates for mic input level bar (0 React re-renders)
   useEffect(() => {
@@ -177,6 +228,88 @@ export function TransportBar() {
     })
   }
 
+  const ticksPerBar = getTicksPerBar(project.timeSignature)
+  const maxLoopEndBar = Math.max(2, Math.floor(MAX_PROJECT_TICKS / ticksPerBar) + 1)
+  const loopStartBar = Math.max(
+    1,
+    Math.min(maxLoopEndBar - 1, Math.floor(project.loop.startTick / ticksPerBar) + 1),
+  )
+  const loopEndBar = Math.max(
+    loopStartBar + 1,
+    Math.min(maxLoopEndBar, Math.round(project.loop.endTick / ticksPerBar) + 1),
+  )
+
+  const commitLoopStartBar = (raw: string) => {
+    setLoopStartDraft(null)
+    if (raw.trim() === '') return
+    const parsed = Number(raw)
+    if (!Number.isFinite(parsed)) return
+    const nextStart = Math.max(1, Math.min(maxLoopEndBar - 1, Math.trunc(parsed)))
+    const nextEnd = Math.max(nextStart + 1, Math.min(maxLoopEndBar, loopEndBar))
+    setLoop(project.id, {
+      enabled: project.loop.enabled,
+      startTick: (nextStart - 1) * ticksPerBar,
+      endTick: (nextEnd - 1) * ticksPerBar,
+    })
+  }
+
+  const commitLoopEndBar = (raw: string) => {
+    setLoopEndDraft(null)
+    if (raw.trim() === '') return
+    const parsed = Number(raw)
+    if (!Number.isFinite(parsed)) return
+    const nextEnd = Math.max(2, Math.min(maxLoopEndBar, Math.trunc(parsed)))
+    const nextStart = Math.max(1, Math.min(nextEnd - 1, loopStartBar))
+    setLoop(project.id, {
+      enabled: project.loop.enabled,
+      startTick: (nextStart - 1) * ticksPerBar,
+      endTick: (nextEnd - 1) * ticksPerBar,
+    })
+  }
+
+  const handleLoopStartBarChange = (raw: string) => {
+    setLoopStartDraft(raw)
+    if (raw.trim() === '') return
+    const parsed = Number(raw)
+    if (!Number.isFinite(parsed) || parsed < 1) return
+    const nextStart = Math.max(1, Math.min(maxLoopEndBar - 1, Math.trunc(parsed)))
+    const nextEnd = Math.max(nextStart + 1, Math.min(maxLoopEndBar, loopEndBar))
+    setLoop(project.id, {
+      enabled: project.loop.enabled,
+      startTick: (nextStart - 1) * ticksPerBar,
+      endTick: (nextEnd - 1) * ticksPerBar,
+    })
+  }
+
+  const handleLoopEndBarChange = (raw: string) => {
+    setLoopEndDraft(raw)
+    if (raw.trim() === '') return
+    const parsed = Number(raw)
+    if (!Number.isFinite(parsed) || parsed < 2) return
+    const nextEnd = Math.max(2, Math.min(maxLoopEndBar, Math.trunc(parsed)))
+    const nextStart = Math.max(1, Math.min(nextEnd - 1, loopStartBar))
+    setLoop(project.id, {
+      enabled: project.loop.enabled,
+      startTick: (nextStart - 1) * ticksPerBar,
+      endTick: (nextEnd - 1) * ticksPerBar,
+    })
+  }
+
+  const handleUndo = () => {
+    if (undoProject(project.id)) {
+      setNotice('操作を元に戻しました')
+    }
+  }
+
+  const handleRedo = () => {
+    if (redoProject(project.id)) {
+      setNotice('操作をやり直しました')
+    }
+  }
+
+  const canUndoNow = canEditProjectMeta && !isInputLocked && canUndo(project.id)
+  const canRedoNow = canEditProjectMeta && !isInputLocked && canRedo(project.id)
+
   const handleZoomOut = () => {
     setPxPerBeat(Math.max(MIN_PX_PER_BEAT, Math.round(ui.pxPerBeat / 1.25)))
   }
@@ -198,44 +331,108 @@ export function TransportBar() {
             <ChevronLeft size={18} aria-hidden="true" />
           </Link>
           <div className={styles.identity}>
-            <h1 className={styles.projectTitle} title={project.title}>
-              {project.title}
-            </h1>
-            {user ? (
-              <button
-                type="button"
-                className={`${styles.syncBtn} ${
-                  syncStatus === 'error'
-                    ? styles.syncBtnError
-                    : syncStatus === 'offline'
-                      ? styles.syncBtnWarn
-                      : styles.syncBtnOk
-                }`}
-                onClick={() => void syncNow()}
-                title={syncError ?? `@${user.username}（クリックで今すぐ同期）`}
-                aria-label={`${transportSyncLabel(syncStatus)}（今すぐ同期）`}
-              >
-                {syncStatus === 'offline' || syncStatus === 'error' ? (
-                  <CloudOff size={15} aria-hidden="true" />
-                ) : syncStatus === 'syncing' ? (
-                  <RefreshCw size={15} aria-hidden="true" />
+            <div className={styles.titleRow}>
+              <h1 className={styles.titleHeading}>
+                {titleDraft !== null ? (
+                  <input
+                    type="text"
+                    value={titleDraft}
+                    maxLength={MAX_PROJECT_TITLE_LENGTH}
+                    autoFocus
+                    className={styles.projectTitleInput}
+                    aria-label="プロジェクト名を編集"
+                    data-testid="transport-project-title-input"
+                    onChange={(e) => setTitleDraft(e.target.value)}
+                    onBlur={(e) => commitTitle(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        commitTitle(e.currentTarget.value)
+                      } else if (e.key === 'Escape') {
+                        setTitleDraft(null)
+                      }
+                    }}
+                  />
                 ) : (
-                  <Cloud size={15} aria-hidden="true" />
+                  <button
+                    type="button"
+                    className={styles.projectTitleBtn}
+                    onClick={() => {
+                      if (canEditProjectMeta) {
+                        setTitleDraft(project.title)
+                      }
+                    }}
+                    disabled={!canEditProjectMeta}
+                    title={canEditProjectMeta ? `${project.title}（クリックして曲名を変更）` : project.title}
+                    aria-label={`曲名: ${project.title}${canEditProjectMeta ? '（クリックして変更）' : ''}`}
+                    data-testid="transport-project-title-btn"
+                  >
+                    <span className={styles.projectTitle}>{project.title}</span>
+                    {canEditProjectMeta && (
+                      <Pencil size={12} aria-hidden="true" className={styles.titleEditIcon} />
+                    )}
+                  </button>
                 )}
-                <span className={styles.syncText}>{transportSyncLabel(syncStatus)}</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                className={styles.authBtn}
-                onClick={openAuthModal}
-                aria-label="ログインしてクラウド同期"
-                title="ログインしてクラウド同期"
-              >
-                <LogIn size={15} aria-hidden="true" />
-                <span className={styles.syncText}>ローカル保存 · ログイン</span>
-              </button>
-            )}
+              </h1>
+            </div>
+            <div className={styles.metaSubRow}>
+              {canEditProjectMeta && (
+                <label className={styles.folderField} title="所属バンドフォルダ">
+                  <Folder size={12} aria-hidden="true" className={styles.folderIcon} />
+                  <select
+                    className={styles.folderSelect}
+                    value={project.folderName ?? ''}
+                    disabled={isReadOnly || isInputLocked}
+                    onChange={(e) =>
+                      setProjectFolder(project.id, e.target.value || undefined)
+                    }
+                    aria-label="所属バンドフォルダを変更"
+                    data-testid="transport-folder-select"
+                  >
+                    <option value="">未分類</option>
+                    {bandFolders.map((folder) => (
+                      <option key={folder} value={folder}>
+                        {folder}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {user ? (
+                <button
+                  type="button"
+                  className={`${styles.syncBtn} ${
+                    syncStatus === 'error'
+                      ? styles.syncBtnError
+                      : syncStatus === 'offline'
+                        ? styles.syncBtnWarn
+                        : styles.syncBtnOk
+                  }`}
+                  onClick={() => void syncNow()}
+                  title={syncError ?? `@${user.username}（クリックで今すぐ同期）`}
+                  aria-label={`${transportSyncLabel(syncStatus)}（今すぐ同期）`}
+                >
+                  {syncStatus === 'offline' || syncStatus === 'error' ? (
+                    <CloudOff size={15} aria-hidden="true" />
+                  ) : syncStatus === 'syncing' ? (
+                    <RefreshCw size={15} aria-hidden="true" />
+                  ) : (
+                    <Cloud size={15} aria-hidden="true" />
+                  )}
+                  <span className={styles.syncText}>{transportSyncLabel(syncStatus)}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className={styles.authBtn}
+                  onClick={openAuthModal}
+                  aria-label="ログインしてクラウド同期"
+                  title="ログインしてクラウド同期"
+                >
+                  <LogIn size={15} aria-hidden="true" />
+                  <span className={styles.syncText}>ローカル保存 · ログイン</span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
@@ -403,12 +600,114 @@ export function TransportBar() {
             }`}
             onClick={toggleCountIn}
             disabled={isInputLocked}
-            title="録音前1小節カウントイン（4拍）"
+            title={`録音前1小節カウントイン（${project.timeSignature.numerator}拍）`}
             aria-label="録音前カウントインを切替"
             aria-pressed={snapshot.countInEnabled}
           >
             <Timer size={15} aria-hidden="true" />
           </button>
+
+          <button
+            type="button"
+            className={`${styles.transportBtn} ${styles.optionBtn} ${
+              manualLatencyOffsetMs !== 0 ? styles.loopBtnActive : ''
+            }`}
+            onClick={() => openModal('latencyCalibration')}
+            disabled={isInputLocked}
+            title={`遅延補正（現在 ${manualLatencyOffsetMs >= 0 ? `+${manualLatencyOffsetMs}` : manualLatencyOffsetMs}ms）`}
+            aria-label={`遅延補正（現在 ${manualLatencyOffsetMs}ms）を開く`}
+            data-testid="latency-calibration-btn"
+          >
+            <Gauge size={15} aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className={styles.utilityGroup} role="group" aria-label="履歴・ループ範囲・ヘルプ">
+          <div className={styles.historyBtns}>
+            <button
+              type="button"
+              className={`${styles.transportBtn} ${styles.optionBtn}`}
+              onClick={handleUndo}
+              disabled={!canUndoNow}
+              title="元に戻す（Ctrl/Cmd+Z）"
+              aria-label="操作を元に戻す"
+              data-testid="transport-undo-btn"
+            >
+              <Undo2 size={15} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className={`${styles.transportBtn} ${styles.optionBtn}`}
+              onClick={handleRedo}
+              disabled={!canRedoNow}
+              title="やり直す（Ctrl/Cmd+Shift+Z / Ctrl+Y）"
+              aria-label="操作をやり直す"
+              data-testid="transport-redo-btn"
+            >
+              <Redo2 size={15} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className={`${styles.transportBtn} ${styles.optionBtn}`}
+              onClick={() => openModal('shortcuts')}
+              title="キーボードショートカット早見表（?）"
+              aria-label="キーボードショートカット早見表を開く"
+              data-testid="shortcuts-help-btn"
+            >
+              <HelpCircle size={15} aria-hidden="true" />
+            </button>
+          </div>
+
+          {project.loop.enabled && (
+            <div
+              className={styles.loopRangeControl}
+              role="group"
+              aria-label="ループ範囲（小節）"
+              data-testid="loop-range-controls"
+            >
+              <span className={styles.loopRangeLabel}>ループ</span>
+              <input
+                type="number"
+                inputMode="numeric"
+                min={1}
+                max={maxLoopEndBar - 1}
+                value={loopStartDraft ?? String(loopStartBar)}
+                disabled={isReadOnly || isInputLocked}
+                onChange={(e) => handleLoopStartBarChange(e.target.value)}
+                onBlur={(e) => commitLoopStartBar(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    commitLoopStartBar(e.currentTarget.value)
+                    e.currentTarget.blur()
+                  }
+                }}
+                className={`${styles.loopBarInput} tabular-nums`}
+                aria-label="ループ開始小節"
+                data-testid="loop-start-bar-input"
+              />
+              <span className={styles.loopRangeSep} aria-hidden="true">〜</span>
+              <input
+                type="number"
+                inputMode="numeric"
+                min={2}
+                max={maxLoopEndBar}
+                value={loopEndDraft ?? String(loopEndBar)}
+                disabled={isReadOnly || isInputLocked}
+                onChange={(e) => handleLoopEndBarChange(e.target.value)}
+                onBlur={(e) => commitLoopEndBar(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    commitLoopEndBar(e.currentTarget.value)
+                    e.currentTarget.blur()
+                  }
+                }}
+                className={`${styles.loopBarInput} tabular-nums`}
+                aria-label="ループ終了小節"
+                data-testid="loop-end-bar-input"
+              />
+              <span className={styles.loopRangeUnit}>小節</span>
+            </div>
+          )}
         </div>
 
         <div className={styles.readoutGroup}>
@@ -458,9 +757,31 @@ export function TransportBar() {
               />
               <span className={styles.bpmUnit}>BPM</span>
             </label>
-            <span className={`${styles.timeSig} tabular-nums`} aria-label="拍子 4分の4">
-              4/4
-            </span>
+            <select
+              className={`${styles.timeSigSelect} tabular-nums`}
+              value={`${project.timeSignature.numerator}/${project.timeSignature.denominator}`}
+              disabled={isReadOnly || isInputLocked}
+              onChange={(e) => {
+                const [numStr, denStr] = e.target.value.split('/')
+                const numerator = Number(numStr)
+                const denominator = Number(denStr)
+                if (Number.isFinite(numerator) && Number.isFinite(denominator)) {
+                  setTimeSignature(project.id, { numerator, denominator })
+                }
+              }}
+              aria-label="拍子"
+              title="拍子を変更"
+              data-testid="time-signature-select"
+            >
+              {SUPPORTED_TIME_SIGNATURES.map((ts) => {
+                const key = `${ts.numerator}/${ts.denominator}`
+                return (
+                  <option key={key} value={key}>
+                    {key}
+                  </option>
+                )
+              })}
+            </select>
           </div>
         </div>
       </div>
@@ -480,7 +801,7 @@ export function TransportBar() {
                 aria-live="polite"
                 data-testid="count-in-indicator"
               >
-                {isMidiRecMode ? 'MIDI ' : ''}カウントイン {snapshot.countInBeat ?? 1} / 4（Esc / Stop でキャンセル）
+                {isMidiRecMode ? 'MIDI ' : ''}カウントイン {snapshot.countInBeat ?? 1} / {project.timeSignature.numerator}（Esc / Stop でキャンセル）
               </span>
             )}
             {snapshot.phase === 'recording' && (
@@ -507,7 +828,11 @@ export function TransportBar() {
               </span>
             ) : (
               <span className={styles.headphoneHint}>
-                入力モニター OFF · ヘッドホン推奨
+                {hasMonitoredAudio
+                  ? hasMutedMonitoredAudio
+                    ? 'モニター ON（トラックがミュート中のためモニター音が出ません）'
+                    : 'ライブモニター ON · ヘッドホン推奨'
+                  : '入力モニター OFF · ヘッドホン推奨'}
               </span>
             )}
           </div>

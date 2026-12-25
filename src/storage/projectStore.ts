@@ -11,6 +11,7 @@ import {
 } from '../types/studio.ts'
 import { sanitizeProjectMastering } from '../domain/aiMastering.ts'
 import { sanitizeTrackAutomation } from '../domain/automation.ts'
+import { sanitizeFolderName } from '../domain/bandFolder.ts'
 import { sanitizeTrackFxSummary } from '../domain/fx.ts'
 import { MAX_MIDI_NOTES_PER_CLIP } from '../domain/midi.ts'
 import {
@@ -18,7 +19,7 @@ import {
   createSeedProjects,
   DEFAULT_SEED_MIDI_NOTES,
 } from '../domain/seedProjects.ts'
-import { clampBpm, MAX_BPM, MIN_BPM } from '../domain/timebase.ts'
+import { clampBpm, MAX_BPM, MIN_BPM, sanitizeTimeSignature } from '../domain/timebase.ts'
 
 export const STORE_KEY = 'studiofork:v1:store'
 export const CORRUPT_BACKUP_KEY = 'studiofork:v1:corrupt_backup'
@@ -91,10 +92,19 @@ function isValidOptionalBpm(value: unknown): value is number {
 
 function sanitizeClip(rawClip: Record<string, unknown>, isSeedDemo: boolean): Clip {
   const base = rawClip as unknown as Clip
-  const { notes: _rawNotes, durationSec: _rawDurSec, recordedBpm: _rawRecBpm, sourceBpm: _rawSrcBpm, ...rest } =
-    rawClip
+  const {
+    notes: _rawNotes,
+    durationSec: _rawDurSec,
+    sourceOffsetSec: _rawSrcOffset,
+    sourceTotalDurationSec: _rawSrcTotal,
+    recordedBpm: _rawRecBpm,
+    sourceBpm: _rawSrcBpm,
+    ...rest
+  } = rawClip
   void _rawNotes
   void _rawDurSec
+  void _rawSrcOffset
+  void _rawSrcTotal
   void _rawRecBpm
   void _rawSrcBpm
 
@@ -117,6 +127,20 @@ function sanitizeClip(rawClip: Record<string, unknown>, isSeedDemo: boolean): Cl
       ? rawClip.durationSec
       : undefined
 
+  const sourceOffsetSec =
+    typeof rawClip.sourceOffsetSec === 'number' &&
+    Number.isFinite(rawClip.sourceOffsetSec) &&
+    rawClip.sourceOffsetSec >= 0
+      ? rawClip.sourceOffsetSec
+      : undefined
+
+  const sourceTotalDurationSec =
+    typeof rawClip.sourceTotalDurationSec === 'number' &&
+    Number.isFinite(rawClip.sourceTotalDurationSec) &&
+    rawClip.sourceTotalDurationSec > 0
+      ? rawClip.sourceTotalDurationSec
+      : undefined
+
   const recordedBpm = isValidOptionalBpm(rawClip.recordedBpm) ? rawClip.recordedBpm : undefined
   let sourceBpm = isValidOptionalBpm(rawClip.sourceBpm) ? rawClip.sourceBpm : undefined
   if (
@@ -133,6 +157,8 @@ function sanitizeClip(rawClip: Record<string, unknown>, isSeedDemo: boolean): Cl
     ...(rest as unknown as Clip),
     ...(notes !== undefined ? { notes } : {}),
     ...(durationSec !== undefined ? { durationSec } : {}),
+    ...(sourceOffsetSec !== undefined ? { sourceOffsetSec } : {}),
+    ...(sourceTotalDurationSec !== undefined ? { sourceTotalDurationSec } : {}),
     ...(recordedBpm !== undefined ? { recordedBpm } : {}),
     ...(sourceBpm !== undefined ? { sourceBpm } : {}),
   }
@@ -184,12 +210,15 @@ export function sanitizeProject(raw: unknown): Project | null {
     }
 
     const automation = sanitizeTrackAutomation(rawTrack.automation)
-    const { automation: _rawAuto, ...trackRest } = baseTrack
+    const monitorEnabled = baseTrack.kind === 'audio' && rawTrack.monitorEnabled === true
+    const { automation: _rawAuto, monitorEnabled: _rawMonitor, ...trackRest } = baseTrack
     void _rawAuto
+    void _rawMonitor
 
     tracks.push({
       ...trackRest,
       armed,
+      ...(monitorEnabled ? { monitorEnabled: true } : {}),
       fx: sanitizeTrackFxSummary(rawTrack.fx),
       ...(automation ? { automation } : {}),
       clips,
@@ -197,12 +226,17 @@ export function sanitizeProject(raw: unknown): Project | null {
   }
 
   const mastering = sanitizeProjectMastering(raw.mastering)
-  const { mastering: _rawMastering, ...projectRest } = raw as unknown as Project
+  const folderName = sanitizeFolderName(raw.folderName)
+  const { mastering: _rawMastering, folderName: _rawFolderName, ...projectRest } =
+    raw as unknown as Project
   void _rawMastering
+  void _rawFolderName
 
   return {
     ...projectRest,
+    ...(folderName ? { folderName } : {}),
     bpm: clampBpm(raw.bpm),
+    timeSignature: sanitizeTimeSignature(raw.timeSignature),
     tracks,
     ...(mastering ? { mastering } : {}),
   }

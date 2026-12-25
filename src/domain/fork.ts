@@ -7,6 +7,7 @@ import type {
   Track,
   TrackAutomation,
 } from '../types/studio.ts'
+import { sanitizeFolderName } from './bandFolder.ts'
 import { createId } from './uuid.ts'
 
 function cloneNotes(notes: readonly MidiNote[]): readonly MidiNote[] {
@@ -59,6 +60,10 @@ function cloneClip(clip: Clip): Clip {
     ...(clip.pattern ? { pattern: clonePattern(clip.pattern) } : {}),
     ...(clip.notes ? { notes: cloneNotes(clip.notes) } : {}),
     ...(clip.durationSec !== undefined ? { durationSec: clip.durationSec } : {}),
+    ...(clip.sourceOffsetSec !== undefined ? { sourceOffsetSec: clip.sourceOffsetSec } : {}),
+    ...(clip.sourceTotalDurationSec !== undefined
+      ? { sourceTotalDurationSec: clip.sourceTotalDurationSec }
+      : {}),
     ...(clip.recordedBpm !== undefined ? { recordedBpm: clip.recordedBpm } : {}),
     ...(clip.sourceBpm !== undefined ? { sourceBpm: clip.sourceBpm } : {}),
   }
@@ -75,6 +80,7 @@ function cloneTrack(track: Track): Track {
     muted: track.muted,
     solo: track.solo,
     armed: false,
+    ...(track.kind === 'audio' && track.monitorEnabled === true ? { monitorEnabled: true } : {}),
     fx: {
       fxEnabled: track.fx.fxEnabled,
       autoPitchEnabled: track.fx.autoPitchEnabled,
@@ -100,9 +106,11 @@ function cloneTrack(track: Track): Track {
  * Non-destructive project fork: re-issues Project/Track/Clip IDs while sharing immutable assetId references.
  */
 export function forkProject(source: Project, now: number): Project {
+  const folderName = sanitizeFolderName(source.folderName)
   return {
     id: createId(),
     title: `${source.title} (Fork)`,
+    ...(folderName ? { folderName } : {}),
     bpm: source.bpm,
     timeSignature: {
       numerator: source.timeSignature.numerator,

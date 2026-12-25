@@ -250,17 +250,81 @@
   min-width: 0;
 }
 
+.trackTitleCluster {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .trackSelectBtn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   flex: 1 1 auto;
   min-width: 0;
-  padding: 0;
+  padding: 2px 0;
   border: none;
   background: transparent;
   text-align: left;
   color: var(--text-primary);
+  cursor: pointer;
+}
+
+.trackSelectBtn:hover .trackName {
+  text-decoration: underline;
+  text-decoration-color: var(--accent-primary);
+  text-underline-offset: 2px;
+}
+
+.trackIconBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--border-default);
+  border-radius: 4px;
+  background: var(--bg-canvas);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+  opacity: 0.92;
+  transition: opacity var(--duration-fast), background-color var(--duration-fast), color var(--duration-fast), border-color var(--duration-fast);
+}
+
+.trackHeader:hover .trackIconBtn,
+.trackIconBtn:focus-visible {
+  opacity: 1;
+}
+
+.trackIconBtn:hover:not(:disabled) {
+  background-color: var(--accent-primary-soft);
+  color: var(--accent-primary);
+  border-color: var(--accent-primary-border);
+}
+
+.trackRenameWrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.trackRenameInput {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 0;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 3px;
+  border: 1px solid var(--accent-primary);
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  font-weight: 500;
 }
 
 .trackKindIcon {
@@ -334,6 +398,18 @@
   background-color: var(--status-rec-soft);
   border-color: rgba(239, 68, 68, 0.65);
   color: #fca5a5;
+}
+
+.monitorActive {
+  background-color: var(--accent-primary-soft);
+  border-color: var(--accent-primary-border);
+  color: var(--accent-primary);
+}
+
+.monitorMutedWarn {
+  background-color: var(--status-warn-soft);
+  border-color: rgba(245, 158, 11, 0.55);
+  color: var(--status-warn);
 }
 
 .volumeRow {
@@ -454,6 +530,18 @@
   color: var(--text-inverse);
 }
 
+.deleteTrackIconBtn {
+  width: 24px;
+  padding: 0;
+  color: var(--text-muted);
+}
+
+.deleteTrackIconBtn:hover:not(:disabled) {
+  border-color: rgba(239, 68, 68, 0.55);
+  background-color: var(--status-rec-soft);
+  color: #fca5a5;
+}
+
 .trackLane {
   grid-column: 2;
   position: relative;
@@ -507,7 +595,16 @@
   border: 1px solid color-mix(in srgb, var(--clip-color, #38bdf8) 55%, transparent);
   border-top: 2px solid var(--clip-color, #38bdf8);
   pointer-events: auto;
-  cursor: pointer;
+  cursor: grab;
+  user-select: none;
+}
+
+.clip[data-dragging='true'] {
+  cursor: grabbing;
+  z-index: calc(var(--z-clip) + 5);
+  opacity: 0.9;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.5);
+  will-change: transform;
 }
 
 .clipSelected {
@@ -646,7 +743,8 @@
 
   .shortcuts, .trackFooter, .trackCount,
   .volumeRow,
-  .armBtn {
+  .armBtn,
+  .trackIconBtn {
     display: none;
   }
 

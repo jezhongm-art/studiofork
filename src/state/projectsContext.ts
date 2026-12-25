@@ -9,6 +9,8 @@ import type {
   Project,
   ProjectMasteringSettings,
   ProjectStoreLoadResult,
+  Tick,
+  TimeSignature,
   Track,
   TrackKind,
 } from '../types/studio.ts'
@@ -25,16 +27,25 @@ export interface ProjectsContextValue {
   readonly isReadOnly: boolean
   readonly storageNotice: StorageNotice | null
   readonly dismissStorageNotice: () => void
-  readonly createProject: (initialTrackKind?: TrackKind, initialTrackName?: string) => Project
+  readonly createProject: (
+    initialTrackKind?: TrackKind,
+    initialTrackName?: string,
+    folderName?: string,
+  ) => Project
   readonly forkExistingProject: (sourceProjectId: string) => Project | null
   readonly forkProjectObject: (source: Project) => Project
   readonly mergeCloudProjects: (mergedProjects: Record<string, Project>) => void
   readonly resetSeedDemos: () => void
   readonly deleteProject: (projectId: string) => boolean
+  readonly setProjectFolder: (projectId: string, folderName: string | undefined) => void
+  readonly renameProject: (projectId: string, title: string) => void
   readonly addTrack: (projectId: string, kind: TrackKind, name?: string) => Track | null
+  readonly deleteTrack: (projectId: string, trackId: string) => void
+  readonly renameTrack: (projectId: string, trackId: string, name: string) => void
   readonly toggleMute: (projectId: string, trackId: string) => void
   readonly toggleSolo: (projectId: string, trackId: string) => void
   readonly toggleArm: (projectId: string, trackId: string) => void
+  readonly toggleMonitor: (projectId: string, trackId: string, enabled?: boolean) => void
   readonly setTrackVolume: (projectId: string, trackId: string, volume: number) => void
   readonly setTrackPan: (projectId: string, trackId: string, pan: number) => void
   readonly toggleTrackFx: (
@@ -48,6 +59,7 @@ export interface ProjectsContextValue {
     patch: TrackFxPatch,
   ) => void
   readonly setBpm: (projectId: string, bpm: number) => void
+  readonly setTimeSignature: (projectId: string, timeSignature: TimeSignature) => void
   readonly setLoop: (projectId: string, loop: LoopRange) => void
   readonly addClip: (
     projectId: string,
@@ -56,6 +68,29 @@ export interface ProjectsContextValue {
     newTrackIfMissing?: Track,
   ) => void
   readonly deleteClip: (projectId: string, trackId: string, clipId: string) => void
+  readonly renameClip: (
+    projectId: string,
+    trackId: string,
+    clipId: string,
+    name: string,
+  ) => void
+  readonly undoProject: (projectId: string) => boolean
+  readonly redoProject: (projectId: string) => boolean
+  readonly canUndo: (projectId: string) => boolean
+  readonly canRedo: (projectId: string) => boolean
+  readonly splitClip: (
+    projectId: string,
+    trackId: string,
+    clipId: string,
+    splitTick: Tick,
+  ) => void
+  readonly moveClip: (
+    projectId: string,
+    trackId: string,
+    clipId: string,
+    nextStartTick: Tick,
+  ) => void
+  readonly pasteClip: (projectId: string, trackId: string, clip: Clip) => void
   readonly createPatternClip: (projectId: string, trackId: string, clip: Clip) => void
   readonly toggleStep: (
     projectId: string,
@@ -120,7 +155,10 @@ export interface ProjectsContextValue {
     readonly ok: boolean
     readonly errorCode?: 'quota' | 'security' | 'readonly' | 'unknown'
   }>
-  readonly createProjectFromSongstarter: (project: Project) => Project
+  readonly createProjectFromSongstarter: (
+    project: Project,
+    folderName?: string,
+  ) => Project
   readonly setProjectMastering: (
     projectId: string,
     mastering: ProjectMasteringSettings | undefined,

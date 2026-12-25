@@ -1,4 +1,5 @@
-import { useSyncExternalStore } from 'react'
+import { Headphones, Pencil } from 'lucide-react'
+import { useRef, useState, useSyncExternalStore } from 'react'
 import { isTrackAudible } from '../../../domain/audible.ts'
 import { formatPan, isPanAutomationActive } from '../../../domain/automation.ts'
 import { useProjects } from '../../../state/projectsContext.ts'
@@ -8,6 +9,7 @@ import styles from './MixerPanel.module.css'
 
 export function MixerPanel() {
   const {
+    renameTrack,
     toggleMute,
     toggleSolo,
     toggleArm,
@@ -16,7 +18,7 @@ export function MixerPanel() {
     setAutomationEnabled,
     isReadOnly,
   } = useProjects()
-  const { project, transport, ui, selectTrack } = useStudioSession()
+  const { project, transport, ui, selectTrack, toggleTrackMonitor } = useStudioSession()
 
   const snapshot = useSyncExternalStore(
     transport.subscribe,
@@ -24,6 +26,29 @@ export function MixerPanel() {
     transport.getSnapshot,
   )
   const isInputLocked = snapshot.isInputLocked
+
+  const [editingTrackId, setEditingTrackId] = useState<string | null>(null)
+  const [editingTrackName, setEditingTrackName] = useState('')
+  const renameCancelledRef = useRef(false)
+
+  const startRename = (trackId: string, currentName: string) => {
+    if (isReadOnly || isInputLocked) return
+    renameCancelledRef.current = false
+    setEditingTrackId(trackId)
+    setEditingTrackName(currentName)
+  }
+
+  const commitRename = (trackId: string, raw: string) => {
+    setEditingTrackId(null)
+    if (renameCancelledRef.current) {
+      renameCancelledRef.current = false
+      return
+    }
+    const trimmed = raw.trim().slice(0, 48)
+    if (trimmed.length > 0) {
+      renameTrack(project.id, trackId, trimmed)
+    }
+  }
 
   if (project.tracks.length === 0) {
     return (
@@ -52,16 +77,59 @@ export function MixerPanel() {
               style={{ ['--strip-color' as string]: track.color }}
             >
               <div className={styles.stripHeader}>
-                <button
-                  type="button"
-                  className={styles.trackTitleBtn}
-                  aria-pressed={selected}
-                  onClick={() => selectTrack(track.id)}
-                  title={track.name}
-                >
-                  <span className={styles.colorBar} aria-hidden="true" />
-                  <span className={styles.trackName}>{track.name}</span>
-                </button>
+                {editingTrackId === track.id ? (
+                  <div className={styles.renameWrap}>
+                    <span className={styles.colorBar} aria-hidden="true" />
+                    <input
+                      type="text"
+                      maxLength={48}
+                      value={editingTrackName}
+                      autoFocus
+                      className={styles.renameInput}
+                      aria-label={`${track.name} のトラック名を編集`}
+                      data-testid={`mixer-track-rename-input-${track.id}`}
+                      onFocus={(e) => e.currentTarget.select()}
+                      onChange={(e) => setEditingTrackName(e.target.value)}
+                      onBlur={() => commitRename(track.id, editingTrackName)}
+                      onKeyDown={(e) => {
+                        e.stopPropagation()
+                        if (e.key === 'Enter') {
+                          e.preventDefault()
+                          commitRename(track.id, editingTrackName)
+                        } else if (e.key === 'Escape') {
+                          e.preventDefault()
+                          renameCancelledRef.current = true
+                          setEditingTrackId(null)
+                        }
+                      }}
+                    />
+                  </div>
+                ) : (
+                  <div className={styles.titleCluster}>
+                    <button
+                      type="button"
+                      className={styles.trackTitleBtn}
+                      aria-pressed={selected}
+                      onClick={() => selectTrack(track.id)}
+                      onDoubleClick={() => startRename(track.id, track.name)}
+                      title={`${track.name}（クリックで選択 / ダブルクリック・鉛筆ボタンで名前変更）`}
+                    >
+                      <span className={styles.colorBar} aria-hidden="true" />
+                      <span className={styles.trackName}>{track.name}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.renameBtn}
+                      disabled={isReadOnly || isInputLocked}
+                      onClick={() => startRename(track.id, track.name)}
+                      title={`${track.name} の名前を変更`}
+                      aria-label={`${track.name} の名前を変更`}
+                      data-testid={`mixer-track-rename-btn-${track.id}`}
+                    >
+                      <Pencil size={13} aria-hidden="true" />
+                    </button>
+                  </div>
+                )}
                 <span
                   className={`${styles.audibleDot} ${
                     audible ? styles.audibleOn : styles.audibleOff
@@ -127,7 +195,11 @@ export function MixerPanel() {
                 />
               </div>
 
-              <div className={styles.buttonRow}>
+              <div
+                className={`${styles.buttonRow} ${
+                  track.kind === 'audio' ? styles.buttonRowAudio : ''
+                }`}
+              >
                 <button
                   type="button"
                   className={`${styles.toggleBtn} ${track.muted ? styles.muteActive : ''}`}
@@ -167,6 +239,31 @@ export function MixerPanel() {
                 >
                   R
                 </button>
+                {track.kind === 'audio' && (
+                  <button
+                    type="button"
+                    className={`${styles.toggleBtn} ${
+                      track.monitorEnabled
+                        ? audible
+                          ? styles.monitorActive
+                          : styles.monitorMutedWarn
+                        : ''
+                    }`}
+                    disabled={isReadOnly}
+                    title={
+                      track.monitorEnabled
+                        ? audible
+                          ? 'ライブモニター ON'
+                          : 'トラックがミュート中のためモニター音が出ません'
+                        : 'ライブモニター'
+                    }
+                    onClick={() => toggleTrackMonitor(track.id)}
+                    aria-label={`${track.name} のライブモニターを切替`}
+                    aria-pressed={track.monitorEnabled === true}
+                  >
+                    <Headphones size={14} aria-hidden="true" />
+                  </button>
+                )}
               </div>
             </div>
           )

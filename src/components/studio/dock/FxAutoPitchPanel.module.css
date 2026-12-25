@@ -17,9 +17,6 @@
 }
 
 .header {
-  position: sticky;
-  top: 0;
-  z-index: 3;
   background: var(--bg-canvas);
   justify-content: space-between;
   flex-wrap: wrap;
@@ -354,7 +351,7 @@
 
 @media (max-width: 767px) {
   .panel { padding: 0 8px 12px; }
-  .header { position: static; gap: 8px; }
+  .header { gap: 8px; }
   .titleRow { max-width: 55%; }
   .title, .chainLabel { display: none; }
   .headerRight { gap: 5px; }
@@ -363,9 +360,6 @@
   .panel button, .select, .checkboxRow, .range, .numberInput { min-height: 44px; }
   .panel button { min-width: 44px; }
   .jumpBar {
-    position: sticky;
-    top: 0;
-    z-index: 2;
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 5px;

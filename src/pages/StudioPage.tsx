@@ -1,10 +1,16 @@
 import {
   AlertCircle,
+  ChevronLeft,
+  ChevronRight,
+  ClipboardPaste,
+  Copy,
   GitFork,
   Globe,
   PanelBottom,
   PanelRight,
+  Pencil,
   Plus,
+  Scissors,
   Share2,
   Trash2,
   X,
@@ -16,6 +22,7 @@ import {
   fetchPublicProject,
   type SongstarterResult,
 } from '../cloud/cloudClient.ts'
+import { LatencyCalibrationModal } from '../components/modals/LatencyCalibrationModal.tsx'
 import { ModalFrame } from '../components/modals/ModalFrame.tsx'
 import { NewTrackModal, type SongstarterApplyMode } from '../components/modals/NewTrackModal.tsx'
 
@@ -33,6 +40,7 @@ import {
   createProjectFromBlueprint,
 } from '../domain/aiSongstarter.ts'
 import { COLLAB_POLL_INTERVAL_MS, shouldPollCollabProject } from '../domain/collab.ts'
+import { getTicksPerBeat } from '../domain/timebase.ts'
 import { useAuthSync } from '../state/authSyncContext.ts'
 import { useProjects } from '../state/projectsContext.ts'
 import { StudioSessionProvider } from '../state/StudioSessionProvider.tsx'
@@ -56,6 +64,9 @@ function StudioWorkspace() {
   const navigate = useNavigate()
   const {
     addTrack,
+    renameClip,
+    undoProject,
+    redoProject,
     applySongstarterTracks,
     createProjectFromSongstarter,
     isReadOnly,
@@ -71,6 +82,13 @@ function StudioWorkspace() {
     deleteSelectedNote,
     deleteSelectedAutomationPoint,
     deleteSelectedClip,
+    pendingDeleteTrackId,
+    confirmDeleteTrack,
+    copiedClip,
+    copySelectedClip,
+    pasteCopiedClip,
+    splitSelectedClipAtPlayhead,
+    nudgeSelectedClip,
     setMobileOverlay,
     openModal,
     closeModal,
@@ -197,12 +215,130 @@ function StudioWorkspace() {
     }
   }
 
-  const canDeleteSelectedClip = selectedClipEntry !== null && !isReadOnly && !isInputLocked
+  const [clipRenameDraft, setClipRenameDraft] = useState<{
+    readonly clipId: string
+    readonly value: string
+  } | null>(null)
+  const clipRenameCancelledRef = useRef(false)
 
-  // Global keyboard shortcuts: Space toggles play/pause, Escape cancels count-in or closes mobile sheet, Delete/Backspace opens clip delete confirmation
+  const canEditClips = !isReadOnly && !isInputLocked
+  const canDeleteSelectedClip = selectedClipEntry !== null && canEditClips
+  const showClipToolbar = canEditClips && (selectedClipEntry !== null || copiedClip !== null)
+  const pendingDeleteTrack =
+    pendingDeleteTrackId
+      ? (project.tracks.find((track) => track.id === pendingDeleteTrackId) ?? null)
+      : null
+  const beatStepTicks = getTicksPerBeat(project.timeSignature)
+
+  const isEditingSelectedClipName =
+    selectedClipEntry !== null &&
+    clipRenameDraft !== null &&
+    clipRenameDraft.clipId === selectedClipEntry.clip.id
+
+  const startClipRename = () => {
+    if (!selectedClipEntry || !canEditClips) return
+    clipRenameCancelledRef.current = false
+    setClipRenameDraft({
+      clipId: selectedClipEntry.clip.id,
+      value: selectedClipEntry.clip.name,
+    })
+  }
+
+  const commitClipRename = (trackId: string, clipId: string, raw: string) => {
+    setClipRenameDraft(null)
+    if (clipRenameCancelledRef.current) {
+      clipRenameCancelledRef.current = false
+      return
+    }
+    const trimmed = raw.trim().slice(0, 64).trim()
+    if (trimmed.length > 0) {
+      renameClip(project.id, trackId, clipId, trimmed)
+    }
+  }
+
+  // Global keyboard shortcuts: Space play/pause, Ctrl/Cmd+Z/Y undo/redo, Ctrl/Cmd+C/V copy/paste, ? shortcuts modal, Escape cancel/close, Delete/Backspace delete
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const hasOpenDialog = document.querySelector('dialog[open]') !== null
+
+      if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+        const lowerKey = event.key.toLowerCase()
+        if (lowerKey === 'z') {
+          if (
+            !hasOpenDialog &&
+            !isEditableElement(event.target) &&
+            !isReadOnly &&
+            !isInputLocked
+          ) {
+            event.preventDefault()
+            if (event.shiftKey) {
+              if (redoProject(project.id)) {
+                setNotice('操作をやり直しました')
+              }
+            } else if (undoProject(project.id)) {
+              setNotice('操作を元に戻しました')
+            }
+          }
+          return
+        }
+        if (lowerKey === 'y') {
+          if (
+            !hasOpenDialog &&
+            !isEditableElement(event.target) &&
+            !isReadOnly &&
+            !isInputLocked
+          ) {
+            event.preventDefault()
+            if (redoProject(project.id)) {
+              setNotice('操作をやり直しました')
+            }
+          }
+          return
+        }
+        if (lowerKey === 'c') {
+          const textSelection = window.getSelection()?.toString() ?? ''
+          if (
+            !hasOpenDialog &&
+            !isEditableElement(event.target) &&
+            textSelection.length === 0 &&
+            selectedClipEntry !== null
+          ) {
+            event.preventDefault()
+            copySelectedClip()
+          }
+          return
+        }
+        if (lowerKey === 'v') {
+          if (
+            !hasOpenDialog &&
+            !isEditableElement(event.target) &&
+            copiedClip !== null &&
+            !isReadOnly &&
+            !isInputLocked
+          ) {
+            event.preventDefault()
+            pasteCopiedClip()
+          }
+          return
+        }
+      }
+
+      if (
+        event.key === '?' &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        !isEditableElement(event.target)
+      ) {
+        if (ui.activeModal === 'shortcuts') {
+          event.preventDefault()
+          closeModal()
+        } else if (!hasOpenDialog) {
+          event.preventDefault()
+          openModal('shortcuts')
+        }
+        return
+      }
 
       if (event.key === 'Escape') {
         if (!hasOpenDialog) {
@@ -297,6 +433,16 @@ function StudioWorkspace() {
     deleteSelectedAutomationPoint,
     canDeleteSelectedClip,
     openModal,
+    closeModal,
+    ui.activeModal,
+    selectedClipEntry,
+    copiedClip,
+    copySelectedClip,
+    pasteCopiedClip,
+    undoProject,
+    redoProject,
+    project.id,
+    setNotice,
   ])
 
   // Collapse simultaneous desktop dock + drawer down to a single mobile overlay when shrinking below 768px
@@ -365,7 +511,7 @@ function StudioWorkspace() {
         </div>
       )}
 
-      {canDeleteSelectedClip && selectedClipEntry && (
+      {showClipToolbar && (
         <div
           className={styles.clipActionBar}
           role="toolbar"
@@ -373,28 +519,152 @@ function StudioWorkspace() {
           data-testid="selected-clip-toolbar"
         >
           <div className={styles.clipActionMeta}>
-            <span className={styles.clipActionTrack}>{selectedClipEntry.track.name}</span>
-            <span className={styles.clipActionSep} aria-hidden="true">/</span>
-            <span className={styles.clipActionName}>{selectedClipEntry.clip.name}</span>
+            {selectedClipEntry ? (
+              <>
+                <span className={styles.clipActionTrack}>{selectedClipEntry.track.name}</span>
+                <span className={styles.clipActionSep} aria-hidden="true">/</span>
+                {isEditingSelectedClipName ? (
+                  <input
+                    type="text"
+                    maxLength={64}
+                    autoFocus
+                    value={clipRenameDraft.value}
+                    className={styles.clipRenameInput}
+                    aria-label="クリップ名を編集"
+                    data-testid="clip-rename-input"
+                    onFocus={(e) => e.currentTarget.select()}
+                    onChange={(e) =>
+                      setClipRenameDraft({
+                        clipId: selectedClipEntry.clip.id,
+                        value: e.target.value,
+                      })
+                    }
+                    onBlur={() =>
+                      commitClipRename(
+                        selectedClipEntry.track.id,
+                        selectedClipEntry.clip.id,
+                        clipRenameDraft.value,
+                      )
+                    }
+                    onKeyDown={(e) => {
+                      e.stopPropagation()
+                      if (e.key === 'Enter') {
+                        e.preventDefault()
+                        commitClipRename(
+                          selectedClipEntry.track.id,
+                          selectedClipEntry.clip.id,
+                          clipRenameDraft.value,
+                        )
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault()
+                        clipRenameCancelledRef.current = true
+                        setClipRenameDraft(null)
+                      }
+                    }}
+                  />
+                ) : (
+                  <button
+                    type="button"
+                    className={styles.clipNameBtn}
+                    onClick={startClipRename}
+                    title="クリックしてクリップ名を変更"
+                    aria-label={`クリップ名: ${selectedClipEntry.clip.name}（クリックして変更）`}
+                    data-testid="clip-rename-btn"
+                  >
+                    <span className={styles.clipActionName}>{selectedClipEntry.clip.name}</span>
+                    <Pencil size={12} aria-hidden="true" className={styles.clipNameEditIcon} />
+                  </button>
+                )}
+              </>
+            ) : (
+              <span className={styles.clipActionName}>
+                コピー済: {copiedClip?.clip.name}
+              </span>
+            )}
           </div>
           <div className={styles.clipActionButtons}>
+            {selectedClipEntry && (
+              <>
+                <button
+                  type="button"
+                  className={styles.clipToolBtn}
+                  onClick={() => splitSelectedClipAtPlayhead()}
+                  title="現在の再生位置でクリップを2分割"
+                  aria-label="再生位置でクリップをカット"
+                  data-testid="clip-split-btn"
+                >
+                  <Scissors size={14} aria-hidden="true" />
+                  <span>カット</span>
+                </button>
+                <div className={styles.clipNudgeGroup} role="group" aria-label="クリップを1拍移動">
+                  <button
+                    type="button"
+                    className={styles.clipNudgeBtn}
+                    onClick={() => nudgeSelectedClip(-beatStepTicks)}
+                    disabled={selectedClipEntry.clip.startTick <= 0}
+                    title="左へ1拍移動"
+                    aria-label="選択クリップを左へ1拍移動"
+                    data-testid="clip-nudge-left-btn"
+                  >
+                    <ChevronLeft size={14} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.clipNudgeBtn}
+                    onClick={() => nudgeSelectedClip(beatStepTicks)}
+                    title="右へ1拍移動"
+                    aria-label="選択クリップを右へ1拍移動"
+                    data-testid="clip-nudge-right-btn"
+                  >
+                    <ChevronRight size={14} aria-hidden="true" />
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  className={styles.clipToolBtn}
+                  onClick={() => copySelectedClip()}
+                  title="選択クリップをコピー (Ctrl/Cmd+C)"
+                  aria-label="選択クリップをコピー"
+                  data-testid="clip-copy-btn"
+                >
+                  <Copy size={14} aria-hidden="true" />
+                  <span>コピー</span>
+                </button>
+              </>
+            )}
             <button
               type="button"
-              className={styles.clipClearBtn}
-              onClick={() => selectClip(selectedClipEntry.track.id, null)}
-              aria-label="クリップ選択を解除"
+              className={styles.clipToolBtn}
+              disabled={copiedClip === null}
+              onClick={() => pasteCopiedClip()}
+              title="現在の再生位置へ貼り付け (Ctrl/Cmd+V)"
+              aria-label="再生位置へクリップを貼り付け"
+              data-testid="clip-paste-btn"
             >
-              解除
+              <ClipboardPaste size={14} aria-hidden="true" />
+              <span>貼付</span>
             </button>
-            <button
-              type="button"
-              className={styles.clipDeleteBtn}
-              onClick={() => openModal('deleteClip')}
-              aria-label="選択クリップを削除"
-            >
-              <Trash2 size={15} aria-hidden="true" />
-              <span>クリップ削除</span>
-            </button>
+            {selectedClipEntry && (
+              <>
+                <button
+                  type="button"
+                  className={styles.clipClearBtn}
+                  onClick={() => selectClip(selectedClipEntry.track.id, null)}
+                  aria-label="クリップ選択を解除"
+                >
+                  解除
+                </button>
+                <button
+                  type="button"
+                  className={styles.clipDeleteBtn}
+                  onClick={() => openModal('deleteClip')}
+                  aria-label="選択クリップを削除"
+                >
+                  <Trash2 size={15} aria-hidden="true" />
+                  <span>削除</span>
+                </button>
+              </>
+            )}
           </div>
         </div>
       )}
@@ -472,6 +742,10 @@ function StudioWorkspace() {
         </Suspense>
       )}
 
+      {ui.activeModal === 'latencyCalibration' && (
+        <LatencyCalibrationModal open={true} onClose={closeModal} />
+      )}
+
       <ModalFrame
         open={ui.activeModal === 'deleteClip' && selectedClipEntry !== null}
         title="クリップを削除"
@@ -501,6 +775,105 @@ function StudioWorkspace() {
                 className={styles.dangerBtn}
                 onClick={deleteSelectedClip}
                 data-testid="confirm-delete-clip-btn"
+              >
+                削除する
+              </button>
+            </div>
+          </div>
+        )}
+      </ModalFrame>
+
+      <ModalFrame
+        open={ui.activeModal === 'shortcuts'}
+        title="キーボードショートカット"
+        onClose={closeModal}
+      >
+        <div className={styles.shortcutsModalBody} data-testid="shortcuts-modal-content">
+          <dl className={styles.shortcutsList}>
+            <div className={styles.shortcutRow}>
+              <dt className={styles.shortcutKeys}><kbd>Space</kbd></dt>
+              <dd className={styles.shortcutDesc}>再生 / 一時停止</dd>
+            </div>
+            <div className={styles.shortcutRow}>
+              <dt className={styles.shortcutKeys}><kbd>F2</kbd></dt>
+              <dd className={styles.shortcutDesc}>選択中トラックの名前を変更</dd>
+            </div>
+            <div className={styles.shortcutRow}>
+              <dt className={styles.shortcutKeys}><kbd>Ctrl/Cmd</kbd> + <kbd>Z</kbd></dt>
+              <dd className={styles.shortcutDesc}>操作を元に戻す（Undo）</dd>
+            </div>
+            <div className={styles.shortcutRow}>
+              <dt className={styles.shortcutKeys}>
+                <kbd>Ctrl/Cmd</kbd> + <kbd>Shift</kbd> + <kbd>Z</kbd> / <kbd>Y</kbd>
+              </dt>
+              <dd className={styles.shortcutDesc}>操作をやり直す（Redo）</dd>
+            </div>
+            <div className={styles.shortcutRow}>
+              <dt className={styles.shortcutKeys}>
+                <kbd>Ctrl/Cmd</kbd> + <kbd>C</kbd> / <kbd>V</kbd>
+              </dt>
+              <dd className={styles.shortcutDesc}>選択クリップをコピー / 貼り付け</dd>
+            </div>
+            <div className={styles.shortcutRow}>
+              <dt className={styles.shortcutKeys}><kbd>Delete</kbd> / <kbd>Backspace</kbd></dt>
+              <dd className={styles.shortcutDesc}>選択中のノート・ポイント・クリップを削除</dd>
+            </div>
+            <div className={styles.shortcutRow}>
+              <dt className={styles.shortcutKeys}><kbd>Shift</kbd> + ドラッグ</dt>
+              <dd className={styles.shortcutDesc}>ルーラー・クリップ移動時のスナップを解除</dd>
+            </div>
+            <div className={styles.shortcutRow}>
+              <dt className={styles.shortcutKeys}>ルーラーダブルクリック</dt>
+              <dd className={styles.shortcutDesc}>クリック位置からすぐ再生</dd>
+            </div>
+            <div className={styles.shortcutRow}>
+              <dt className={styles.shortcutKeys}><kbd>Escape</kbd></dt>
+              <dd className={styles.shortcutDesc}>録音カウントイン・名前編集キャンセル / モバイルシートを閉じる</dd>
+            </div>
+            <div className={styles.shortcutRow}>
+              <dt className={styles.shortcutKeys}><kbd>?</kbd></dt>
+              <dd className={styles.shortcutDesc}>この早見表を表示 / 閉じる</dd>
+            </div>
+          </dl>
+          <div className={styles.deleteDialogActions}>
+            <button
+              type="button"
+              className={styles.primaryBtn}
+              onClick={closeModal}
+            >
+              閉じる
+            </button>
+          </div>
+        </div>
+      </ModalFrame>
+
+      <ModalFrame
+        open={ui.activeModal === 'deleteTrack' && pendingDeleteTrack !== null}
+        title="トラックを削除"
+        onClose={closeModal}
+      >
+        {pendingDeleteTrack && (
+          <div className={styles.deleteDialogBody}>
+            <p className={styles.deleteDialogText}>
+              トラック「<strong>{pendingDeleteTrack.name}</strong>」（内包クリップ:{' '}
+              <strong className="tabular-nums">{pendingDeleteTrack.clips.length} 件</strong>）を削除しますか？
+            </p>
+            <p className={styles.deleteDialogHint}>
+              このトラック内のクリップと FX / オートメーション設定が削除されます。
+            </p>
+            <div className={styles.deleteDialogActions}>
+              <button
+                type="button"
+                className={styles.secondaryBtn}
+                onClick={closeModal}
+              >
+                キャンセル
+              </button>
+              <button
+                type="button"
+                className={styles.dangerBtn}
+                onClick={confirmDeleteTrack}
+                data-testid="confirm-delete-track-btn"
               >
                 削除する
               </button>
@@ -617,7 +990,10 @@ export function StudioPage() {
               type="button"
               className={styles.publicForkBtn}
               onClick={() => {
-                const forked = forkProjectObject(publicProject)
+                const forked = forkProjectObject({
+                  ...publicProject,
+                  folderName: undefined,
+                })
                 navigate(`/studio/${forked.id}`)
               }}
             >

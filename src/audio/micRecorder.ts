@@ -1,6 +1,7 @@
 import type {
   MicRecorderPort,
   MicRecordingResult,
+  PrepareMicOptions,
   StopRecordingOptions,
 } from '../types/studio.ts'
 import { DEFAULT_PEAK_BINS } from './peaks.ts'
@@ -112,6 +113,7 @@ export function createMicRecorder({
 
   let sessionGen = 0
   let stream: MediaStream | null = null
+  let ownsStream = false
   let sourceNode: MediaStreamAudioSourceNode | null = null
   let workletNode: AudioWorkletNode | null = null
   let silentGainNode: GainNode | null = null
@@ -167,8 +169,11 @@ export function createMicRecorder({
 
   function releaseHardwareSync(): void {
     disconnectNodesSync()
-    stopMediaStream(stream)
+    if (ownsStream) {
+      stopMediaStream(stream)
+    }
     stream = null
+    ownsStream = false
     activeCtx = null
     capturing = false
     emitLevel(0)
@@ -226,21 +231,28 @@ export function createMicRecorder({
   }
 
   return {
-    async prepare(): Promise<void> {
+    async prepare(options?: PrepareMicOptions): Promise<void> {
       // Cancel any previous session synchronously before starting a new one
       const myGen = ++sessionGen
       releaseHardwareSync()
       resetBuffers()
 
-      if (typeof globalThis.isSecureContext === 'boolean' && !globalThis.isSecureContext) {
-        console.warn('[recorder]', { event: 'prepare-failed', code: 'insecure-context' })
-        throw new MicRecorderError('insecure-context', 'Insecure context')
-      }
+      const sharedStream = options?.sharedStream ?? null
+      const hasLiveSharedStream =
+        sharedStream !== null &&
+        sharedStream.getAudioTracks().some((track) => track.readyState === 'live')
 
-      const mediaDevices = globalThis.navigator?.mediaDevices
-      if (!mediaDevices || typeof mediaDevices.getUserMedia !== 'function') {
-        console.warn('[recorder]', { event: 'prepare-failed', code: 'not-supported' })
-        throw new MicRecorderError('not-supported', 'getUserMedia unavailable')
+      if (!hasLiveSharedStream) {
+        if (typeof globalThis.isSecureContext === 'boolean' && !globalThis.isSecureContext) {
+          console.warn('[recorder]', { event: 'prepare-failed', code: 'insecure-context' })
+          throw new MicRecorderError('insecure-context', 'Insecure context')
+        }
+
+        const mediaDevices = globalThis.navigator?.mediaDevices
+        if (!mediaDevices || typeof mediaDevices.getUserMedia !== 'function') {
+          console.warn('[recorder]', { event: 'prepare-failed', code: 'not-supported' })
+          throw new MicRecorderError('not-supported', 'getUserMedia unavailable')
+        }
       }
 
       const ctx = getAudioContext()
@@ -250,27 +262,36 @@ export function createMicRecorder({
       }
 
       let acquiredStream: MediaStream
-      try {
-        // Raw recording constraints: no browser voice processing DSP
-        acquiredStream = await mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: false,
-            noiseSuppression: false,
-            autoGainControl: false,
-          },
-        })
-      } catch (error) {
-        if (myGen !== sessionGen) {
-          throw new MicRecorderError('aborted', 'Recording prepare aborted')
+      let acquiredOwnership = false
+      if (hasLiveSharedStream && sharedStream) {
+        acquiredStream = sharedStream
+        acquiredOwnership = false
+      } else {
+        try {
+          // Raw recording constraints: no browser voice processing DSP
+          acquiredStream = await globalThis.navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: false,
+              noiseSuppression: false,
+              autoGainControl: false,
+            },
+          })
+          acquiredOwnership = true
+        } catch (error) {
+          if (myGen !== sessionGen) {
+            throw new MicRecorderError('aborted', 'Recording prepare aborted')
+          }
+          const code = classifyMicError(error)
+          console.warn('[recorder]', { event: 'getUserMedia-failed', code, error: String(error) })
+          throw new MicRecorderError(code, 'Failed to acquire microphone', error)
         }
-        const code = classifyMicError(error)
-        console.warn('[recorder]', { event: 'getUserMedia-failed', code, error: String(error) })
-        throw new MicRecorderError(code, 'Failed to acquire microphone', error)
       }
 
       // Guard against abort/unmount while awaiting getUserMedia
       if (myGen !== sessionGen) {
-        stopMediaStream(acquiredStream)
+        if (acquiredOwnership) {
+          stopMediaStream(acquiredStream)
+        }
         throw new MicRecorderError('aborted', 'Recording prepare aborted')
       }
 
@@ -280,7 +301,9 @@ export function createMicRecorder({
           workletLoadedContexts.add(ctx)
         }
       } catch (error) {
-        stopMediaStream(acquiredStream)
+        if (acquiredOwnership) {
+          stopMediaStream(acquiredStream)
+        }
         if (myGen !== sessionGen) {
           throw new MicRecorderError('aborted', 'Recording prepare aborted')
         }
@@ -289,7 +312,9 @@ export function createMicRecorder({
       }
 
       if (myGen !== sessionGen) {
-        stopMediaStream(acquiredStream)
+        if (acquiredOwnership) {
+          stopMediaStream(acquiredStream)
+        }
         throw new MicRecorderError('aborted', 'Recording prepare aborted')
       }
 
@@ -300,7 +325,7 @@ export function createMicRecorder({
           numberOfOutputs: 1,
           channelCount: 1,
         })
-        // Monitor OFF fixed: drive AudioWorklet process() through a zero-gain sink
+        // Drive AudioWorklet process() through a zero-gain sink (live monitoring is routed separately per track)
         const nextSilentGain = ctx.createGain()
         nextSilentGain.gain.value = 0
 
@@ -310,6 +335,7 @@ export function createMicRecorder({
         nextSilentGain.connect(ctx.destination)
 
         stream = acquiredStream
+        ownsStream = acquiredOwnership
         activeCtx = ctx
         sourceNode = nextSource
         workletNode = nextWorklet
@@ -317,9 +343,11 @@ export function createMicRecorder({
         sampleRate = ctx.sampleRate || 48000
         maxSamples = computeMaxRecordingSamples(sampleRate)
 
-        console.info('[recorder]', { event: 'prepared', sampleRate, maxSamples })
+        console.info('[recorder]', { event: 'prepared', sampleRate, maxSamples, shared: !acquiredOwnership })
       } catch (error) {
-        stopMediaStream(acquiredStream)
+        if (acquiredOwnership) {
+          stopMediaStream(acquiredStream)
+        }
         releaseHardwareSync()
         console.warn('[recorder]', { event: 'graph-setup-failed', error: String(error) })
         throw new MicRecorderError('worklet-failed', 'Failed to initialize recorder graph', error)
@@ -402,6 +430,7 @@ export function createMicRecorder({
         bpm,
         currentSampleRate,
         rawTotalSamples,
+        options?.manualOffsetMs ?? 0,
       )
 
       if (comp.isTooShort) {
