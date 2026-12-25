@@ -74,14 +74,16 @@ export async function getProjectAccess(
             CASE
               WHEN p.owner_id = ? THEN 'owner'
               WHEN pc.user_id IS NOT NULL THEN pc.role
+              WHEN bm.user_id IS NOT NULL THEN 'editor'
               ELSE NULL
             END AS my_role
      FROM projects p
      JOIN users u ON u.id = p.owner_id
      LEFT JOIN project_collaborators pc ON pc.project_id = p.id AND pc.user_id = ?
+     LEFT JOIN band_members bm ON p.band_id IS NOT NULL AND bm.band_id = p.band_id AND bm.user_id = ?
      WHERE p.id = ? AND p.deleted_at IS NULL`,
   )
-    .bind(userId, userId, projectId)
+    .bind(userId, userId, userId, projectId)
     .first<{
       owner_id: string
       owner_username: string
@@ -634,11 +636,16 @@ export async function handleCloudForkPublicProject(
     }
   })
 
-  const { folderName: _droppedFolderName, ...parsedWithoutFolder } = parsed
+  const {
+    folderName: _droppedFolderName,
+    bandId: _droppedBandId,
+    ...parsedWithoutBand
+  } = parsed
   void _droppedFolderName
+  void _droppedBandId
 
   const forkedPayload = {
-    ...parsedWithoutFolder,
+    ...parsedWithoutBand,
     id: newProjectId,
     title: newTitle,
     bpm: source.bpm,

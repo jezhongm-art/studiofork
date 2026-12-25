@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent,
   type PointerEvent,
 } from 'react'
@@ -13,7 +14,11 @@ import {
   isPanAutomationActive,
   isVolumeAutomationActive,
 } from '../../domain/automation.ts'
-import { getAudioClipWaveformRange } from '../../domain/clipEdit.ts'
+import {
+  computeMagneticDragTick,
+  getAudioClipWaveformRange,
+  type SiblingClipRange,
+} from '../../domain/clipEdit.ts'
 import { isTrackFxNeutral } from '../../domain/fx.ts'
 import {
   formatTimecode,
@@ -29,6 +34,10 @@ import {
 import { useProjects } from '../../state/projectsContext.ts'
 import { useStudioSession } from '../../state/studioSessionContext.ts'
 import {
+  TRACK_HEADER_WIDTH_MAX,
+  TRACK_HEADER_WIDTH_MIN,
+} from '../../storage/studioLayoutStore.ts'
+import {
   MAX_PROJECT_TICKS,
   PPQ,
   type AssetPeaksResult,
@@ -43,17 +52,38 @@ import { WaveformCanvas } from './WaveformCanvas.tsx'
 const MIN_TIMELINE_BARS = 16
 const TAIL_PADDING_BARS = 4
 const CLIP_DRAG_THRESHOLD_PX = 4
+const TOUCH_LONG_PRESS_MS = 220
+const TOUCH_SCROLL_CANCEL_PX = 8
 
 interface ClipDragSession {
   readonly pointerId: number
+  readonly isTouch: boolean
   readonly trackId: string
   readonly clipId: string
   readonly element: HTMLDivElement
   readonly startClientX: number
+  readonly startClientY: number
   readonly origStartTick: number
   readonly effectiveDurationTicks: number
+  readonly siblingClips: readonly SiblingClipRange[]
+  readonly prevElementTouchAction: string
+  readonly prevContainerTouchAction: string
+  longPressReady: boolean
+  longPressTimerId: number | null
+  touchMoveBlocker: ((event: TouchEvent) => void) | null
   hasMoved: boolean
   lastTargetTick: number
+  lastSnapKey: string
+}
+
+function triggerHaptic(ms: number) {
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(ms)
+    }
+  } catch {
+    // Ignore when haptics are unavailable or blocked
+  }
 }
 
 function TrackKindIcon({ kind }: { readonly kind: TrackKind }) {
@@ -161,7 +191,23 @@ function ClipVisual({
   )
 }
 
-export function TimelineGrid() {
+export interface TimelineGridProps {
+  readonly trackHeaderWidthPx?: number | null
+  readonly trackRowHeightPx?: number | null
+  readonly onPreviewTrackHeaderWidth?: (px: number) => number
+  readonly onCommitTrackHeaderWidth?: (px: number | null) => void
+  readonly onPreviewTrackRowHeight?: (px: number) => number
+  readonly onCommitTrackRowHeight?: (px: number | null) => void
+}
+
+export function TimelineGrid({
+  trackHeaderWidthPx = null,
+  trackRowHeightPx = null,
+  onPreviewTrackHeaderWidth,
+  onCommitTrackHeaderWidth,
+  onPreviewTrackRowHeight,
+  onCommitTrackRowHeight,
+}: TimelineGridProps = {}) {
   const {
     renameTrack,
     moveClip,
@@ -206,15 +252,31 @@ export function TimelineGrid() {
   const renameCancelledRef = useRef(false)
 
   const scrollContainerRef = useRef<HTMLElement>(null)
+  const cornerCellRef = useRef<HTMLDivElement>(null)
   const rulerCellRef = useRef<HTMLDivElement>(null)
   const playheadRef = useRef<HTMLDivElement>(null)
   const rulerHandleRef = useRef<HTMLDivElement>(null)
+  const snapGuideRef = useRef<HTMLDivElement>(null)
   const isScrubbingRef = useRef(false)
   const scrubPointerIdRef = useRef<number | null>(null)
   const wasPlayingRef = useRef(false)
   const lastScrubTickRef = useRef<number | null>(null)
   const clipDragRef = useRef<ClipDragSession | null>(null)
   const suppressClipClickRef = useRef(false)
+  const headerResizeRef = useRef<{
+    pointerId: number
+    startX: number
+    startWidth: number
+    lastWidth: number
+    hasMoved: boolean
+  } | null>(null)
+  const rowResizeRef = useRef<{
+    pointerId: number
+    startY: number
+    startHeight: number
+    lastHeight: number
+    hasMoved: boolean
+  } | null>(null)
 
   const ticksPerBeat = getTicksPerBeat(project.timeSignature)
   const ticksPerBar = getTicksPerBar(project.timeSignature)
@@ -429,22 +491,128 @@ export function TimelineGrid() {
     }
   }
 
-  const computeDragTargetTick = (
+  const clearSnapFeedback = () => {
+    if (playheadRef.current) {
+      delete playheadRef.current.dataset.magnetActive
+    }
+    if (rulerHandleRef.current) {
+      delete rulerHandleRef.current.dataset.magnetActive
+    }
+    if (snapGuideRef.current) {
+      delete snapGuideRef.current.dataset.active
+      delete snapGuideRef.current.dataset.snapKind
+    }
+  }
+
+  const updateSnapFeedback = (
+    snappedKind: 'none' | 'playhead' | 'clip-edge' | 'grid',
+    guideTick: number | null,
+  ) => {
+    if (snappedKind === 'playhead') {
+      if (playheadRef.current) {
+        playheadRef.current.dataset.magnetActive = 'true'
+      }
+      if (rulerHandleRef.current) {
+        rulerHandleRef.current.dataset.magnetActive = 'true'
+      }
+      if (snapGuideRef.current) {
+        delete snapGuideRef.current.dataset.active
+        delete snapGuideRef.current.dataset.snapKind
+      }
+      return
+    }
+
+    if (playheadRef.current) {
+      delete playheadRef.current.dataset.magnetActive
+    }
+    if (rulerHandleRef.current) {
+      delete rulerHandleRef.current.dataset.magnetActive
+    }
+
+    if (snapGuideRef.current) {
+      if ((snappedKind === 'clip-edge' || snappedKind === 'grid') && guideTick !== null) {
+        const x = ticksToPx(guideTick, ui.pxPerBeat)
+        snapGuideRef.current.style.transform = `translate3d(${x}px, 0, 0)`
+        snapGuideRef.current.dataset.snapKind = snappedKind
+        snapGuideRef.current.dataset.active = 'true'
+      } else {
+        delete snapGuideRef.current.dataset.active
+        delete snapGuideRef.current.dataset.snapKind
+      }
+    }
+  }
+
+  const cleanupClipDragSession = (session: ClipDragSession) => {
+    if (session.longPressTimerId !== null) {
+      window.clearTimeout(session.longPressTimerId)
+      session.longPressTimerId = null
+    }
+    if (session.touchMoveBlocker) {
+      window.removeEventListener('touchmove', session.touchMoveBlocker)
+      session.touchMoveBlocker = null
+    }
+    if (session.isTouch) {
+      session.element.style.touchAction = session.prevElementTouchAction
+      if (scrollContainerRef.current) {
+        scrollContainerRef.current.style.touchAction = session.prevContainerTouchAction
+      }
+    }
+    session.element.style.transform = ''
+    delete session.element.dataset.dragging
+    delete session.element.dataset.snapKind
+    clearSnapFeedback()
+  }
+
+  // Ensure timers and touch listeners are always cleaned up on unmount
+  useEffect(() => {
+    return () => {
+      const session = clipDragRef.current
+      if (session) {
+        clipDragRef.current = null
+        cleanupClipDragSession(session)
+      }
+    }
+  }, [])
+
+  const applyClipDragAtClientX = (
     session: ClipDragSession,
     clientX: number,
-    freeSnap: boolean,
-  ): number => {
+    magneticEnabled: boolean,
+  ) => {
     const rawDxPx = clientX - session.startClientX
     const deltaTicks = Math.round((rawDxPx / ui.pxPerBeat) * PPQ)
-    const maxStart = Math.max(0, MAX_PROJECT_TICKS - session.effectiveDurationTicks)
-    const rawTick = Math.max(0, Math.min(maxStart, session.origStartTick + deltaTicks))
-    const targetTick = freeSnap ? rawTick : snapTicks(rawTick, TICKS_PER_SIXTEENTH)
-    return Math.max(0, Math.min(maxStart, targetTick))
+    const rawTick = session.origStartTick + deltaTicks
+
+    const result = computeMagneticDragTick({
+      rawTick,
+      effectiveDurationTicks: session.effectiveDurationTicks,
+      pxPerBeat: ui.pxPerBeat,
+      playheadTick: transport.getCurrentTick(),
+      siblingClips: session.siblingClips,
+      timeSignature: project.timeSignature,
+      magneticEnabled,
+    })
+
+    session.lastTargetTick = result.tick
+    const dxPx =
+      ticksToPx(result.tick, ui.pxPerBeat) - ticksToPx(session.origStartTick, ui.pxPerBeat)
+    session.element.style.transform = `translate3d(${dxPx}px, -2px, 0)`
+    session.element.dataset.snapKind = result.snappedKind
+    updateSnapFeedback(result.snappedKind, result.guideTick)
+
+    const nextSnapKey =
+      result.snappedKind === 'none'
+        ? 'none'
+        : `${result.snappedKind}:${String(result.guideTick)}`
+    if (nextSnapKey !== 'none' && nextSnapKey !== session.lastSnapKey) {
+      triggerHaptic(8)
+    }
+    session.lastSnapKey = nextSnapKey
   }
 
   const handleClipPointerDown = (
     event: PointerEvent<HTMLDivElement>,
-    trackId: string,
+    track: Track,
     clip: Clip,
     effectiveDurationTicks: number,
     isEditingAuto: boolean,
@@ -457,22 +625,78 @@ export function TimelineGrid() {
     ) {
       return
     }
-    // Mobile touch relies on scroll/tap; enable direct drag on mouse/pen pointers
-    if (event.pointerType === 'touch') {
-      return
-    }
     event.stopPropagation()
-    clipDragRef.current = {
+
+    // Clean up any stale drag session defensively
+    if (clipDragRef.current) {
+      cleanupClipDragSession(clipDragRef.current)
+      clipDragRef.current = null
+    }
+
+    const siblingClips: SiblingClipRange[] = []
+    for (const sibling of track.clips) {
+      if (sibling.id === clip.id) continue
+      const dur = getEffectiveClipDurationTicks(sibling, project.bpm)
+      siblingClips.push({
+        startTick: sibling.startTick,
+        endTick: sibling.startTick + dur,
+      })
+    }
+
+    const isTouch = event.pointerType === 'touch'
+    const element = event.currentTarget
+    const session: ClipDragSession = {
       pointerId: event.pointerId,
-      trackId,
+      isTouch,
+      trackId: track.id,
       clipId: clip.id,
-      element: event.currentTarget,
+      element,
       startClientX: event.clientX,
+      startClientY: event.clientY,
       origStartTick: clip.startTick,
       effectiveDurationTicks,
+      siblingClips,
+      prevElementTouchAction: element.style.touchAction,
+      prevContainerTouchAction: scrollContainerRef.current?.style.touchAction ?? '',
+      longPressReady: !isTouch,
+      longPressTimerId: null,
+      touchMoveBlocker: null,
       hasMoved: false,
       lastTargetTick: clip.startTick,
+      lastSnapKey: 'none',
     }
+
+    if (isTouch) {
+      session.longPressTimerId = window.setTimeout(() => {
+        if (clipDragRef.current !== session) {
+          return
+        }
+        session.longPressTimerId = null
+        session.longPressReady = true
+        session.hasMoved = true
+        session.element.style.touchAction = 'none'
+        if (scrollContainerRef.current) {
+          scrollContainerRef.current.style.touchAction = 'none'
+        }
+        const blockTouchScroll = (touchEv: TouchEvent) => {
+          if (touchEv.cancelable) {
+            touchEv.preventDefault()
+          }
+        }
+        session.touchMoveBlocker = blockTouchScroll
+        window.addEventListener('touchmove', blockTouchScroll, { passive: false })
+        try {
+          session.element.setPointerCapture(session.pointerId)
+        } catch {
+          // ignore if pointer capture unavailable
+        }
+        session.element.dataset.dragging = 'true'
+        session.element.style.transform = 'translate3d(0px, -2px, 0)'
+        triggerHaptic(14)
+      }, TOUCH_LONG_PRESS_MS)
+    }
+
+    clipDragRef.current = session
   }
 
   const handleClipPointerMove = (event: PointerEvent<HTMLDivElement>) => {
@@ -481,6 +705,17 @@ export function TimelineGrid() {
       return
     }
     const rawDx = event.clientX - session.startClientX
+    const rawDy = event.clientY - session.startClientY
+
+    // Touch before 220ms long-press activation: if moved >= 8px, cancel and let native scroll proceed
+    if (session.isTouch && !session.longPressReady) {
+      if (Math.hypot(rawDx, rawDy) >= TOUCH_SCROLL_CANCEL_PX) {
+        clipDragRef.current = null
+        cleanupClipDragSession(session)
+      }
+      return
+    }
+
     if (!session.hasMoved) {
       if (Math.abs(rawDx) < CLIP_DRAG_THRESHOLD_PX) {
         return
@@ -493,11 +728,9 @@ export function TimelineGrid() {
       }
       session.element.dataset.dragging = 'true'
     }
+
     event.preventDefault()
-    const targetTick = computeDragTargetTick(session, event.clientX, event.shiftKey)
-    session.lastTargetTick = targetTick
-    const dxPx = ticksToPx(targetTick, ui.pxPerBeat) - ticksToPx(session.origStartTick, ui.pxPerBeat)
-    session.element.style.transform = `translate3d(${dxPx}px, 0, 0)`
+    applyClipDragAtClientX(session, event.clientX, !event.shiftKey)
   }
 
   const finishClipDrag = (event: PointerEvent<HTMLDivElement>, commit: boolean) => {
@@ -509,15 +742,131 @@ export function TimelineGrid() {
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId)
     }
-    const didMove = session.hasMoved
-    session.element.style.transform = ''
-    delete session.element.dataset.dragging
-    if (didMove) {
+    const didActivateDrag = session.hasMoved && session.longPressReady
+    const finalTick = session.lastTargetTick
+    const origTick = session.origStartTick
+    const trackId = session.trackId
+    const clipId = session.clipId
+
+    cleanupClipDragSession(session)
+
+    if (didActivateDrag) {
       suppressClipClickRef.current = true
-      if (commit && session.lastTargetTick !== session.origStartTick) {
-        moveClip(project.id, session.trackId, session.clipId, session.lastTargetTick)
+      if (commit && finalTick !== origTick) {
+        moveClip(project.id, trackId, clipId, finalTick)
       }
-      selectClip(session.trackId, session.clipId)
+      selectClip(trackId, clipId)
+    }
+  }
+
+  const handleHeaderResizeDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || !onPreviewTrackHeaderWidth) {
+      return
+    }
+    event.preventDefault()
+    event.stopPropagation()
+    event.currentTarget.setPointerCapture(event.pointerId)
+    const startWidth =
+      cornerCellRef.current?.getBoundingClientRect().width ?? trackHeaderWidthPx ?? 250
+    headerResizeRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startWidth,
+      lastWidth: Math.round(startWidth),
+      hasMoved: false,
+    }
+    event.currentTarget.dataset.resizing = 'true'
+  }
+
+  const handleHeaderResizeMove = (event: PointerEvent<HTMLDivElement>) => {
+    const drag = headerResizeRef.current
+    if (!drag || drag.pointerId !== event.pointerId || !onPreviewTrackHeaderWidth) {
+      return
+    }
+    const nextWidth = onPreviewTrackHeaderWidth(drag.startWidth + (event.clientX - drag.startX))
+    drag.lastWidth = nextWidth
+    drag.hasMoved = true
+    if (event.currentTarget.getAttribute('role') === 'separator') {
+      event.currentTarget.setAttribute('aria-valuenow', String(nextWidth))
+    }
+  }
+
+  const finishHeaderResize = (event: PointerEvent<HTMLDivElement>, commit: boolean) => {
+    const drag = headerResizeRef.current
+    if (!drag || drag.pointerId !== event.pointerId) {
+      return
+    }
+    headerResizeRef.current = null
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId)
+    }
+    delete event.currentTarget.dataset.resizing
+    if (commit && drag.hasMoved) {
+      onCommitTrackHeaderWidth?.(drag.lastWidth)
+    } else if (!commit && drag.hasMoved) {
+      onCommitTrackHeaderWidth?.(trackHeaderWidthPx)
+    }
+  }
+
+  const handleHeaderResizeKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!onCommitTrackHeaderWidth) {
+      return
+    }
+    const base = Math.round(
+      cornerCellRef.current?.getBoundingClientRect().width ?? trackHeaderWidthPx ?? 250,
+    )
+    if (event.key === 'ArrowRight') {
+      event.preventDefault()
+      onCommitTrackHeaderWidth(base + 10)
+    } else if (event.key === 'ArrowLeft') {
+      event.preventDefault()
+      onCommitTrackHeaderWidth(base - 10)
+    }
+  }
+
+  const handleRowResizeDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || !onPreviewTrackRowHeight) {
+      return
+    }
+    event.preventDefault()
+    event.stopPropagation()
+    event.currentTarget.setPointerCapture(event.pointerId)
+    const rowEl = event.currentTarget.parentElement
+    const startHeight = rowEl?.getBoundingClientRect().height ?? trackRowHeightPx ?? 90
+    rowResizeRef.current = {
+      pointerId: event.pointerId,
+      startY: event.clientY,
+      startHeight,
+      lastHeight: Math.round(startHeight),
+      hasMoved: false,
+    }
+    event.currentTarget.dataset.resizing = 'true'
+  }
+
+  const handleRowResizeMove = (event: PointerEvent<HTMLDivElement>) => {
+    const drag = rowResizeRef.current
+    if (!drag || drag.pointerId !== event.pointerId || !onPreviewTrackRowHeight) {
+      return
+    }
+    const nextHeight = onPreviewTrackRowHeight(drag.startHeight + (event.clientY - drag.startY))
+    drag.lastHeight = nextHeight
+    drag.hasMoved = true
+  }
+
+  const finishRowResize = (event: PointerEvent<HTMLDivElement>, commit: boolean) => {
+    const drag = rowResizeRef.current
+    if (!drag || drag.pointerId !== event.pointerId) {
+      return
+    }
+    rowResizeRef.current = null
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId)
+    }
+    delete event.currentTarget.dataset.resizing
+    if (commit && drag.hasMoved) {
+      onCommitTrackRowHeight?.(drag.lastHeight)
+    } else if (!commit && drag.hasMoved) {
+      onCommitTrackRowHeight?.(trackRowHeightPx)
     }
   }
 
@@ -542,7 +891,7 @@ export function TimelineGrid() {
         }}
       >
         {/* Top-left sticky corner */}
-        <div className={styles.cornerCell}>
+        <div ref={cornerCellRef} className={styles.cornerCell}>
           <span className={styles.trackCount}>{project.tracks.length} トラック</span>
           <button
             type="button"
@@ -553,6 +902,24 @@ export function TimelineGrid() {
             <Plus size={15} aria-hidden="true" />
             <span>追加</span>
           </button>
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="トラックヘッダの幅を調整（ダブルクリックで標準サイズに戻す）"
+            aria-valuemin={TRACK_HEADER_WIDTH_MIN}
+            aria-valuemax={TRACK_HEADER_WIDTH_MAX}
+            aria-valuenow={trackHeaderWidthPx ?? 250}
+            tabIndex={0}
+            className={styles.headerResizer}
+            data-testid="track-header-resizer"
+            title="左右ドラッグでトラックヘッダ幅を変更 / ダブルクリックで標準サイズに戻す"
+            onPointerDown={handleHeaderResizeDown}
+            onPointerMove={handleHeaderResizeMove}
+            onPointerUp={(e) => finishHeaderResize(e, true)}
+            onPointerCancel={(e) => finishHeaderResize(e, false)}
+            onDoubleClick={() => onCommitTrackHeaderWidth?.(null)}
+            onKeyDown={handleHeaderResizeKeyDown}
+          />
         </div>
 
         {/* Sticky top ruler */}
@@ -860,6 +1227,25 @@ export function TimelineGrid() {
                     </button>
                   </div>
                 </div>
+                <div
+                  aria-hidden="true"
+                  className={styles.headerResizer}
+                  onPointerDown={handleHeaderResizeDown}
+                  onPointerMove={handleHeaderResizeMove}
+                  onPointerUp={(e) => finishHeaderResize(e, true)}
+                  onPointerCancel={(e) => finishHeaderResize(e, false)}
+                  onDoubleClick={() => onCommitTrackHeaderWidth?.(null)}
+                />
+                <div
+                  aria-hidden="true"
+                  className={styles.rowHeightResizer}
+                  title="上下ドラッグでトラック行の高さを調整 / ダブルクリックで標準サイズに戻す"
+                  onPointerDown={handleRowResizeDown}
+                  onPointerMove={handleRowResizeMove}
+                  onPointerUp={(e) => finishRowResize(e, true)}
+                  onPointerCancel={(e) => finishRowResize(e, false)}
+                  onDoubleClick={() => onCommitTrackRowHeight?.(null)}
+                />
               </div>
 
               <div
@@ -894,13 +1280,13 @@ export function TimelineGrid() {
                         width: `${widthPx}px`,
                         ['--clip-color' as string]: track.color,
                       }}
-                      title={`${clip.name} (${clip.kind}) · 左右ドラッグで移動`}
+                      title={`${clip.name} (${clip.kind}) · ドラッグで自由移動（再生縦線に吸着 / Shiftで吸着OFF / スマホは長押しで移動）`}
                       aria-label={`${clip.name} クリップを選択`}
                       aria-pressed={isSelected}
                       onPointerDown={(event) =>
                         handleClipPointerDown(
                           event,
-                          track.id,
+                          track,
                           clip,
                           effectiveDurationTicks,
                           isEditingAuto,
@@ -909,6 +1295,11 @@ export function TimelineGrid() {
                       onPointerMove={handleClipPointerMove}
                       onPointerUp={(event) => finishClipDrag(event, true)}
                       onPointerCancel={(event) => finishClipDrag(event, false)}
+                      onContextMenu={(event) => {
+                        if (clipDragRef.current?.isTouch) {
+                          event.preventDefault()
+                        }
+                      }}
                       onClick={(event) => {
                         event.stopPropagation()
                         if (suppressClipClickRef.current) {
@@ -984,13 +1375,18 @@ export function TimelineGrid() {
           <span><kbd>?</kbd> ショートカット一覧</span>
         </div>
 
-        {/* Playhead line overlay across all track lanes (stays below sticky track header z=20) */}
+        {/* Playhead & magnetic snap guide overlay across all track lanes (stays below sticky track header z=20) */}
         {project.tracks.length > 0 && (
           <div
             className={styles.playheadOverlay}
             style={{ gridRow: `2 / ${project.tracks.length + 2}` }}
             aria-hidden="true"
           >
+            <div
+              ref={snapGuideRef}
+              className={styles.snapGuide}
+              data-testid="timeline-snap-guide"
+            />
             <div
               ref={playheadRef}
               className={styles.playhead}

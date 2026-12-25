@@ -240,7 +240,7 @@ export const AMP_MODEL_PROFILES: Record<AmpModel, AmpModelProfile> = {
   },
   mesa_boogie: {
     id: 'mesa_boogie',
-    label: 'Mesa Boogie（メサブギー）',
+    label: 'Mesa Boogie',
     hpfHz: 95,
     midContourHz: 750,
     midContourDb: -4.5,

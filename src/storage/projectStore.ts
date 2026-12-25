@@ -11,6 +11,7 @@ import {
 } from '../types/studio.ts'
 import { sanitizeProjectMastering } from '../domain/aiMastering.ts'
 import { sanitizeTrackAutomation } from '../domain/automation.ts'
+import { sanitizeBandId } from '../domain/band.ts'
 import { sanitizeFolderName } from '../domain/bandFolder.ts'
 import { sanitizeTrackFxSummary } from '../domain/fx.ts'
 import { MAX_MIDI_NOTES_PER_CLIP } from '../domain/midi.ts'
@@ -226,14 +227,21 @@ export function sanitizeProject(raw: unknown): Project | null {
   }
 
   const mastering = sanitizeProjectMastering(raw.mastering)
+  const bandId = sanitizeBandId(raw.bandId)
   const folderName = sanitizeFolderName(raw.folderName)
-  const { mastering: _rawMastering, folderName: _rawFolderName, ...projectRest } =
-    raw as unknown as Project
+  const {
+    mastering: _rawMastering,
+    bandId: _rawBandId,
+    folderName: _rawFolderName,
+    ...projectRest
+  } = raw as unknown as Project
   void _rawMastering
+  void _rawBandId
   void _rawFolderName
 
   return {
     ...projectRest,
+    ...(bandId ? { bandId } : {}),
     ...(folderName ? { folderName } : {}),
     bpm: clampBpm(raw.bpm),
     timeSignature: sanitizeTimeSignature(raw.timeSignature),

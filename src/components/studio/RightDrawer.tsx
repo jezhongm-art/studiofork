@@ -1,6 +1,19 @@
 import { AudioLines, ChevronRight, GitFork, X } from 'lucide-react'
-import { useEffect, useRef, type ComponentType } from 'react'
+import {
+  useEffect,
+  useRef,
+  type ComponentType,
+  type KeyboardEvent,
+  type PointerEvent,
+} from 'react'
 import { useStudioSession } from '../../state/studioSessionContext.ts'
+import {
+  DEFAULT_MOBILE_SHEET_HEIGHT_DVH,
+  DRAWER_WIDTH_MAX,
+  DRAWER_WIDTH_MIN,
+  MOBILE_SHEET_HEIGHT_MAX_DVH,
+  MOBILE_SHEET_HEIGHT_MIN_DVH,
+} from '../../storage/studioLayoutStore.ts'
 import type { DrawerTab } from '../../types/studio.ts'
 import { CollabForkTab } from './drawer/CollabForkTab.tsx'
 import { LoopsTab } from './drawer/LoopsTab.tsx'
@@ -17,11 +30,42 @@ const DRAWER_TABS: readonly DrawerTabDefinition[] = [
   { id: 'collab', label: '共同制作', icon: GitFork },
 ]
 
-export function RightDrawer() {
+export interface RightDrawerProps {
+  readonly drawerWidthPx?: number | null
+  readonly mobileSheetHeightDvh?: number
+  readonly onPreviewDrawerWidth?: (px: number) => number
+  readonly onCommitDrawerWidth?: (px: number | null) => void
+  readonly onPreviewMobileSheetHeight?: (dvh: number) => number
+  readonly onCommitMobileSheetHeight?: (dvh: number) => void
+}
+
+export function RightDrawer({
+  drawerWidthPx = null,
+  mobileSheetHeightDvh = DEFAULT_MOBILE_SHEET_HEIGHT_DVH,
+  onPreviewDrawerWidth,
+  onCommitDrawerWidth,
+  onPreviewMobileSheetHeight,
+  onCommitMobileSheetHeight,
+}: RightDrawerProps = {}) {
   const { ui, toggleDrawer, setActiveDrawerTab, setMobileOverlay } = useStudioSession()
+  const drawerRef = useRef<HTMLElement>(null)
   const closeBtnRef = useRef<HTMLButtonElement>(null)
   const previousFocusRef = useRef<HTMLElement | null>(null)
   const wasMobileOpenRef = useRef(false)
+  const desktopDragRef = useRef<{
+    pointerId: number
+    startX: number
+    startWidth: number
+    lastWidth: number
+    hasMoved: boolean
+  } | null>(null)
+  const mobileDragRef = useRef<{
+    pointerId: number
+    startY: number
+    startDvh: number
+    lastDvh: number
+    hasMoved: boolean
+  } | null>(null)
 
   const isMobileOpen = ui.mobileOverlay === 'drawer'
   const shouldRenderContent = ui.drawerOpen || isMobileOpen
@@ -42,13 +86,174 @@ export function RightDrawer() {
     wasMobileOpenRef.current = isMobileOpen
   }, [isMobileOpen])
 
+  const handleDesktopResizeDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || !ui.drawerOpen || !onPreviewDrawerWidth) {
+      return
+    }
+    event.preventDefault()
+    event.currentTarget.setPointerCapture(event.pointerId)
+    const startWidth = drawerRef.current?.getBoundingClientRect().width ?? drawerWidthPx ?? 344
+    desktopDragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startWidth,
+      lastWidth: Math.round(startWidth),
+      hasMoved: false,
+    }
+    event.currentTarget.dataset.resizing = 'true'
+  }
+
+  const handleDesktopResizeMove = (event: PointerEvent<HTMLDivElement>) => {
+    const drag = desktopDragRef.current
+    if (!drag || drag.pointerId !== event.pointerId || !onPreviewDrawerWidth) {
+      return
+    }
+    const nextWidth = onPreviewDrawerWidth(drag.startWidth + (drag.startX - event.clientX))
+    drag.lastWidth = nextWidth
+    drag.hasMoved = true
+    event.currentTarget.setAttribute('aria-valuenow', String(nextWidth))
+  }
+
+  const finishDesktopResize = (event: PointerEvent<HTMLDivElement>, commit: boolean) => {
+    const drag = desktopDragRef.current
+    if (!drag || drag.pointerId !== event.pointerId) {
+      return
+    }
+    desktopDragRef.current = null
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId)
+    }
+    delete event.currentTarget.dataset.resizing
+    if (commit && drag.hasMoved) {
+      onCommitDrawerWidth?.(drag.lastWidth)
+    } else if (!commit && drag.hasMoved) {
+      onCommitDrawerWidth?.(drawerWidthPx)
+    }
+  }
+
+  const handleDesktopResizeKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!ui.drawerOpen || !onCommitDrawerWidth) {
+      return
+    }
+    const base = Math.round(drawerRef.current?.getBoundingClientRect().width ?? drawerWidthPx ?? 344)
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault()
+      onCommitDrawerWidth(base + 10)
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault()
+      onCommitDrawerWidth(base - 10)
+    }
+  }
+
+  const handleMobileResizeDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || !onPreviewMobileSheetHeight) {
+      return
+    }
+    event.preventDefault()
+    event.currentTarget.setPointerCapture(event.pointerId)
+    mobileDragRef.current = {
+      pointerId: event.pointerId,
+      startY: event.clientY,
+      startDvh: mobileSheetHeightDvh,
+      lastDvh: mobileSheetHeightDvh,
+      hasMoved: false,
+    }
+    event.currentTarget.dataset.resizing = 'true'
+  }
+
+  const handleMobileResizeMove = (event: PointerEvent<HTMLDivElement>) => {
+    const drag = mobileDragRef.current
+    if (!drag || drag.pointerId !== event.pointerId || !onPreviewMobileSheetHeight) {
+      return
+    }
+    const deltaDvh = ((drag.startY - event.clientY) / Math.max(1, window.innerHeight)) * 100
+    const nextDvh = onPreviewMobileSheetHeight(drag.startDvh + deltaDvh)
+    drag.lastDvh = nextDvh
+    drag.hasMoved = true
+    event.currentTarget.setAttribute('aria-valuenow', String(nextDvh))
+  }
+
+  const finishMobileResize = (event: PointerEvent<HTMLDivElement>, commit: boolean) => {
+    const drag = mobileDragRef.current
+    if (!drag || drag.pointerId !== event.pointerId) {
+      return
+    }
+    mobileDragRef.current = null
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId)
+    }
+    delete event.currentTarget.dataset.resizing
+    if (commit && drag.hasMoved) {
+      onCommitMobileSheetHeight?.(drag.lastDvh)
+    } else if (!commit && drag.hasMoved) {
+      onCommitMobileSheetHeight?.(mobileSheetHeightDvh)
+    }
+  }
+
+  const handleMobileResizeKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!onCommitMobileSheetHeight) {
+      return
+    }
+    const stepDvh = Math.max(1, Math.round((10 / Math.max(1, window.innerHeight)) * 100))
+    if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      onCommitMobileSheetHeight(mobileSheetHeightDvh + stepDvh)
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      onCommitMobileSheetHeight(mobileSheetHeightDvh - stepDvh)
+    }
+  }
+
   return (
     <aside
+      ref={drawerRef}
       className={`${styles.drawer} ${
         ui.drawerOpen ? styles.desktopOpen : styles.desktopClosed
       } ${isMobileOpen ? styles.mobileOpen : styles.mobileClosed}`}
       aria-label="スタジオ右ドロワー"
     >
+      {ui.drawerOpen && (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="右ドロワーの幅を調整（ダブルクリックで標準サイズに戻す）"
+          aria-valuemin={DRAWER_WIDTH_MIN}
+          aria-valuemax={DRAWER_WIDTH_MAX}
+          aria-valuenow={drawerWidthPx ?? 344}
+          tabIndex={0}
+          className={styles.desktopResizer}
+          data-testid="drawer-resizer"
+          title="左右ドラッグで幅を変更 / ダブルクリックで標準サイズに戻す"
+          onPointerDown={handleDesktopResizeDown}
+          onPointerMove={handleDesktopResizeMove}
+          onPointerUp={(e) => finishDesktopResize(e, true)}
+          onPointerCancel={(e) => finishDesktopResize(e, false)}
+          onDoubleClick={() => onCommitDrawerWidth?.(null)}
+          onKeyDown={handleDesktopResizeKeyDown}
+        />
+      )}
+
+      {isMobileOpen && (
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="右ドロワーシートの高さを調整（ダブルクリックで標準サイズに戻す）"
+          aria-valuemin={MOBILE_SHEET_HEIGHT_MIN_DVH}
+          aria-valuemax={MOBILE_SHEET_HEIGHT_MAX_DVH}
+          aria-valuenow={mobileSheetHeightDvh}
+          tabIndex={0}
+          className={styles.mobileGrabHandle}
+          data-testid="mobile-drawer-sheet-resizer"
+          onPointerDown={handleMobileResizeDown}
+          onPointerMove={handleMobileResizeMove}
+          onPointerUp={(e) => finishMobileResize(e, true)}
+          onPointerCancel={(e) => finishMobileResize(e, false)}
+          onDoubleClick={() => onCommitMobileSheetHeight?.(DEFAULT_MOBILE_SHEET_HEIGHT_DVH)}
+          onKeyDown={handleMobileResizeKeyDown}
+        >
+          <span className={styles.mobileGrabPill} aria-hidden="true" />
+        </div>
+      )}
       {/* Collapsed desktop vertical rail */}
       <div className={styles.collapsedRail}>
         {DRAWER_TABS.map((tab) => {

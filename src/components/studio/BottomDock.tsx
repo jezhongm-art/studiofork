@@ -11,7 +11,17 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore, type ComponentType } from 'react'
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ComponentType,
+  type KeyboardEvent,
+  type PointerEvent,
+} from 'react'
 import { isTrackAudible } from '../../domain/audible.ts'
 import {
   formatPan,
@@ -21,6 +31,13 @@ import {
 import { isTrackFxNeutral } from '../../domain/fx.ts'
 import { useProjects } from '../../state/projectsContext.ts'
 import { useStudioSession } from '../../state/studioSessionContext.ts'
+import {
+  DEFAULT_MOBILE_SHEET_HEIGHT_DVH,
+  DOCK_HEIGHT_MAX,
+  DOCK_HEIGHT_MIN,
+  MOBILE_SHEET_HEIGHT_MAX_DVH,
+  MOBILE_SHEET_HEIGHT_MIN_DVH,
+} from '../../storage/studioLayoutStore.ts'
 import type { DockTab } from '../../types/studio.ts'
 import styles from './BottomDock.module.css'
 import { InstrumentPanel } from './dock/InstrumentPanel.tsx'
@@ -122,11 +139,42 @@ function ContextAdaptiveEditor() {
   )
 }
 
-export function BottomDock() {
+export interface BottomDockProps {
+  readonly dockHeightPx?: number | null
+  readonly mobileSheetHeightDvh?: number
+  readonly onPreviewDockHeight?: (px: number) => number
+  readonly onCommitDockHeight?: (px: number | null) => void
+  readonly onPreviewMobileSheetHeight?: (dvh: number) => number
+  readonly onCommitMobileSheetHeight?: (dvh: number) => void
+}
+
+export function BottomDock({
+  dockHeightPx = null,
+  mobileSheetHeightDvh = DEFAULT_MOBILE_SHEET_HEIGHT_DVH,
+  onPreviewDockHeight,
+  onCommitDockHeight,
+  onPreviewMobileSheetHeight,
+  onCommitMobileSheetHeight,
+}: BottomDockProps = {}) {
   const { ui, toggleDock, setActiveDockTab, setMobileOverlay } = useStudioSession()
+  const dockRef = useRef<HTMLElement>(null)
   const closeBtnRef = useRef<HTMLButtonElement>(null)
   const previousFocusRef = useRef<HTMLElement | null>(null)
   const wasMobileOpenRef = useRef(false)
+  const desktopDragRef = useRef<{
+    pointerId: number
+    startY: number
+    startHeight: number
+    lastHeight: number
+    hasMoved: boolean
+  } | null>(null)
+  const mobileDragRef = useRef<{
+    pointerId: number
+    startY: number
+    startDvh: number
+    lastDvh: number
+    hasMoved: boolean
+  } | null>(null)
 
   const isMobileOpen = ui.mobileOverlay === 'dock'
   const shouldRenderContent = ui.dockOpen || isMobileOpen
@@ -151,13 +199,174 @@ export function BottomDock() {
     setActiveDockTab(tab)
   }
 
+  const handleDesktopResizeDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || !ui.dockOpen || !onPreviewDockHeight) {
+      return
+    }
+    event.preventDefault()
+    event.currentTarget.setPointerCapture(event.pointerId)
+    const startHeight = dockRef.current?.getBoundingClientRect().height ?? dockHeightPx ?? 360
+    desktopDragRef.current = {
+      pointerId: event.pointerId,
+      startY: event.clientY,
+      startHeight,
+      lastHeight: Math.round(startHeight),
+      hasMoved: false,
+    }
+    event.currentTarget.dataset.resizing = 'true'
+  }
+
+  const handleDesktopResizeMove = (event: PointerEvent<HTMLDivElement>) => {
+    const drag = desktopDragRef.current
+    if (!drag || drag.pointerId !== event.pointerId || !onPreviewDockHeight) {
+      return
+    }
+    const nextHeight = onPreviewDockHeight(drag.startHeight + (drag.startY - event.clientY))
+    drag.lastHeight = nextHeight
+    drag.hasMoved = true
+    event.currentTarget.setAttribute('aria-valuenow', String(nextHeight))
+  }
+
+  const finishDesktopResize = (event: PointerEvent<HTMLDivElement>, commit: boolean) => {
+    const drag = desktopDragRef.current
+    if (!drag || drag.pointerId !== event.pointerId) {
+      return
+    }
+    desktopDragRef.current = null
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId)
+    }
+    delete event.currentTarget.dataset.resizing
+    if (commit && drag.hasMoved) {
+      onCommitDockHeight?.(drag.lastHeight)
+    } else if (!commit && drag.hasMoved) {
+      onCommitDockHeight?.(dockHeightPx)
+    }
+  }
+
+  const handleDesktopResizeKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!ui.dockOpen || !onCommitDockHeight) {
+      return
+    }
+    const base = Math.round(dockRef.current?.getBoundingClientRect().height ?? dockHeightPx ?? 360)
+    if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      onCommitDockHeight(base + 10)
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      onCommitDockHeight(base - 10)
+    }
+  }
+
+  const handleMobileResizeDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || !onPreviewMobileSheetHeight) {
+      return
+    }
+    event.preventDefault()
+    event.currentTarget.setPointerCapture(event.pointerId)
+    mobileDragRef.current = {
+      pointerId: event.pointerId,
+      startY: event.clientY,
+      startDvh: mobileSheetHeightDvh,
+      lastDvh: mobileSheetHeightDvh,
+      hasMoved: false,
+    }
+    event.currentTarget.dataset.resizing = 'true'
+  }
+
+  const handleMobileResizeMove = (event: PointerEvent<HTMLDivElement>) => {
+    const drag = mobileDragRef.current
+    if (!drag || drag.pointerId !== event.pointerId || !onPreviewMobileSheetHeight) {
+      return
+    }
+    const deltaDvh = ((drag.startY - event.clientY) / Math.max(1, window.innerHeight)) * 100
+    const nextDvh = onPreviewMobileSheetHeight(drag.startDvh + deltaDvh)
+    drag.lastDvh = nextDvh
+    drag.hasMoved = true
+    event.currentTarget.setAttribute('aria-valuenow', String(nextDvh))
+  }
+
+  const finishMobileResize = (event: PointerEvent<HTMLDivElement>, commit: boolean) => {
+    const drag = mobileDragRef.current
+    if (!drag || drag.pointerId !== event.pointerId) {
+      return
+    }
+    mobileDragRef.current = null
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId)
+    }
+    delete event.currentTarget.dataset.resizing
+    if (commit && drag.hasMoved) {
+      onCommitMobileSheetHeight?.(drag.lastDvh)
+    } else if (!commit && drag.hasMoved) {
+      onCommitMobileSheetHeight?.(mobileSheetHeightDvh)
+    }
+  }
+
+  const handleMobileResizeKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!onCommitMobileSheetHeight) {
+      return
+    }
+    const stepDvh = Math.max(1, Math.round((10 / Math.max(1, window.innerHeight)) * 100))
+    if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      onCommitMobileSheetHeight(mobileSheetHeightDvh + stepDvh)
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      onCommitMobileSheetHeight(mobileSheetHeightDvh - stepDvh)
+    }
+  }
+
   return (
     <section
+      ref={dockRef}
       className={`${styles.dock} ${ui.dockOpen ? styles.desktopOpen : styles.desktopClosed} ${
         isMobileOpen ? styles.mobileOpen : styles.mobileClosed
       }`}
       aria-label="スタジオ下部ドック"
     >
+      {ui.dockOpen && (
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="下部ドックの高さを調整（ダブルクリックで標準サイズに戻す）"
+          aria-valuemin={DOCK_HEIGHT_MIN}
+          aria-valuemax={DOCK_HEIGHT_MAX}
+          aria-valuenow={dockHeightPx ?? 360}
+          tabIndex={0}
+          className={styles.desktopResizer}
+          data-testid="dock-resizer"
+          title="上下ドラッグで高さを変更 / ダブルクリックで標準サイズに戻す"
+          onPointerDown={handleDesktopResizeDown}
+          onPointerMove={handleDesktopResizeMove}
+          onPointerUp={(e) => finishDesktopResize(e, true)}
+          onPointerCancel={(e) => finishDesktopResize(e, false)}
+          onDoubleClick={() => onCommitDockHeight?.(null)}
+          onKeyDown={handleDesktopResizeKeyDown}
+        />
+      )}
+
+      {isMobileOpen && (
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="下部ドックシートの高さを調整（ダブルクリックで標準サイズに戻す）"
+          aria-valuemin={MOBILE_SHEET_HEIGHT_MIN_DVH}
+          aria-valuemax={MOBILE_SHEET_HEIGHT_MAX_DVH}
+          aria-valuenow={mobileSheetHeightDvh}
+          tabIndex={0}
+          className={styles.mobileGrabHandle}
+          data-testid="mobile-dock-sheet-resizer"
+          onPointerDown={handleMobileResizeDown}
+          onPointerMove={handleMobileResizeMove}
+          onPointerUp={(e) => finishMobileResize(e, true)}
+          onPointerCancel={(e) => finishMobileResize(e, false)}
+          onDoubleClick={() => onCommitMobileSheetHeight?.(DEFAULT_MOBILE_SHEET_HEIGHT_DVH)}
+          onKeyDown={handleMobileResizeKeyDown}
+        >
+          <span className={styles.mobileGrabPill} aria-hidden="true" />
+        </div>
+      )}
       <div className={styles.header}>
         <div className={styles.tabList} role="tablist" aria-label="ドックパネル切替">
           {DOCK_TABS.map((tab) => {

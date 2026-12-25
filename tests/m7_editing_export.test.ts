@@ -5,6 +5,7 @@ import { exportProjectToMidi } from '../src/audio/midiExport.ts'
 import { collectScheduledEvents, type AudioScheduledEvent, type MetronomeEvent } from '../src/audio/scheduler.ts'
 import {
   cloneClipForPaste,
+  computeMagneticDragTick,
   getAudioClipWaveformRange,
   moveClipToTick,
   splitClipAtTick,
@@ -32,11 +33,24 @@ import {
 } from '../src/domain/timebase.ts'
 import { sanitizeProject } from '../src/storage/projectStore.ts'
 import {
+  clampDockHeightPx,
+  clampDrawerWidthPx,
+  clampMobileSheetHeightDvh,
+  clampTrackHeaderWidthPx,
+  clampTrackRowHeightPx,
+  DEFAULT_MOBILE_SHEET_HEIGHT_DVH,
+  DEFAULT_STUDIO_LAYOUT,
+  loadStudioLayout,
+  saveStudioLayout,
+  STUDIO_LAYOUT_STORAGE_KEY,
+} from '../src/storage/studioLayoutStore.ts'
+import {
   MAX_PROJECT_TICKS,
   MIN_CLIP_TICKS,
   PPQ,
   type Clip,
   type Project,
+  type StorageLike,
   type TimeSignature,
   type Track,
 } from '../src/types/studio.ts'
@@ -657,5 +671,273 @@ describe('Phase 8: Clip rename & per-project Undo/Redo history', () => {
     state = projectReducer(state, { type: 'REDO_PROJECT', projectId: 'proj-a', now: 3_300 })
     assert.equal(state.projects['proj-a'].bpm, 132)
     assert.equal(state.projects['proj-b'].bpm, 110)
+  })
+})
+
+describe('DAW QOL: computeMagneticDragTick priority, free micro-positioning & clamping', () => {
+  // At pxPerBeat = 80 and PPQ = 480: 1px = 6 ticks.
+  // Playhead ±10px = ±60 ticks, clip-edge ±8px = ±48 ticks, grid ±5px = ±30 ticks.
+  const pxPerBeat = 80
+  const ts44: TimeSignature = { numerator: 4, denominator: 4 }
+
+  it('snaps clip left edge and right edge to playhead with highest priority over sibling & grid', () => {
+    // Left edge near playhead (1000), while sibling ends at 1005 and beat grid is at 960
+    const leftSnap = computeMagneticDragTick({
+      rawTick: 1054, // +9px from playhead 1000 (within ±10px)
+      effectiveDurationTicks: 960,
+      pxPerBeat,
+      playheadTick: 1000,
+      siblingClips: [{ startTick: 0, endTick: 1005 }],
+      timeSignature: ts44,
+      magneticEnabled: true,
+    })
+    assert.deepEqual(leftSnap, {
+      tick: 1000,
+      snappedKind: 'playhead',
+      guideTick: 1000,
+    })
+
+    // Right edge near playhead (2000) -> clip duration 960 -> right-aligned start is 1040
+    const rightSnap = computeMagneticDragTick({
+      rawTick: 1000, // right edge at 1960, -40 ticks = -6.67px from playhead 2000
+      effectiveDurationTicks: 960,
+      pxPerBeat,
+      playheadTick: 2000,
+      siblingClips: [{ startTick: 0, endTick: 995 }],
+      timeSignature: ts44,
+      magneticEnabled: true,
+    })
+    assert.deepEqual(rightSnap, {
+      tick: 1040,
+      snappedKind: 'playhead',
+      guideTick: 2000,
+    })
+  })
+
+  it('snaps gaplessly to sibling clip edges (±8px) with priority over beat grid', () => {
+    // Sibling ends at 1900 (20 ticks from bar 2 at 1920); rawTick = 1918 is within ±8px of sibling AND ±5px of beat 1920
+    const abuttingRight = computeMagneticDragTick({
+      rawTick: 1918,
+      effectiveDurationTicks: 480,
+      pxPerBeat,
+      playheadTick: 0,
+      siblingClips: [{ startTick: 960, endTick: 1900 }],
+      timeSignature: ts44,
+      magneticEnabled: true,
+    })
+    assert.deepEqual(abuttingRight, {
+      tick: 1900,
+      snappedKind: 'clip-edge',
+      guideTick: 1900,
+    })
+
+    // Right edge of dragged clip (dur 480) abuts sibling start (2500) -> start = 2020
+    const abuttingLeft = computeMagneticDragTick({
+      rawTick: 2062, // +42 ticks = +7px from 2020 (within ±8px)
+      effectiveDurationTicks: 480,
+      pxPerBeat,
+      playheadTick: 0,
+      siblingClips: [{ startTick: 2500, endTick: 3500 }],
+      timeSignature: ts44,
+      magneticEnabled: true,
+    })
+    assert.deepEqual(abuttingLeft, {
+      tick: 2020,
+      snappedKind: 'clip-edge',
+      guideTick: 2500,
+    })
+  })
+
+  it('applies light grid snap (±5px) and allows unrounded pixel-precise positioning outside thresholds', () => {
+    // Within ±5px (±30 ticks) of beat 960 -> snaps to grid
+    const nearBeat = computeMagneticDragTick({
+      rawTick: 984, // +4px from 960
+      effectiveDurationTicks: 960,
+      pxPerBeat,
+      playheadTick: 0,
+      siblingClips: [],
+      timeSignature: ts44,
+      magneticEnabled: true,
+    })
+    assert.deepEqual(nearBeat, {
+      tick: 960,
+      snappedKind: 'grid',
+      guideTick: 960,
+    })
+
+    // Outside ±5px (e.g. 697 ticks, NOT rounded to 1/16 = 720) -> free pixel positioning
+    const freeMicro = computeMagneticDragTick({
+      rawTick: 697,
+      effectiveDurationTicks: 960,
+      pxPerBeat,
+      playheadTick: 0,
+      siblingClips: [],
+      timeSignature: ts44,
+      magneticEnabled: true,
+    })
+    assert.deepEqual(freeMicro, {
+      tick: 697,
+      snappedKind: 'none',
+      guideTick: null,
+    })
+
+    // Works with 6/8 time signature (beat = 240 ticks)
+    const nearBeat68 = computeMagneticDragTick({
+      rawTick: 738, // +3px from beat 720
+      effectiveDurationTicks: 480,
+      pxPerBeat,
+      playheadTick: 0,
+      siblingClips: [],
+      timeSignature: { numerator: 6, denominator: 8 },
+      magneticEnabled: true,
+    })
+    assert.deepEqual(nearBeat68, {
+      tick: 720,
+      snappedKind: 'grid',
+      guideTick: 720,
+    })
+  })
+
+  it('disables all snapping when magneticEnabled is false and clamps out-of-range ticks', () => {
+    // Shift held right next to playhead & beat grid
+    const shiftFree = computeMagneticDragTick({
+      rawTick: 962,
+      effectiveDurationTicks: 960,
+      pxPerBeat,
+      playheadTick: 960,
+      siblingClips: [{ startTick: 0, endTick: 960 }],
+      timeSignature: ts44,
+      magneticEnabled: false,
+    })
+    assert.deepEqual(shiftFree, {
+      tick: 962,
+      snappedKind: 'none',
+      guideTick: null,
+    })
+
+    // Negative clamp to 0
+    const negClamp = computeMagneticDragTick({
+      rawTick: -300,
+      effectiveDurationTicks: 960,
+      pxPerBeat,
+      playheadTick: 5000,
+      siblingClips: [],
+      timeSignature: ts44,
+      magneticEnabled: false,
+    })
+    assert.equal(negClamp.tick, 0)
+    assert.equal(negClamp.snappedKind, 'none')
+
+    // Upper clamp to MAX_PROJECT_TICKS - effectiveDurationTicks
+    const upperClamp = computeMagneticDragTick({
+      rawTick: MAX_PROJECT_TICKS + 5000,
+      effectiveDurationTicks: 1920,
+      pxPerBeat,
+      playheadTick: 0,
+      siblingClips: [],
+      timeSignature: ts44,
+      magneticEnabled: false,
+    })
+    assert.equal(upperClamp.tick, MAX_PROJECT_TICKS - 1920)
+    assert.equal(upperClamp.snappedKind, 'none')
+  })
+})
+
+describe('DAW QOL: studioLayoutStore clamping, persistence & safe fallback', () => {
+  it('enforces static and dynamic viewport clamp bounds for all layout dimensions', () => {
+    // Dock height: 180..560, dynamically capped at floor(vh * 0.68)
+    assert.equal(clampDockHeightPx(100, 900), 180)
+    assert.equal(clampDockHeightPx(700, 900), 560)
+    assert.equal(clampDockHeightPx(500, 600), Math.floor(600 * 0.68)) // 408px
+
+    // Drawer width: 260..540, dynamically leaving >=320px for timeline
+    assert.equal(clampDrawerWidthPx(120, 1440), 260)
+    assert.equal(clampDrawerWidthPx(800, 1440), 540)
+    assert.equal(clampDrawerWidthPx(500, 720), 400) // 720 - 320 = 400px
+    assert.equal(clampDrawerWidthPx(500, 500), 260) // never below minimum 260
+
+    // Track header width: 180..360
+    assert.equal(clampTrackHeaderWidthPx(100), 180)
+    assert.equal(clampTrackHeaderWidthPx(280), 280)
+    assert.equal(clampTrackHeaderWidthPx(500), 360)
+
+    // Track row height: 64..140
+    assert.equal(clampTrackRowHeightPx(20), 64)
+    assert.equal(clampTrackRowHeightPx(104), 104)
+    assert.equal(clampTrackRowHeightPx(300), 140)
+
+    // Mobile sheet height dvh: 36..74
+    assert.equal(clampMobileSheetHeightDvh(10), 36)
+    assert.equal(clampMobileSheetHeightDvh(62), 62)
+    assert.equal(clampMobileSheetHeightDvh(95), 74)
+  })
+
+  it('persists, restores, sanitizes corrupt data, and tolerates storage write failures', () => {
+    const map = new Map<string, string>()
+    const memStorage: StorageLike = {
+      getItem: (k) => map.get(k) ?? null,
+      setItem: (k, v) => {
+        map.set(k, v)
+      },
+      removeItem: (k) => {
+        map.delete(k)
+      },
+    }
+
+    assert.deepEqual(loadStudioLayout(memStorage), DEFAULT_STUDIO_LAYOUT)
+
+    const saved = saveStudioLayout(
+      {
+        dockHeightPx: 999,
+        drawerWidthPx: 100,
+        trackHeaderWidthPx: 320,
+        trackRowHeightPx: null,
+        mobileSheetHeightDvh: 88,
+      },
+      memStorage,
+      { width: 1440, height: 900 },
+    )
+    assert.deepEqual(saved, {
+      dockHeightPx: 560,
+      drawerWidthPx: 260,
+      trackHeaderWidthPx: 320,
+      trackRowHeightPx: null,
+      mobileSheetHeightDvh: 74,
+    })
+
+    const restored = loadStudioLayout(memStorage, { width: 1440, height: 900 })
+    assert.deepEqual(restored, saved)
+
+    // Corrupt JSON recovers cleanly
+    map.set(STUDIO_LAYOUT_STORAGE_KEY, '{broken json')
+    assert.deepEqual(loadStudioLayout(memStorage), {
+      ...DEFAULT_STUDIO_LAYOUT,
+      mobileSheetHeightDvh: DEFAULT_MOBILE_SHEET_HEIGHT_DVH,
+    })
+
+    // Throwing storage never crashes save or load
+    const throwingStorage: StorageLike = {
+      getItem: () => {
+        throw new Error('blocked')
+      },
+      setItem: () => {
+        throw new Error('QuotaExceededError')
+      },
+      removeItem: () => {
+        throw new Error('blocked')
+      },
+    }
+    assert.deepEqual(loadStudioLayout(throwingStorage), DEFAULT_STUDIO_LAYOUT)
+    const fallbackSaved = saveStudioLayout(
+      {
+        dockHeightPx: 300,
+        drawerWidthPx: 400,
+        trackHeaderWidthPx: 260,
+        trackRowHeightPx: 100,
+        mobileSheetHeightDvh: 50,
+      },
+      throwingStorage,
+    )
+    assert.equal(fallbackSaved.dockHeightPx, 300)
   })
 })

@@ -77,6 +77,7 @@
   --track-header-width-mobile: 108px;
   --dock-height-desktop: min(46dvh, 430px);
   --drawer-width-desktop: 344px;
+  --mobile-sheet-height: 58dvh;
 
   /* Fixed Z-Index Scale (Modals use native <dialog> Top Layer) */
   --z-clip: 1;

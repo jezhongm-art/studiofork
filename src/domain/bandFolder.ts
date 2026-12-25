@@ -1,4 +1,5 @@
 import type { Project } from '../types/studio.ts'
+import { sanitizeBandId } from './band.ts'
 import { createSeedProjects } from './seedProjects.ts'
 
 export const MAX_FOLDER_NAME_LENGTH = 40 as const
@@ -112,6 +113,7 @@ let canonicalSeedFingerprints: ReadonlyMap<string, string> | null = null
 function projectContentFingerprint(project: Project): string {
   return JSON.stringify({
     title: project.title,
+    bandId: sanitizeBandId(project.bandId) ?? null,
     folderName: sanitizeFolderName(project.folderName) ?? null,
     bpm: project.bpm,
     timeSignature: project.timeSignature,

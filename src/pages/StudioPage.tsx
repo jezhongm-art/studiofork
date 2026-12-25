@@ -1,5 +1,6 @@
 import {
   AlertCircle,
+  ArrowRightToLine,
   ChevronLeft,
   ChevronRight,
   ClipboardPaste,
@@ -15,7 +16,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
   fetchProjectCollab,
@@ -46,6 +47,16 @@ import { useProjects } from '../state/projectsContext.ts'
 import { StudioSessionProvider } from '../state/StudioSessionProvider.tsx'
 import { useStudioSession } from '../state/studioSessionContext.ts'
 import { sanitizeProject } from '../storage/projectStore.ts'
+import {
+  clampDockHeightPx,
+  clampDrawerWidthPx,
+  clampMobileSheetHeightDvh,
+  clampTrackHeaderWidthPx,
+  clampTrackRowHeightPx,
+  loadStudioLayout,
+  saveStudioLayout,
+  type StudioLayoutState,
+} from '../storage/studioLayoutStore.ts'
 import type { Project, TrackKind } from '../types/studio.ts'
 import styles from './StudioPage.module.css'
 
@@ -89,6 +100,7 @@ function StudioWorkspace() {
     pasteCopiedClip,
     splitSelectedClipAtPlayhead,
     nudgeSelectedClip,
+    moveSelectedClipToPlayhead,
     setMobileOverlay,
     openModal,
     closeModal,
@@ -490,8 +502,176 @@ function StudioWorkspace() {
     setNotice(`Songstarter（${sourceLabel}）: ${result.blueprint.summary}`)
   }
 
+  const studioShellRef = useRef<HTMLDivElement>(null)
+  const [studioLayout, setStudioLayout] = useState<StudioLayoutState>(() =>
+    loadStudioLayout(undefined, {
+      width: typeof window !== 'undefined' ? window.innerWidth : undefined,
+      height: typeof window !== 'undefined' ? window.innerHeight : undefined,
+    }),
+  )
+  const studioLayoutRef = useRef(studioLayout)
+
+  const applyStudioLayoutCssVars = useCallback(
+    (nextLayout: StudioLayoutState) => {
+      const el = studioShellRef.current
+      if (!el) return
+      const vw = typeof window !== 'undefined' ? window.innerWidth : undefined
+      const vh = typeof window !== 'undefined' ? window.innerHeight : undefined
+
+      if (nextLayout.dockHeightPx !== null) {
+        const clamped = clampDockHeightPx(nextLayout.dockHeightPx, vh)
+        el.style.setProperty('--dock-height-desktop', `${clamped}px`)
+        el.style.setProperty('--dock-height-custom', `${clamped}px`)
+      } else {
+        el.style.removeProperty('--dock-height-desktop')
+        el.style.removeProperty('--dock-height-custom')
+      }
+
+      if (nextLayout.drawerWidthPx !== null) {
+        const clamped = clampDrawerWidthPx(nextLayout.drawerWidthPx, vw)
+        el.style.setProperty('--drawer-width-desktop', `${clamped}px`)
+      } else {
+        el.style.removeProperty('--drawer-width-desktop')
+      }
+
+      if (nextLayout.trackHeaderWidthPx !== null) {
+        const clamped = clampTrackHeaderWidthPx(nextLayout.trackHeaderWidthPx)
+        el.style.setProperty('--track-header-width-desktop', `${clamped}px`)
+      } else {
+        el.style.removeProperty('--track-header-width-desktop')
+      }
+
+      if (nextLayout.trackRowHeightPx !== null) {
+        const clamped = clampTrackRowHeightPx(nextLayout.trackRowHeightPx)
+        el.style.setProperty('--track-row-height', `${clamped}px`)
+      } else {
+        el.style.removeProperty('--track-row-height')
+      }
+
+      el.style.setProperty(
+        '--mobile-sheet-height',
+        `${clampMobileSheetHeightDvh(nextLayout.mobileSheetHeightDvh)}dvh`,
+      )
+    },
+    [],
+  )
+
+  useEffect(() => {
+    studioLayoutRef.current = studioLayout
+    applyStudioLayoutCssVars(studioLayout)
+  }, [studioLayout, applyStudioLayoutCssVars])
+
+  useEffect(() => {
+    const onResize = () => {
+      applyStudioLayoutCssVars(studioLayoutRef.current)
+    }
+    window.addEventListener('resize', onResize)
+    return () => {
+      window.removeEventListener('resize', onResize)
+    }
+  }, [applyStudioLayoutCssVars])
+
+  const previewDockHeight = useCallback((px: number): number => {
+    const clamped = clampDockHeightPx(px, window.innerHeight)
+    const el = studioShellRef.current
+    if (el) {
+      el.style.setProperty('--dock-height-desktop', `${clamped}px`)
+      el.style.setProperty('--dock-height-custom', `${clamped}px`)
+    }
+    return clamped
+  }, [])
+
+  const commitDockHeight = useCallback((px: number | null) => {
+    const nextValue = px === null ? null : clampDockHeightPx(px, window.innerHeight)
+    setStudioLayout((prev) => {
+      const next = saveStudioLayout(
+        { ...prev, dockHeightPx: nextValue },
+        undefined,
+        { width: window.innerWidth, height: window.innerHeight },
+      )
+      applyStudioLayoutCssVars(next)
+      return next
+    })
+  }, [applyStudioLayoutCssVars])
+
+  const previewDrawerWidth = useCallback((px: number): number => {
+    const clamped = clampDrawerWidthPx(px, window.innerWidth)
+    studioShellRef.current?.style.setProperty('--drawer-width-desktop', `${clamped}px`)
+    return clamped
+  }, [])
+
+  const commitDrawerWidth = useCallback((px: number | null) => {
+    const nextValue = px === null ? null : clampDrawerWidthPx(px, window.innerWidth)
+    setStudioLayout((prev) => {
+      const next = saveStudioLayout(
+        { ...prev, drawerWidthPx: nextValue },
+        undefined,
+        { width: window.innerWidth, height: window.innerHeight },
+      )
+      applyStudioLayoutCssVars(next)
+      return next
+    })
+  }, [applyStudioLayoutCssVars])
+
+  const previewTrackHeaderWidth = useCallback((px: number): number => {
+    const clamped = clampTrackHeaderWidthPx(px)
+    studioShellRef.current?.style.setProperty('--track-header-width-desktop', `${clamped}px`)
+    return clamped
+  }, [])
+
+  const commitTrackHeaderWidth = useCallback((px: number | null) => {
+    const nextValue = px === null ? null : clampTrackHeaderWidthPx(px)
+    setStudioLayout((prev) => {
+      const next = saveStudioLayout(
+        { ...prev, trackHeaderWidthPx: nextValue },
+        undefined,
+        { width: window.innerWidth, height: window.innerHeight },
+      )
+      applyStudioLayoutCssVars(next)
+      return next
+    })
+  }, [applyStudioLayoutCssVars])
+
+  const previewTrackRowHeight = useCallback((px: number): number => {
+    const clamped = clampTrackRowHeightPx(px)
+    studioShellRef.current?.style.setProperty('--track-row-height', `${clamped}px`)
+    return clamped
+  }, [])
+
+  const commitTrackRowHeight = useCallback((px: number | null) => {
+    const nextValue = px === null ? null : clampTrackRowHeightPx(px)
+    setStudioLayout((prev) => {
+      const next = saveStudioLayout(
+        { ...prev, trackRowHeightPx: nextValue },
+        undefined,
+        { width: window.innerWidth, height: window.innerHeight },
+      )
+      applyStudioLayoutCssVars(next)
+      return next
+    })
+  }, [applyStudioLayoutCssVars])
+
+  const previewMobileSheetHeight = useCallback((dvh: number): number => {
+    const clamped = clampMobileSheetHeightDvh(dvh)
+    studioShellRef.current?.style.setProperty('--mobile-sheet-height', `${clamped}dvh`)
+    return clamped
+  }, [])
+
+  const commitMobileSheetHeight = useCallback((dvh: number) => {
+    const nextValue = clampMobileSheetHeightDvh(dvh)
+    setStudioLayout((prev) => {
+      const next = saveStudioLayout(
+        { ...prev, mobileSheetHeightDvh: nextValue },
+        undefined,
+        { width: window.innerWidth, height: window.innerHeight },
+      )
+      applyStudioLayoutCssVars(next)
+      return next
+    })
+  }, [applyStudioLayoutCssVars])
+
   return (
-    <div className={styles.studioShell}>
+    <div ref={studioShellRef} className={styles.studioShell}>
       <TransportBar />
 
       {ui.notice && (
@@ -596,6 +776,17 @@ function StudioWorkspace() {
                   <Scissors size={14} aria-hidden="true" />
                   <span>カット</span>
                 </button>
+                <button
+                  type="button"
+                  className={styles.clipToolBtn}
+                  onClick={() => moveSelectedClipToPlayhead()}
+                  title="選択クリップの先頭を現在の再生位置（プレイヘッド）へ合わせる"
+                  aria-label="選択クリップを再生位置へ移動"
+                  data-testid="clip-move-to-playhead-btn"
+                >
+                  <ArrowRightToLine size={14} aria-hidden="true" />
+                  <span>再生位置へ移動</span>
+                </button>
                 <div className={styles.clipNudgeGroup} role="group" aria-label="クリップを1拍移動">
                   <button
                     type="button"
@@ -671,10 +862,31 @@ function StudioWorkspace() {
 
       <main className={styles.workspace}>
         <div className={styles.mainArea}>
-          <TimelineGrid />
-          <RightDrawer />
+          <TimelineGrid
+            trackHeaderWidthPx={studioLayout.trackHeaderWidthPx}
+            trackRowHeightPx={studioLayout.trackRowHeightPx}
+            onPreviewTrackHeaderWidth={previewTrackHeaderWidth}
+            onCommitTrackHeaderWidth={commitTrackHeaderWidth}
+            onPreviewTrackRowHeight={previewTrackRowHeight}
+            onCommitTrackRowHeight={commitTrackRowHeight}
+          />
+          <RightDrawer
+            drawerWidthPx={studioLayout.drawerWidthPx}
+            mobileSheetHeightDvh={studioLayout.mobileSheetHeightDvh}
+            onPreviewDrawerWidth={previewDrawerWidth}
+            onCommitDrawerWidth={commitDrawerWidth}
+            onPreviewMobileSheetHeight={previewMobileSheetHeight}
+            onCommitMobileSheetHeight={commitMobileSheetHeight}
+          />
         </div>
-        <BottomDock />
+        <BottomDock
+          dockHeightPx={studioLayout.dockHeightPx}
+          mobileSheetHeightDvh={studioLayout.mobileSheetHeightDvh}
+          onPreviewDockHeight={previewDockHeight}
+          onCommitDockHeight={commitDockHeight}
+          onPreviewMobileSheetHeight={previewMobileSheetHeight}
+          onCommitMobileSheetHeight={commitMobileSheetHeight}
+        />
       </main>
 
       <TrackDetailSheet />
@@ -820,7 +1032,7 @@ function StudioWorkspace() {
             </div>
             <div className={styles.shortcutRow}>
               <dt className={styles.shortcutKeys}><kbd>Shift</kbd> + ドラッグ</dt>
-              <dd className={styles.shortcutDesc}>ルーラー・クリップ移動時のスナップを解除</dd>
+              <dd className={styles.shortcutDesc}>クリップ移動のマグネット吸着・ルーラースナップを解除</dd>
             </div>
             <div className={styles.shortcutRow}>
               <dt className={styles.shortcutKeys}>ルーラーダブルクリック</dt>
@@ -992,6 +1204,7 @@ export function StudioPage() {
               onClick={() => {
                 const forked = forkProjectObject({
                   ...publicProject,
+                  bandId: undefined,
                   folderName: undefined,
                 })
                 navigate(`/studio/${forked.id}`)

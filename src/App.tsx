@@ -13,6 +13,9 @@ const StudioPage = lazy(() =>
 const InvitePage = lazy(() =>
   import('./pages/InvitePage.tsx').then((m) => ({ default: m.InvitePage })),
 )
+const BandInvitePage = lazy(() =>
+  import('./pages/BandInvitePage.tsx').then((m) => ({ default: m.BandInvitePage })),
+)
 
 function RouteLoadingFallback() {
   return (
@@ -50,7 +53,7 @@ function NotFoundPage() {
         ページが見つかりません
       </h1>
       <p style={{ margin: 0, color: 'var(--text-secondary)', fontSize: 'var(--text-sm)' }}>
-        URL を確認するか、ホームまたはマイプロジェクトから移動してください。
+        URL を確認するか、バンド管理またはマイプロジェクトから移動してください。
       </p>
       <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
         <Link
@@ -66,7 +69,7 @@ function NotFoundPage() {
             fontSize: 'var(--text-sm)',
           }}
         >
-          ホームへ戻る
+          バンド管理へ戻る
         </Link>
         <Link
           to="/projects"
@@ -111,6 +114,14 @@ export default function App() {
                   element={
                     <Suspense fallback={<RouteLoadingFallback />}>
                       <InvitePage />
+                    </Suspense>
+                  }
+                />
+                <Route
+                  path="/band-invite/:token"
+                  element={
+                    <Suspense fallback={<RouteLoadingFallback />}>
+                      <BandInvitePage />
                     </Suspense>
                   }
                 />

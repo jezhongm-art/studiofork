@@ -1,12 +1,19 @@
 import {
   MAX_PROJECT_TICKS,
   MIN_CLIP_TICKS,
+  PPQ,
   type Clip,
   type MidiNote,
   type StepPattern,
   type Tick,
+  type TimeSignature,
 } from '../types/studio.ts'
-import { clampBpm, getEffectiveClipDurationTicks, ticksToSeconds } from './timebase.ts'
+import {
+  clampBpm,
+  getEffectiveClipDurationTicks,
+  getTicksPerBeat,
+  ticksToSeconds,
+} from './timebase.ts'
 
 function cloneStepPattern(pattern: StepPattern): StepPattern {
   return {
@@ -276,5 +283,167 @@ export function cloneClipForPaste(
       : {}),
     ...(sourceClip.recordedBpm !== undefined ? { recordedBpm: sourceClip.recordedBpm } : {}),
     ...(sourceClip.sourceBpm !== undefined ? { sourceBpm: sourceClip.sourceBpm } : {}),
+  }
+}
+
+export interface SiblingClipRange {
+  readonly startTick: Tick
+  readonly endTick: Tick
+}
+
+export type MagneticSnapKind = 'none' | 'playhead' | 'clip-edge' | 'grid'
+
+export interface MagneticDragOptions {
+  readonly rawTick: Tick
+  readonly effectiveDurationTicks: Tick
+  readonly pxPerBeat: number
+  readonly playheadTick: Tick
+  readonly siblingClips: readonly SiblingClipRange[]
+  readonly timeSignature?: TimeSignature
+  readonly magneticEnabled: boolean
+}
+
+export interface MagneticDragResult {
+  readonly tick: Tick
+  readonly snappedKind: MagneticSnapKind
+  readonly guideTick: Tick | null
+}
+
+const MAGNET_PLAYHEAD_THRESHOLD_PX = 10
+const MAGNET_CLIP_EDGE_THRESHOLD_PX = 8
+const MAGNET_GRID_THRESHOLD_PX = 5
+
+/**
+ * Compute pixel-precise clip drag target tick with prioritized light magnetic snapping:
+ * 1) Playhead (±10px, left or right clip edge)
+ * 2) Same-track sibling clip edges (±8px, abutting or aligned)
+ * 3) Bar / beat grid (±5px)
+ * Outside magnetic thresholds or when magneticEnabled === false, returns unclamped-to-grid raw tick.
+ */
+export function computeMagneticDragTick(options: MagneticDragOptions): MagneticDragResult {
+  const effectiveDuration =
+    Number.isFinite(options.effectiveDurationTicks) && options.effectiveDurationTicks > 0
+      ? Math.floor(options.effectiveDurationTicks)
+      : 0
+  const maxStart = Math.max(0, MAX_PROJECT_TICKS - effectiveDuration)
+  const clampedRaw = Number.isFinite(options.rawTick)
+    ? Math.min(maxStart, Math.max(0, Math.round(options.rawTick)))
+    : 0
+
+  if (
+    !options.magneticEnabled ||
+    !Number.isFinite(options.pxPerBeat) ||
+    options.pxPerBeat <= 0
+  ) {
+    return {
+      tick: clampedRaw,
+      snappedKind: 'none',
+      guideTick: null,
+    }
+  }
+
+  const ticksPerPx = PPQ / options.pxPerBeat
+
+  // Priority 1: Playhead (±10px) — snap clip left edge or right edge to playheadTick
+  if (Number.isFinite(options.playheadTick)) {
+    const playheadTol = MAGNET_PLAYHEAD_THRESHOLD_PX * ticksPerPx
+    const safePlayhead = Math.min(MAX_PROJECT_TICKS, Math.max(0, Math.round(options.playheadTick)))
+    let bestPlayheadStart: Tick | null = null
+    let bestPlayheadDist = Infinity
+
+    if (safePlayhead >= 0 && safePlayhead <= maxStart) {
+      const distLeft = Math.abs(clampedRaw - safePlayhead)
+      if (distLeft <= playheadTol && distLeft < bestPlayheadDist) {
+        bestPlayheadDist = distLeft
+        bestPlayheadStart = safePlayhead
+      }
+    }
+
+    const rightAlignStart = safePlayhead - effectiveDuration
+    if (effectiveDuration > 0 && rightAlignStart >= 0 && rightAlignStart <= maxStart) {
+      const distRight = Math.abs(clampedRaw - rightAlignStart)
+      if (distRight <= playheadTol && distRight < bestPlayheadDist) {
+        bestPlayheadDist = distRight
+        bestPlayheadStart = rightAlignStart
+      }
+    }
+
+    if (bestPlayheadStart !== null) {
+      return {
+        tick: bestPlayheadStart,
+        snappedKind: 'playhead',
+        guideTick: safePlayhead,
+      }
+    }
+  }
+
+  // Priority 2: Same-track sibling clip edges (±8px)
+  if (options.siblingClips.length > 0) {
+    const clipEdgeTol = MAGNET_CLIP_EDGE_THRESHOLD_PX * ticksPerPx
+    let bestSiblingStart: Tick | null = null
+    let bestSiblingGuide: Tick | null = null
+    let bestSiblingDist = Infinity
+
+    for (const sibling of options.siblingClips) {
+      if (!Number.isFinite(sibling.startTick) || !Number.isFinite(sibling.endTick)) {
+        continue
+      }
+      const sibStart = Math.max(0, Math.round(sibling.startTick))
+      const sibEnd = Math.max(sibStart, Math.round(sibling.endTick))
+
+      const candidates: readonly { readonly start: Tick; readonly guide: Tick }[] = [
+        // Our left edge abuts sibling's right edge
+        { start: sibEnd, guide: sibEnd },
+        // Our right edge abuts sibling's left edge
+        { start: sibStart - effectiveDuration, guide: sibStart },
+        // Our left edge aligns with sibling's left edge
+        { start: sibStart, guide: sibStart },
+        // Our right edge aligns with sibling's right edge
+        { start: sibEnd - effectiveDuration, guide: sibEnd },
+      ]
+
+      for (const candidate of candidates) {
+        if (candidate.start < 0 || candidate.start > maxStart) {
+          continue
+        }
+        const dist = Math.abs(clampedRaw - candidate.start)
+        if (dist <= clipEdgeTol && dist < bestSiblingDist) {
+          bestSiblingDist = dist
+          bestSiblingStart = candidate.start
+          bestSiblingGuide = candidate.guide
+        }
+      }
+    }
+
+    if (bestSiblingStart !== null && bestSiblingGuide !== null) {
+      return {
+        tick: bestSiblingStart,
+        snappedKind: 'clip-edge',
+        guideTick: bestSiblingGuide,
+      }
+    }
+  }
+
+  // Priority 3: Bar / beat grid (±5px) — bar lines are multiples of ticksPerBeat
+  const ticksPerBeat = getTicksPerBeat(options.timeSignature)
+  if (ticksPerBeat > 0) {
+    const gridTol = MAGNET_GRID_THRESHOLD_PX * ticksPerPx
+    const nearestBeat = Math.round(clampedRaw / ticksPerBeat) * ticksPerBeat
+    if (nearestBeat >= 0 && nearestBeat <= maxStart) {
+      const distGrid = Math.abs(clampedRaw - nearestBeat)
+      if (distGrid <= gridTol) {
+        return {
+          tick: nearestBeat,
+          snappedKind: 'grid',
+          guideTick: nearestBeat,
+        }
+      }
+    }
+  }
+
+  return {
+    tick: clampedRaw,
+    snappedKind: 'none',
+    guideTick: null,
   }
 }

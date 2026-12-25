@@ -4,12 +4,11 @@ import {
   CloudOff,
   FolderKanban,
   HardDrive,
-  Home,
   LogIn,
   LogOut,
-  Plus,
   RefreshCw,
   Sliders,
+  Users,
   WifiOff,
   X,
 } from 'lucide-react'
@@ -79,11 +78,6 @@ export function AppShell() {
     navigate(`/studio/${created.id}`)
   }
 
-  const handleQuickCreate = () => {
-    const created = createProject()
-    navigate(`/studio/${created.id}`)
-  }
-
   return (
     <div className={isStudioRoute ? styles.shellStudio : styles.shell}>
       {storageNotice && (
@@ -144,8 +138,8 @@ export function AppShell() {
                 `${styles.navLink} ${isActive ? styles.navLinkActive : ''}`
               }
             >
-              <Home size={16} aria-hidden="true" />
-              ホーム
+              <Users size={16} aria-hidden="true" />
+              バンド管理
             </NavLink>
             <NavLink
               to="/projects"
@@ -243,8 +237,8 @@ export function AppShell() {
               `${styles.mobileNavItem} ${isActive ? styles.mobileNavItemActive : ''}`
             }
           >
-            <Home size={18} aria-hidden="true" />
-            <span>ホーム</span>
+            <Users size={18} aria-hidden="true" />
+            <span>バンド管理</span>
           </NavLink>
           <NavLink
             to="/projects"
@@ -253,16 +247,8 @@ export function AppShell() {
             }
           >
             <FolderKanban size={18} aria-hidden="true" />
-            <span>プロジェクト</span>
+            <span>マイプロジェクト</span>
           </NavLink>
-          <button
-            type="button"
-            className={styles.mobileNavItem}
-            onClick={handleQuickCreate}
-          >
-            <Plus size={18} aria-hidden="true" />
-            <span>新規作成</span>
-          </button>
         </nav>
       )}
 

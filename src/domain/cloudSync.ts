@@ -12,9 +12,11 @@ export interface CloudProjectRecord {
   readonly isPublic: boolean
   readonly allowFork: boolean
   readonly version: number
+  readonly bandId?: string
   readonly payload: unknown
   readonly ownerUsername?: string
   readonly role?: 'owner' | 'editor'
+  readonly accessSource?: 'owner' | 'collaborator' | 'band'
   readonly collaboratorCount?: number
 }
 

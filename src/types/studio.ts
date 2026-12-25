@@ -320,6 +320,7 @@ export interface ProjectMasteringSettings {
 export interface Project {
   readonly id: string
   readonly title: string
+  readonly bandId?: string
   readonly folderName?: string
   readonly bpm: number // 40 .. 240
   readonly timeSignature: TimeSignature

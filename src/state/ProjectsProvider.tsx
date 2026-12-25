@@ -8,6 +8,7 @@ import {
   useState,
   type ReactNode,
 } from 'react'
+import { sanitizeBandId } from '../domain/band.ts'
 import { sanitizeFolderName } from '../domain/bandFolder.ts'
 import { forkProject } from '../domain/fork.ts'
 import type { TrackFxPatch } from '../domain/fx.ts'
@@ -217,12 +218,14 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
       initialTrackKind: TrackKind = 'audio',
       initialTrackName?: string,
       folderName?: string,
+      bandId?: string,
     ): Project => {
       const now = Date.now()
       const projectId = createId()
       const trackId = createId()
       const base = createBlankProject(projectId, trackId, now)
       const cleanFolder = sanitizeFolderName(folderName)
+      const cleanBandId = cleanFolder ? sanitizeBandId(bandId) : undefined
       const withTracks: Project =
         initialTrackKind === 'audio' && !initialTrackName
           ? base
@@ -241,9 +244,11 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
                 ),
               ],
             }
-      const project: Project = cleanFolder
-        ? { ...withTracks, folderName: cleanFolder }
-        : withTracks
+      const project: Project = {
+        ...withTracks,
+        ...(cleanBandId ? { bandId: cleanBandId } : {}),
+        ...(cleanFolder ? { folderName: cleanFolder } : {}),
+      }
       dispatch({ type: 'UPSERT_PROJECT', project })
       return project
     },
@@ -308,6 +313,20 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
       dispatch({
         type: 'SET_PROJECT_FOLDER',
         projectId,
+        folderName,
+        now: Date.now(),
+      })
+    },
+    [],
+  )
+
+  const setProjectBand = useCallback(
+    (projectId: string, bandId: string | undefined, folderName: string | undefined) => {
+      if (readOnlyRef.current) return
+      dispatch({
+        type: 'SET_PROJECT_FOLDER',
+        projectId,
+        bandId,
         folderName,
         now: Date.now(),
       })
@@ -775,11 +794,14 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
   )
 
   const createProjectFromSongstarter = useCallback(
-    (project: Project, folderName?: string): Project => {
+    (project: Project, folderName?: string, bandId?: string): Project => {
       const cleanFolder = sanitizeFolderName(folderName ?? project.folderName)
-      const normalized: Project = cleanFolder
-        ? { ...project, folderName: cleanFolder }
-        : project
+      const cleanBandId = cleanFolder ? sanitizeBandId(bandId ?? project.bandId) : undefined
+      const normalized: Project = {
+        ...project,
+        ...(cleanBandId ? { bandId: cleanBandId } : {}),
+        ...(cleanFolder ? { folderName: cleanFolder } : {}),
+      }
       dispatch({
         type: 'CREATE_PROJECT_FROM_SONGSTARTER',
         project: normalized,
@@ -817,6 +839,7 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
       resetSeedDemos,
       deleteProject,
       setProjectFolder,
+      setProjectBand,
       renameProject,
       addTrack,
       deleteTrack,
@@ -870,6 +893,7 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
       resetSeedDemos,
       deleteProject,
       setProjectFolder,
+      setProjectBand,
       renameProject,
       addTrack,
       deleteTrack,

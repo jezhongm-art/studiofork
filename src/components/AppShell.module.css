@@ -422,7 +422,7 @@
     bottom: 0;
     z-index: var(--z-sticky-header);
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(2, 1fr);
     min-height: var(--mobile-nav-height);
     padding-bottom: env(safe-area-inset-bottom, 0px);
     background-color: var(--bg-panel);

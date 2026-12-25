@@ -81,6 +81,7 @@ export interface StudioSessionContextValue {
   readonly pasteCopiedClip: () => boolean
   readonly splitSelectedClipAtPlayhead: () => boolean
   readonly nudgeSelectedClip: (deltaTicks: number) => boolean
+  readonly moveSelectedClipToPlayhead: () => boolean
   readonly setPxPerBeat: (pxPerBeat: number) => void
   readonly toggleDock: (tab?: DockTab) => void
   readonly setActiveDockTab: (tab: DockTab) => void

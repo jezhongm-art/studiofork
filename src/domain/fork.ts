@@ -7,6 +7,7 @@ import type {
   Track,
   TrackAutomation,
 } from '../types/studio.ts'
+import { sanitizeBandId } from './band.ts'
 import { sanitizeFolderName } from './bandFolder.ts'
 import { createId } from './uuid.ts'
 
@@ -106,10 +107,12 @@ function cloneTrack(track: Track): Track {
  * Non-destructive project fork: re-issues Project/Track/Clip IDs while sharing immutable assetId references.
  */
 export function forkProject(source: Project, now: number): Project {
+  const bandId = sanitizeBandId(source.bandId)
   const folderName = sanitizeFolderName(source.folderName)
   return {
     id: createId(),
     title: `${source.title} (Fork)`,
+    ...(bandId ? { bandId } : {}),
     ...(folderName ? { folderName } : {}),
     bpm: source.bpm,
     timeSignature: {

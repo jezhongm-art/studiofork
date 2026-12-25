@@ -258,6 +258,9 @@
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
 }
+.historyLabel {
+  display: none;
+}
 .loopRangeControl {
   display: inline-flex;
   align-items: center;
@@ -445,7 +448,30 @@
     padding: 0;
     border: 0;
     background: transparent;
-    gap: 2px;
+    gap: 4px;
+  }
+  .bar .historyBtn {
+    width: auto;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0 10px;
+    gap: 5px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-default);
+    color: var(--text-primary);
+    font-size: var(--text-xs);
+    font-weight: 600;
+  }
+  .bar .historyBtn:disabled {
+    opacity: 0.35;
+    border-color: var(--border-subtle);
+    color: var(--text-muted);
+    cursor: not-allowed;
+  }
+  .historyLabel {
+    display: inline;
+    line-height: 1;
+    white-space: nowrap;
   }
   .loopRangeControl {
     padding: 3px 6px;

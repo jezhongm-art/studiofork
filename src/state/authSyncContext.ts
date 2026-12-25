@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react'
 import type { CloudUser } from '../cloud/cloudClient.ts'
+import type { BandSummary } from '../domain/band.ts'
 import type { ProjectConflictState, ProjectRole } from '../domain/collab.ts'
 import type { Project } from '../types/studio.ts'
 
@@ -18,9 +19,13 @@ export interface AuthSyncContextValue {
   readonly sharingByProjectId: Readonly<Record<string, ProjectSharingState>>
   readonly remoteVersionByProjectId: Readonly<Record<string, number>>
   readonly roleByProjectId: Readonly<Record<string, ProjectRole>>
+  readonly accessSourceByProjectId: Readonly<Record<string, 'owner' | 'collaborator' | 'band'>>
   readonly collaboratorCountByProjectId: Readonly<Record<string, number>>
   readonly ownerUsernameByProjectId: Readonly<Record<string, string>>
   readonly conflictByProjectId: Readonly<Record<string, ProjectConflictState<Project>>>
+  readonly bands: readonly BandSummary[]
+  readonly bandsLoading: boolean
+  readonly refreshBands: () => Promise<readonly BandSummary[]>
   readonly authModalOpen: boolean
   readonly openAuthModal: () => void
   readonly closeAuthModal: () => void

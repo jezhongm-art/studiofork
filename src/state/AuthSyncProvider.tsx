@@ -12,6 +12,7 @@ import {
   deleteCloudProject,
   downloadRecordingAsset,
   fetchMe,
+  listBands,
   listCloudProjects,
   loginAccount,
   logoutAccount,
@@ -22,6 +23,7 @@ import {
   type CloudUser,
   type PutProjectResponse,
 } from '../cloud/cloudClient.ts'
+import type { BandSummary } from '../domain/band.ts'
 import { mergeCloudProjects } from '../domain/cloudSync.ts'
 import type { ProjectConflictState, ProjectRole } from '../domain/collab.ts'
 import { collectReferencedAssetIds, REC_ASSET_PREFIX } from '../storage/assetGc.ts'
@@ -151,6 +153,9 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
     Record<string, number>
   >({})
   const [roleByProjectId, setRoleByProjectId] = useState<Record<string, ProjectRole>>({})
+  const [accessSourceByProjectId, setAccessSourceByProjectId] = useState<
+    Record<string, 'owner' | 'collaborator' | 'band'>
+  >({})
   const [collaboratorCountByProjectId, setCollaboratorCountByProjectId] = useState<
     Record<string, number>
   >({})
@@ -160,6 +165,8 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
   const [conflictByProjectId, setConflictByProjectId] = useState<
     Record<string, ProjectConflictState<Project>>
   >({})
+  const [bands, setBands] = useState<readonly BandSummary[]>([])
+  const [bandsLoading, setBandsLoading] = useState(false)
   const [authModalOpen, setAuthModalOpen] = useState(false)
   const [publicViewingActive, setPublicViewingActiveState] = useState(false)
 
@@ -167,7 +174,9 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
   const userRef = useRef(user)
   const remoteVersionRef = useRef(remoteVersionByProjectId)
   const roleRef = useRef(roleByProjectId)
+  const accessSourceRef = useRef(accessSourceByProjectId)
   const conflictRef = useRef(conflictByProjectId)
+  const bandsRef = useRef(bands)
   const syncInFlightRef = useRef(false)
   const lastSyncedUpdatedAtRef = useRef<Map<string, number>>(new Map())
   const uploadedAssetIdsRef = useRef<Set<string>>(new Set())
@@ -177,8 +186,18 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
     userRef.current = user
     remoteVersionRef.current = remoteVersionByProjectId
     roleRef.current = roleByProjectId
+    accessSourceRef.current = accessSourceByProjectId
     conflictRef.current = conflictByProjectId
-  }, [projects, user, remoteVersionByProjectId, roleByProjectId, conflictByProjectId])
+    bandsRef.current = bands
+  }, [
+    projects,
+    user,
+    remoteVersionByProjectId,
+    roleByProjectId,
+    accessSourceByProjectId,
+    conflictByProjectId,
+    bands,
+  ])
 
   // Check session on startup (offline-first: never crash on 404 or network failure)
   useEffect(() => {
@@ -295,6 +314,23 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
     [applyPushedSuccess, uploadProjectRecordings],
   )
 
+  const refreshBands = useCallback(async (): Promise<readonly BandSummary[]> => {
+    if (!userRef.current || !isBrowserOnline()) {
+      return bandsRef.current
+    }
+    setBandsLoading(true)
+    try {
+      const fetched = await listBands()
+      setBands(fetched)
+      bandsRef.current = fetched
+      return fetched
+    } catch {
+      return bandsRef.current
+    } finally {
+      setBandsLoading(false)
+    }
+  }, [])
+
   const syncNow = useCallback(async (): Promise<void> => {
     if (!userRef.current || syncInFlightRef.current) {
       return
@@ -326,7 +362,12 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
       }
       const pendingSet = new Set(remainingPending)
 
-      const fetchedRemoteProjects = await listCloudProjects()
+      const [fetchedRemoteProjects, fetchedBands] = await Promise.all([
+        listCloudProjects(),
+        listBands().catch(() => bandsRef.current),
+      ])
+      setBands(fetchedBands)
+      bandsRef.current = fetchedBands
       const remoteProjects =
         pendingSet.size > 0
           ? fetchedRemoteProjects.filter((remote) => !pendingSet.has(remote.id))
@@ -334,6 +375,7 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
       const nextSharing: Record<string, ProjectSharingState> = {}
       const nextVersions: Record<string, number> = {}
       const nextRoles: Record<string, ProjectRole> = {}
+      const nextAccessSources: Record<string, 'owner' | 'collaborator' | 'band'> = {}
       const nextCollabCounts: Record<string, number> = {}
       const nextOwners: Record<string, string> = {}
 
@@ -344,6 +386,8 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
         }
         nextVersions[remote.id] = remote.version
         nextRoles[remote.id] = remote.role === 'editor' ? 'editor' : 'owner'
+        nextAccessSources[remote.id] =
+          remote.accessSource ?? (remote.role === 'editor' ? 'collaborator' : 'owner')
         nextCollabCounts[remote.id] = remote.collaboratorCount ?? 0
         if (remote.ownerUsername) {
           nextOwners[remote.id] = remote.ownerUsername
@@ -353,6 +397,8 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
       setRemoteVersionByProjectId(nextVersions)
       remoteVersionRef.current = nextVersions
       setRoleByProjectId(nextRoles)
+      setAccessSourceByProjectId(nextAccessSources)
+      accessSourceRef.current = nextAccessSources
       setCollaboratorCountByProjectId(nextCollabCounts)
       setOwnerUsernameByProjectId(nextOwners)
 
@@ -555,9 +601,12 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
     setSharingByProjectId({})
     setRemoteVersionByProjectId({})
     setRoleByProjectId({})
+    setAccessSourceByProjectId({})
     setCollaboratorCountByProjectId({})
     setOwnerUsernameByProjectId({})
     setConflictByProjectId({})
+    setBands([])
+    bandsRef.current = []
     setSyncStatus('local')
     setSyncError(null)
   }, [])
@@ -692,6 +741,11 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
       roleRef.current = next
       return next
     })
+    setAccessSourceByProjectId((prev) => {
+      const next = omitKey(prev, projectId)
+      accessSourceRef.current = next
+      return next
+    })
     setCollaboratorCountByProjectId((prev) => omitKey(prev, projectId))
     setOwnerUsernameByProjectId((prev) => omitKey(prev, projectId))
     setConflictByProjectId((prev) => {
@@ -713,6 +767,13 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
 
       const currentUser = userRef.current
       if (currentUser && roleRef.current[projectId] === 'editor') {
+        if (accessSourceRef.current[projectId] === 'band') {
+          return {
+            ok: false,
+            error:
+              'バンド共有中の曲は個別に退出・削除できません。バンド管理画面からバンドを退出してください。',
+          }
+        }
         if (!isBrowserOnline()) {
           return { ok: false, error: 'オフライン中はコラボプロジェクトから退出できません。' }
         }
@@ -767,9 +828,13 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
       sharingByProjectId,
       remoteVersionByProjectId,
       roleByProjectId,
+      accessSourceByProjectId,
       collaboratorCountByProjectId,
       ownerUsernameByProjectId,
       conflictByProjectId,
+      bands,
+      bandsLoading,
+      refreshBands,
       authModalOpen,
       openAuthModal,
       closeAuthModal,
@@ -791,9 +856,13 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
       sharingByProjectId,
       remoteVersionByProjectId,
       roleByProjectId,
+      accessSourceByProjectId,
       collaboratorCountByProjectId,
       ownerUsernameByProjectId,
       conflictByProjectId,
+      bands,
+      bandsLoading,
+      refreshBands,
       authModalOpen,
       openAuthModal,
       closeAuthModal,

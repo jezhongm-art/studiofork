@@ -4,6 +4,12 @@ import {
   type SongstarterBlueprint,
   type SongstarterRequest,
 } from '../domain/aiSongstarter.ts'
+import type {
+  BandInviteCreated,
+  BandInvitePreview,
+  BandRole,
+  BandSummary,
+} from '../domain/band.ts'
 import {
   DEFAULT_CLOUD_CHUNK_BYTES,
   sliceBlobToChunkRanges,
@@ -84,7 +90,7 @@ async function parseErrorMessage(response: Response): Promise<string> {
 async function apiJson<T>(
   path: string,
   options?: {
-    readonly method?: 'GET' | 'POST' | 'PUT' | 'DELETE'
+    readonly method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
     readonly body?: unknown
   },
 ): Promise<T> {
@@ -151,6 +157,89 @@ export async function loginAccount(
 
 export async function logoutAccount(): Promise<void> {
   await apiJson<{ ok: boolean }>('/api/auth/logout', { method: 'POST' })
+}
+
+export async function listBands(): Promise<readonly BandSummary[]> {
+  const data = await apiJson<{ bands?: BandSummary[] }>('/api/bands')
+  return data.bands ?? []
+}
+
+export async function createBand(
+  name: string,
+  description: string = '',
+): Promise<BandSummary> {
+  const data = await apiJson<{ band: BandSummary }>('/api/bands', {
+    method: 'POST',
+    body: { name, description },
+  })
+  return data.band
+}
+
+export async function updateBand(
+  bandId: string,
+  patch: { readonly name?: string; readonly description?: string },
+): Promise<BandSummary> {
+  const data = await apiJson<{ band: BandSummary }>(
+    `/api/bands/${encodeURIComponent(bandId)}`,
+    {
+      method: 'PATCH',
+      body: patch,
+    },
+  )
+  return data.band
+}
+
+export async function deleteBand(bandId: string): Promise<void> {
+  await apiJson<{ ok: boolean }>(`/api/bands/${encodeURIComponent(bandId)}`, {
+    method: 'DELETE',
+  })
+}
+
+export async function createBandInvite(bandId: string): Promise<BandInviteCreated> {
+  return apiJson<BandInviteCreated>(
+    `/api/bands/${encodeURIComponent(bandId)}/invites`,
+    { method: 'POST' },
+  )
+}
+
+export async function fetchBandInvitePreview(
+  token: string,
+): Promise<BandInvitePreview | null> {
+  const response = await fetch(`/api/band-invites/${encodeURIComponent(token)}`, {
+    method: 'GET',
+    credentials: 'same-origin',
+  })
+  if (response.status === 404 || response.status === 400) {
+    return null
+  }
+  if (!response.ok) {
+    throw new CloudApiError(response.status, await parseErrorMessage(response))
+  }
+  const contentType = response.headers.get('Content-Type') ?? ''
+  if (!contentType.includes('application/json')) {
+    return null
+  }
+  const data = (await response.json()) as { invite?: BandInvitePreview }
+  return data.invite ?? null
+}
+
+export async function acceptBandInvite(token: string): Promise<{
+  readonly ok: boolean
+  readonly bandId: string
+  readonly bandName: string
+  readonly role: BandRole
+  readonly alreadyMember?: boolean
+}> {
+  return apiJson(`/api/band-invites/${encodeURIComponent(token)}/accept`, {
+    method: 'POST',
+  })
+}
+
+export async function removeBandMember(bandId: string, userId: string): Promise<void> {
+  await apiJson<{ ok: boolean }>(
+    `/api/bands/${encodeURIComponent(bandId)}/members/${encodeURIComponent(userId)}`,
+    { method: 'DELETE' },
+  )
 }
 
 export async function listCloudProjects(): Promise<readonly CloudProjectRecord[]> {

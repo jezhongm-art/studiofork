@@ -31,6 +31,7 @@ export interface ProjectsContextValue {
     initialTrackKind?: TrackKind,
     initialTrackName?: string,
     folderName?: string,
+    bandId?: string,
   ) => Project
   readonly forkExistingProject: (sourceProjectId: string) => Project | null
   readonly forkProjectObject: (source: Project) => Project
@@ -38,6 +39,11 @@ export interface ProjectsContextValue {
   readonly resetSeedDemos: () => void
   readonly deleteProject: (projectId: string) => boolean
   readonly setProjectFolder: (projectId: string, folderName: string | undefined) => void
+  readonly setProjectBand: (
+    projectId: string,
+    bandId: string | undefined,
+    folderName: string | undefined,
+  ) => void
   readonly renameProject: (projectId: string, title: string) => void
   readonly addTrack: (projectId: string, kind: TrackKind, name?: string) => Track | null
   readonly deleteTrack: (projectId: string, trackId: string) => void
@@ -158,6 +164,7 @@ export interface ProjectsContextValue {
   readonly createProjectFromSongstarter: (
     project: Project,
     folderName?: string,
+    bandId?: string,
   ) => Project
   readonly setProjectMastering: (
     projectId: string,

@@ -1613,6 +1613,31 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
     [resolvedUi.selectedClipId, transport, moveClip],
   )
 
+  const moveSelectedClipToPlayhead = useCallback((): boolean => {
+    const targetClipId = resolvedUi.selectedClipId
+    if (!targetClipId || isReadOnlyRef.current || transport.getSnapshot().isInputLocked) {
+      return false
+    }
+    const currentProject = projectRef.current
+    const playheadTick = transport.getCurrentTick()
+    for (const track of currentProject.tracks) {
+      const clip = track.clips.find((c) => c.id === targetClipId)
+      if (clip) {
+        const moved = moveClipToTick(clip, playheadTick, currentProject.bpm)
+        if (moved.startTick !== clip.startTick) {
+          moveClip(currentProject.id, track.id, clip.id, moved.startTick)
+          setUi((prev) => ({
+            ...prev,
+            notice: `「${clip.name}」を再生位置（${ticksToBarBeatTick(moved.startTick, currentProject.timeSignature)}）へ移動しました。`,
+          }))
+          return true
+        }
+        return false
+      }
+    }
+    return false
+  }, [resolvedUi.selectedClipId, transport, moveClip])
+
   const setPxPerBeat = useCallback((nextPx: number) => {
     const clamped = Math.min(MAX_PX_PER_BEAT, Math.max(MIN_PX_PER_BEAT, Math.round(nextPx)))
     setUi((prev) => (prev.pxPerBeat === clamped ? prev : { ...prev, pxPerBeat: clamped }))
@@ -1845,6 +1870,7 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       pasteCopiedClip,
       splitSelectedClipAtPlayhead,
       nudgeSelectedClip,
+      moveSelectedClipToPlayhead,
       setPxPerBeat,
       toggleDock,
       setActiveDockTab,
@@ -1908,6 +1934,7 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       pasteCopiedClip,
       splitSelectedClipAtPlayhead,
       nudgeSelectedClip,
+      moveSelectedClipToPlayhead,
       setPxPerBeat,
       toggleDock,
       setActiveDockTab,

@@ -70,7 +70,7 @@ export function TransportBar() {
     setBpm,
     setTimeSignature,
     setLoop,
-    setProjectFolder,
+    setProjectBand,
     renameProject,
     undoProject,
     redoProject,
@@ -79,7 +79,8 @@ export function TransportBar() {
     isReadOnly,
   } = useProjects()
   const { savedFolders } = useBandFolders()
-  const { user, syncStatus, syncError, openAuthModal, syncNow } = useAuthSync()
+  const { user, syncStatus, syncError, roleByProjectId, bands, openAuthModal, syncNow } =
+    useAuthSync()
   const {
     project,
     transport,
@@ -111,10 +112,26 @@ export function TransportBar() {
   const [loopStartDraft, setLoopStartDraft] = useState<string | null>(null)
   const [loopEndDraft, setLoopEndDraft] = useState<string | null>(null)
 
-  const bandFolders = useMemo(
-    () => collectBandFolders(Object.values(projects), savedFolders),
-    [projects, savedFolders],
+  const cloudBandById = useMemo(
+    () => new Map(bands.map((b) => [b.id, b])),
+    [bands],
   )
+  const cloudBandByName = useMemo(
+    () => new Map(bands.map((b) => [b.name, b])),
+    [bands],
+  )
+  const bandFolders = useMemo(
+    () =>
+      collectBandFolders(Object.values(projects), [
+        ...savedFolders,
+        ...bands.map((b) => b.name),
+      ]),
+    [projects, savedFolders, bands],
+  )
+  const resolvedProjectBandName = project.bandId
+    ? cloudBandById.get(project.bandId)?.name ?? project.folderName ?? ''
+    : project.folderName ?? ''
+  const isSharedEditor = Boolean(user && roleByProjectId[project.id] === 'editor')
   const canEditProjectMeta = !isReadOnly && Boolean(projects[project.id])
 
   const commitTitle = (raw: string) => {
@@ -376,16 +393,26 @@ export function TransportBar() {
             </div>
             <div className={styles.metaSubRow}>
               {canEditProjectMeta && (
-                <label className={styles.folderField} title="所属バンドフォルダ">
+                <label className={styles.folderField} title="所属バンド">
                   <Folder size={12} aria-hidden="true" className={styles.folderIcon} />
                   <select
                     className={styles.folderSelect}
-                    value={project.folderName ?? ''}
-                    disabled={isReadOnly || isInputLocked}
-                    onChange={(e) =>
-                      setProjectFolder(project.id, e.target.value || undefined)
-                    }
-                    aria-label="所属バンドフォルダを変更"
+                    value={resolvedProjectBandName}
+                    disabled={isReadOnly || isInputLocked || isSharedEditor}
+                    onChange={(e) => {
+                      const selectedName = e.target.value
+                      if (!selectedName) {
+                        setProjectBand(project.id, undefined, undefined)
+                        return
+                      }
+                      const matched = cloudBandByName.get(selectedName)
+                      setProjectBand(
+                        project.id,
+                        matched?.id,
+                        matched ? matched.name : selectedName,
+                      )
+                    }}
+                    aria-label="所属バンドを変更"
                     data-testid="transport-folder-select"
                   >
                     <option value="">未分類</option>
@@ -626,7 +653,7 @@ export function TransportBar() {
           <div className={styles.historyBtns}>
             <button
               type="button"
-              className={`${styles.transportBtn} ${styles.optionBtn}`}
+              className={`${styles.transportBtn} ${styles.optionBtn} ${styles.historyBtn}`}
               onClick={handleUndo}
               disabled={!canUndoNow}
               title="元に戻す（Ctrl/Cmd+Z）"
@@ -634,10 +661,11 @@ export function TransportBar() {
               data-testid="transport-undo-btn"
             >
               <Undo2 size={15} aria-hidden="true" />
+              <span className={styles.historyLabel}>戻す</span>
             </button>
             <button
               type="button"
-              className={`${styles.transportBtn} ${styles.optionBtn}`}
+              className={`${styles.transportBtn} ${styles.optionBtn} ${styles.historyBtn}`}
               onClick={handleRedo}
               disabled={!canRedoNow}
               title="やり直す（Ctrl/Cmd+Shift+Z / Ctrl+Y）"
@@ -645,6 +673,7 @@ export function TransportBar() {
               data-testid="transport-redo-btn"
             >
               <Redo2 size={15} aria-hidden="true" />
+              <span className={styles.historyLabel}>やり直す</span>
             </button>
             <button
               type="button"

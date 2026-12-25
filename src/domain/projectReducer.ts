@@ -15,6 +15,7 @@ import {
   deleteAutomationPointInLane,
   upsertAutomationPointInLane,
 } from './automation.ts'
+import { sanitizeBandId } from './band.ts'
 import { sanitizeFolderName, sanitizeProjectTitle } from './bandFolder.ts'
 import { moveClipToTick, splitClipAtTick } from './clipEdit.ts'
 import { mergeTrackFxPatch, type TrackFxPatch } from './fx.ts'
@@ -301,6 +302,7 @@ export type ProjectAction =
       readonly type: 'SET_PROJECT_FOLDER'
       readonly projectId: string
       readonly folderName: string | undefined
+      readonly bandId?: string | undefined
       readonly now: number
     }
   | {
@@ -963,14 +965,28 @@ export function projectReducer(
 
     case 'SET_PROJECT_FOLDER': {
       const nextFolder = sanitizeFolderName(action.folderName)
+      const explicitBandId = 'bandId' in action
       return updateProject(state, action.projectId, action.now, (project) => {
         const currentFolder = sanitizeFolderName(project.folderName)
-        if (currentFolder === nextFolder) {
+        const currentBandId = sanitizeBandId(project.bandId)
+        const nextBandId = !nextFolder
+          ? undefined
+          : explicitBandId
+            ? sanitizeBandId(action.bandId)
+            : currentFolder === nextFolder
+              ? currentBandId
+              : undefined
+        if (currentFolder === nextFolder && currentBandId === nextBandId) {
           return project
         }
-        const { folderName: _prev, ...rest } = project
-        void _prev
-        return nextFolder ? { ...rest, folderName: nextFolder } : rest
+        const { folderName: _prevFolder, bandId: _prevBand, ...rest } = project
+        void _prevFolder
+        void _prevBand
+        return {
+          ...rest,
+          ...(nextBandId ? { bandId: nextBandId } : {}),
+          ...(nextFolder ? { folderName: nextFolder } : {}),
+        }
       })
     }
 

@@ -1,100 +1,91 @@
 import {
+  ArrowRight,
+  Check,
   Cloud,
   CloudOff,
-  ExternalLink,
+  CloudUpload,
+  Copy,
+  Crown,
   Folder,
-  FolderPlus,
-  GitFork,
-  Globe,
   HardDrive,
-  Heart,
+  Link2,
   Loader2,
+  LogIn,
+  LogOut,
+  Music,
   Pencil,
-  Play,
   Plus,
   RefreshCw,
-  Sparkles,
-  Square,
   Trash2,
+  UserMinus,
+  Users,
 } from 'lucide-react'
+import { useMemo, useState, type FormEvent } from 'react'
+import { Link } from 'react-router-dom'
 import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type FormEvent,
-  type MouseEvent,
-} from 'react'
-import { Link, useNavigate } from 'react-router-dom'
-import {
-  preloadPreviewEngine,
-  useHomePreviewPlayer,
-  type PreviewSeekTarget,
-} from '../audio/useHomePreviewPlayer.ts'
-import {
-  cloudForkPublicProject,
-  fetchPublicFeed,
-  fetchPublicProject,
-  togglePublicProjectLike,
-  type SongstarterResult,
+  createBand,
+  createBandInvite,
+  deleteBand,
+  removeBandMember,
+  updateBand,
 } from '../cloud/cloudClient.ts'
 import { ModalFrame } from '../components/modals/ModalFrame.tsx'
 import {
-  NewTrackModal,
-  type SongstarterApplyMode,
-} from '../components/modals/NewTrackModal.tsx'
-import { createProjectFromBlueprint } from '../domain/aiSongstarter.ts'
-import {
-  collectBandFolders,
-  groupProjectsByBandFolder,
-  isSeedDemoModified,
-  MAX_FOLDER_NAME_LENGTH,
-  sanitizeFolderName,
-} from '../domain/bandFolder.ts'
-import type { PublicFeedItem } from '../domain/collab.ts'
+  buildBandInviteUrl,
+  MAX_BAND_DESCRIPTION_LENGTH,
+  MAX_BAND_NAME_LENGTH,
+  validateBandDescription,
+  validateBandName,
+  type BandMember,
+  type BandSummary,
+} from '../domain/band.ts'
+import { collectBandFolders, sanitizeFolderName } from '../domain/bandFolder.ts'
 import { useAuthSync, type SyncStatus } from '../state/authSyncContext.ts'
 import { useProjects } from '../state/projectsContext.ts'
 import { useBandFolders } from '../state/useBandFolders.ts'
-import { sanitizeProject } from '../storage/projectStore.ts'
-import type { Project, TrackKind } from '../types/studio.ts'
 import styles from './HomePage.module.css'
 
-const TAB_ALL = '__all__'
-const TAB_UNCATEGORIZED = '__uncategorized__'
-const SEED_DEMO_COVER_IDS = new Set([
-  'demo-analog-horizon',
-  'demo-midnight-groove',
-  'demo-sunset-loft',
-])
-
-function hashSeedKey(seed: string): number {
-  let hash = 2166136261
-  for (let i = 0; i < seed.length; i++) {
-    hash ^= seed.charCodeAt(i)
-    hash = Math.imul(hash, 16777619)
-  }
-  return hash >>> 0
-}
+type BandListItem =
+  | {
+      readonly kind: 'cloud'
+      readonly key: string
+      readonly band: BandSummary
+      readonly songCount: number
+    }
+  | {
+      readonly kind: 'local'
+      readonly key: string
+      readonly name: string
+      readonly songCount: number
+    }
 
 function formatSyncBadgeLabel(isLoggedIn: boolean, syncStatus: SyncStatus): string {
   if (!isLoggedIn) {
-    return 'このブラウザに保存 · ログインでクラウド同期'
+    return 'ローカル保存 · ログインするとメンバー招待とクラウド自動共有が使えます'
   }
   switch (syncStatus) {
     case 'syncing':
-      return 'クラウドに自動保存（同期中…）'
+      return 'クラウド同期中…'
     case 'offline':
-      return 'クラウドに自動保存（オフライン待機）'
+      return 'クラウド保存（オフライン待機）'
     case 'error':
-      return 'クラウドに自動保存（同期エラー）'
+      return 'クラウド同期エラー'
     default:
-      return 'クラウドに自動保存'
+      return 'クラウド同期済 · バンドの曲はメンバーと自動共有されます'
   }
 }
 
-function formatUpdatedAt(ms: number): string {
+function formatDate(ms: number): string {
   return new Intl.DateTimeFormat('ja-JP', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date(ms))
+}
+
+function formatDateTime(ms: number): string {
+  return new Intl.DateTimeFormat('ja-JP', {
+    year: 'numeric',
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
@@ -102,1343 +93,1090 @@ function formatUpdatedAt(ms: number): string {
   }).format(new Date(ms))
 }
 
-function DemoCover({ id }: { readonly id: string }) {
-  return (
-    <svg
-      className={styles.cover}
-      viewBox="0 0 400 120"
-      aria-hidden="true"
-      preserveAspectRatio="xMidYMid slice"
-    >
-      {id === 'demo-analog-horizon' ? (
-        <>
-          <rect width="400" height="120" fill="#ed995e" />
-          <circle cx="270" cy="76" r="66" fill="#ffe4a3" />
-          <path fill="#da6543" d="M0 32L50 48 72 41 196 79 290 63 400 86V120H0Z" />
-          <path fill="#8f3940" d="M0 80L105 58 202 90 400 40V120H0Z" />
-          <path fill="#362334" d="M0 68L135 90 192 95 333 65 400 70V120H0Z" />
-          {Array.from({ length: 8 }, (_, i) => (
-            <path
-              key={i}
-              d={`M0 ${96 + i * 4} Q160 ${83 + i * 4} 400 ${117 + i * 2}`}
-              stroke="#ffb172"
-              fill="none"
-            />
-          ))}
-        </>
-      ) : id === 'demo-midnight-groove' ? (
-        <>
-          <rect width="400" height="120" fill="#0b373d" />
-          {Array.from({ length: 30 }, (_, i) => (
-            <path
-              key={i}
-              d={`M-10 ${32 + i * 3} C95 ${-60 + i * 3} 128 ${160 - i * 3} 220 ${54 + i * 2} S349 ${-4 + i * 4} 415 ${48 + i * 3}`}
-              fill="none"
-              stroke={i % 5 === 0 ? '#bbfee2' : '#38ceba'}
-              strokeWidth="1.3"
-            />
-          ))}
-          <circle cx="276" cy="50" r="36" fill="#071f29" />
-          {Array.from({ length: 8 }, (_, i) => (
-            <circle key={i} cx="276" cy="50" r={9 + i * 3.2} fill="none" stroke="#328881" />
-          ))}
-          <circle cx="276" cy="50" r="8" fill="#bcffde" />
-        </>
-      ) : (
-        <>
-          <rect width="400" height="120" fill="#879eed" />
-          <circle cx="144" cy="56" r="40" fill="#ffc1af" />
-          <path
-            fill="#4354a2"
-            d="M0 32H28V70H50V44H82V78H182V59H224V80H246V34H286V69H342V40H400V120H0Z"
-          />
-          <path
-            fill="#18264c"
-            d="M0 66H60V76H121V101H167V91H236V78H281V27H313V58H355V21H372V77H400V120H0Z"
-          />
-          {Array.from({ length: 6 }, (_, i) => (
-            <path
-              key={i}
-              d={`M286 ${38 + i * 8}h21 M12 ${73 + i * 8}h40 M321 ${68 + i * 8}h24`}
-              stroke="#ffc2a6"
-              strokeWidth="3"
-              strokeDasharray="4 5"
-            />
-          ))}
-          <path
-            d="M0 4Q172 111 400 12M0 10Q172 117 400 18M72 0V120M53 19H91"
-            fill="none"
-            stroke="#152340"
-            strokeWidth="2"
-          />
-        </>
-      )}
-    </svg>
-  )
-}
-
-function ProjectCover({
-  id,
-  forkedFromId,
-  folderName,
-}: {
-  readonly id: string
-  readonly forkedFromId?: string | null
-  readonly folderName?: string
-}) {
-  const demoCoverId = SEED_DEMO_COVER_IDS.has(id)
-    ? id
-    : forkedFromId && SEED_DEMO_COVER_IDS.has(forkedFromId)
-      ? forkedFromId
-      : null
-
-  if (demoCoverId) {
-    return <DemoCover id={demoCoverId} />
-  }
-
-  const patternIndex = hashSeedKey(folderName ? `${folderName}:${id}` : id) % 6
-
-  return (
-    <svg
-      className={styles.cover}
-      viewBox="0 0 400 120"
-      aria-hidden="true"
-      preserveAspectRatio="xMidYMid slice"
-    >
-      {patternIndex === 0 ? (
-        <>
-          <rect width="400" height="120" fill="#11181f" />
-          <rect x="0" y="0" width="400" height="120" fill="#16212b" opacity="0.6" />
-          <circle cx="142" cy="64" r="76" fill="#0b1015" stroke="#223240" strokeWidth="1.5" />
-          {Array.from({ length: 9 }, (_, i) => (
-            <circle
-              key={i}
-              cx="142"
-              cy="64"
-              r={26 + i * 5.2}
-              fill="none"
-              stroke={i % 3 === 0 ? '#2b444b' : '#1b2833'}
-              strokeWidth="1"
-            />
-          ))}
-          <circle cx="142" cy="64" r="22" fill="#2c8f7d" />
-          <circle cx="142" cy="64" r="15" fill="#60e2c2" opacity="0.88" />
-          <circle cx="142" cy="64" r="4" fill="#0e141a" />
-          <path d="M238 14L224 72L196 90" fill="none" stroke="#9fb5c5" strokeWidth="2.5" strokeLinecap="round" />
-          <circle cx="238" cy="14" r="6" fill="#293947" stroke="#60e2c2" strokeWidth="1.5" />
-          {Array.from({ length: 14 }, (_, i) => {
-            const h = 12 + ((i * 19 + 7) % 44)
-            return (
-              <rect
-                key={i}
-                x={262 + i * 9}
-                y={64 - h / 2}
-                width="4"
-                height={h}
-                rx="2"
-                fill={i % 4 === 0 ? '#60e2c2' : '#2d4752'}
-              />
-            )
-          })}
-        </>
-      ) : patternIndex === 1 ? (
-        <>
-          <rect width="400" height="120" fill="#0d161b" />
-          {Array.from({ length: 9 }, (_, i) => (
-            <line key={`v${i}`} x1={i * 50} y1="0" x2={i * 50} y2="120" stroke="#182931" strokeWidth="1" />
-          ))}
-          {Array.from({ length: 4 }, (_, i) => (
-            <line key={`h${i}`} x1="0" y1={24 + i * 24} x2="400" y2={24 + i * 24} stroke="#182931" strokeWidth="1" />
-          ))}
-          <path
-            d="M0 64 Q50 18 100 64 T200 64 T300 64 T400 64"
-            fill="none"
-            stroke="#246e66"
-            strokeWidth="2.2"
-          />
-          <path
-            d="M0 64 Q40 104 80 64 T160 64 T240 64 T320 64 T400 64"
-            fill="none"
-            stroke="#34d399"
-            strokeWidth="2"
-            opacity="0.72"
-          />
-          <path
-            d="M0 62 C64 12 112 112 178 58 S290 10 400 66"
-            fill="none"
-            stroke="#60e2c2"
-            strokeWidth="2.6"
-          />
-          <circle cx="178" cy="58" r="5" fill="#60e2c2" />
-          <circle cx="290" cy="40" r="3.5" fill="#d1fae5" />
-          <rect x="20" y="16" width="54" height="6" rx="3" fill="#1f3640" />
-          <rect x="20" y="16" width="28" height="6" rx="3" fill="#60e2c2" opacity="0.75" />
-        </>
-      ) : patternIndex === 2 ? (
-        <>
-          <rect width="400" height="120" fill="#131920" />
-          <circle cx="326" cy="24" r="68" fill="#1d3238" opacity="0.65" />
-          <circle cx="326" cy="24" r="34" fill="#2d635d" opacity="0.35" />
-          {Array.from({ length: 10 }, (_, i) => {
-            const x = 22 + i * 36
-            const level = 26 + ((i * 23 + 11) % 62)
-            return (
-              <g key={i}>
-                <rect x={x} y="16" width="22" height="88" rx="4" fill="#0d1217" stroke="#222e3a" strokeWidth="1" />
-                <rect x={x + 9} y="24" width="4" height="72" rx="2" fill="#1d2934" />
-                <rect
-                  x={x + 9}
-                  y={96 - level}
-                  width="4"
-                  height={level}
-                  rx="2"
-                  fill={i === 7 ? '#f59e0b' : '#60e2c2'}
-                  opacity="0.85"
-                />
-                <rect x={x + 4} y={90 - level} width="14" height="7" rx="2" fill="#cad8e3" />
-              </g>
-            )
-          })}
-        </>
-      ) : patternIndex === 3 ? (
-        <>
-          <rect width="400" height="120" fill="#121820" />
-          <rect x="14" y="14" width="114" height="92" rx="8" fill="#18222d" stroke="#263645" />
-          <rect x="142" y="14" width="116" height="92" rx="8" fill="#162129" stroke="#263645" />
-          <rect x="272" y="14" width="114" height="92" rx="8" fill="#18222d" stroke="#263645" />
-          {[50, 92, 180, 222, 310, 352].map((cx, idx) => (
-            <g key={cx}>
-              <circle cx={cx} cy="48" r="14" fill="#0f151b" stroke="#2c4452" strokeWidth="1.5" />
-              <circle
-                cx={cx}
-                cy="48"
-                r="8"
-                fill="none"
-                stroke={idx % 2 === 0 ? '#60e2c2' : '#38bdf8'}
-                strokeWidth="2"
-                strokeDasharray="24 12"
-              />
-              <circle cx={cx} cy="84" r="5" fill="#0d1217" stroke="#476678" strokeWidth="1.5" />
-            </g>
-          ))}
-          <path d="M50 84 C96 118 136 118 180 84" fill="none" stroke="#60e2c2" strokeWidth="2.2" />
-          <path d="M222 84 C256 108 282 108 310 84" fill="none" stroke="#38bdf8" strokeWidth="2" opacity="0.8" />
-        </>
-      ) : patternIndex === 4 ? (
-        <>
-          <rect width="400" height="120" fill="#0a1f28" />
-          <path d="M0 72 Q100 54 200 72 T400 66 V120 H0 Z" fill="#0e2c36" />
-          <path d="M0 88 Q120 74 240 90 T400 84 V120 H0 Z" fill="#133d48" />
-          <circle cx="288" cy="46" r="54" fill="none" stroke="#225f6d" strokeWidth="1.2" />
-          <circle cx="288" cy="46" r="38" fill="none" stroke="#2e838e" strokeWidth="1.3" />
-          <circle cx="288" cy="46" r="22" fill="none" stroke="#60e2c2" strokeWidth="1.6" opacity="0.8" />
-          <circle cx="288" cy="46" r="6" fill="#99f6e4" />
-          {Array.from({ length: 5 }, (_, i) => (
-            <path
-              key={i}
-              d={`M20 ${26 + i * 11} H${145 - i * 16}`}
-              stroke="#4fd1c5"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-              opacity={0.55 - i * 0.08}
-            />
-          ))}
-        </>
-      ) : (
-        <>
-          <rect width="400" height="120" fill="#19171c" />
-          <path d="M0 0 H400 V58 Q280 74 170 54 T0 64 Z" fill="#2d2326" />
-          <path d="M0 60 Q140 42 260 66 T400 56 V120 H0 Z" fill="#12161c" />
-          <rect x="64" y="20" width="272" height="80" rx="10" fill="#161b22" stroke="#36424f" strokeWidth="1.5" />
-          <rect x="116" y="34" width="168" height="44" rx="6" fill="#0d1217" stroke="#283542" />
-          <circle cx="152" cy="56" r="15" fill="none" stroke="#e2a857" strokeWidth="2.2" />
-          <circle cx="152" cy="56" r="6" fill="#1f2933" stroke="#f5c97b" strokeWidth="1.5" />
-          <circle cx="248" cy="56" r="15" fill="none" stroke="#60e2c2" strokeWidth="2.2" />
-          <circle cx="248" cy="56" r="6" fill="#1f2933" stroke="#99f6e4" strokeWidth="1.5" />
-          <line x1="167" y1="56" x2="233" y2="56" stroke="#475569" strokeWidth="2" strokeDasharray="4 4" />
-          <rect x="86" y="88" width="228" height="5" rx="2.5" fill="#e2a857" opacity="0.65" />
-        </>
-      )}
-    </svg>
-  )
-}
-
-function SlimSeekBar({
-  cardId,
-  title,
-  isPlaying,
-  setPlayheadRef,
-  onSeek,
-}: {
-  readonly cardId: string
-  readonly title: string
-  readonly isPlaying: boolean
-  readonly setPlayheadRef: (cardId: string, el: HTMLElement | null) => void
-  readonly onSeek: (ratio: number) => void
-}) {
-  const handleSeekClick = (event: MouseEvent<HTMLDivElement>) => {
-    const rect = event.currentTarget.getBoundingClientRect()
-    if (rect.width <= 0) return
-    const ratio = (event.clientX - rect.left) / rect.width
-    onSeek(Math.min(1, Math.max(0, ratio)))
-  }
-
-  return (
-    <div
-      className={`${styles.seekBarHit} ${isPlaying ? styles.seekBarActive : ''}`}
-      onClick={handleSeekClick}
-      role="slider"
-      tabIndex={0}
-      aria-label={`${title} の試聴再生位置`}
-      aria-valuemin={0}
-      aria-valuemax={100}
-      aria-valuenow={0}
-      title="クリックして再生位置を移動"
-      data-testid={`mini-timeline-${cardId}`}
-      onKeyDown={(event) => {
-        if (event.key === 'ArrowRight') {
-          event.preventDefault()
-          onSeek(0.25)
-        } else if (event.key === 'ArrowLeft') {
-          event.preventDefault()
-          onSeek(0)
-        }
-      }}
-    >
-      <div className={styles.seekTrack} aria-hidden="true">
-        <span
-          ref={(el) => setPlayheadRef(cardId, el)}
-          className={styles.seekFill}
-          data-testid={`mini-playhead-${cardId}`}
-        />
-      </div>
-    </div>
-  )
-}
-
-function PreviewButton({
-  cardId,
-  title,
-  isPlaying,
-  isLoading,
-  loadingLabel,
-  onToggle,
-}: {
-  readonly cardId: string
-  readonly title: string
-  readonly isPlaying: boolean
-  readonly isLoading: boolean
-  readonly loadingLabel?: string
-  readonly onToggle: () => void
-}) {
-  const handlePreload = () => {
-    void preloadPreviewEngine()
-  }
-
-  return (
-    <button
-      type="button"
-      className={`${styles.previewBtn} ${isPlaying ? styles.previewBtnActive : ''}`}
-      onClick={onToggle}
-      onPointerEnter={handlePreload}
-      onFocus={handlePreload}
-      disabled={isLoading}
-      aria-pressed={isPlaying}
-      aria-label={`${title} を${isPlaying ? '停止' : '試聴'}`}
-      data-testid={`preview-btn-${cardId}`}
-    >
-      {isLoading ? (
-        <Loader2 size={15} aria-hidden="true" className={styles.spinIcon} />
-      ) : isPlaying ? (
-        <Square size={14} fill="currentColor" aria-hidden="true" />
-      ) : (
-        <Play size={15} fill="currentColor" aria-hidden="true" />
-      )}
-      <span>{isLoading ? (loadingLabel ?? '準備中…') : isPlaying ? '停止' : '試聴'}</span>
-    </button>
-  )
-}
-
 export function HomePage() {
-  const navigate = useNavigate()
+  const { projects, isReadOnly, setProjectBand, deleteProject } = useProjects()
+  const { savedFolders, createFolder, deleteFolder, renameFolder } = useBandFolders()
   const {
-    projects,
-    hydrated,
-    isReadOnly,
-    forkExistingProject,
-    forkProjectObject,
-    mergeCloudProjects,
-    createProject,
-    createProjectFromSongstarter,
-    setProjectFolder,
-    resetSeedDemos,
-  } = useProjects()
-  const { savedFolders, createFolder, deleteFolder } = useBandFolders()
-  const { user, syncStatus, openAuthModal, syncNow } = useAuthSync()
-  const preview = useHomePreviewPlayer()
+    user,
+    syncStatus,
+    bands,
+    bandsLoading,
+    roleByProjectId,
+    accessSourceByProjectId,
+    openAuthModal,
+    refreshBands,
+    syncNow,
+  } = useAuthSync()
 
-  const [createTab, setCreateTab] = useState<'track' | 'ai' | null>(null)
-  const [createDefaultFolder, setCreateDefaultFolder] = useState<string | undefined>(undefined)
-  const [selectedFolderTab, setSelectedFolderTab] = useState<string>(TAB_ALL)
-  const [bandModalOpen, setBandModalOpen] = useState(false)
-  const [newBandDraft, setNewBandDraft] = useState('')
-  const [newBandError, setNewBandError] = useState<string | null>(null)
+  const [selectedKey, setSelectedKey] = useState<string | null>(null)
+  const [statusBanner, setStatusBanner] = useState<{
+    readonly kind: 'ok' | 'error'
+    readonly text: string
+  } | null>(null)
 
-  const [feedItems, setFeedItems] = useState<readonly PublicFeedItem[]>([])
-  const [feedLoading, setFeedLoading] = useState(true)
-  const [feedError, setFeedError] = useState<string | null>(null)
-  const [forkingFeedId, setForkingFeedId] = useState<string | null>(null)
-  const [likingFeedId, setLikingFeedId] = useState<string | null>(null)
-  const autoReseededRef = useRef(false)
+  // Create band modal
+  const [createOpen, setCreateOpen] = useState(false)
+  const [createName, setCreateName] = useState('')
+  const [createDescription, setCreateDescription] = useState('')
+  const [createError, setCreateError] = useState<string | null>(null)
+  const [createBusy, setCreateBusy] = useState(false)
 
-  const allProjects = useMemo(() => Object.values(projects), [projects])
+  // Edit band modal (works for both cloud band and local folder)
+  const [editTarget, setEditTarget] = useState<BandListItem | null>(null)
+  const [editName, setEditName] = useState('')
+  const [editDescription, setEditDescription] = useState('')
+  const [editError, setEditError] = useState<string | null>(null)
+  const [editBusy, setEditBusy] = useState(false)
 
-  const demos = useMemo(
-    () =>
-      allProjects
-        .filter((project) => project.isSeedDemo)
-        .sort((a, b) => a.id.localeCompare(b.id)),
-    [allProjects],
+  // Delete band confirmation modal
+  const [deleteTarget, setDeleteTarget] = useState<BandListItem | null>(null)
+  const [deleteBusy, setDeleteBusy] = useState(false)
+
+  // Member remove / leave confirmation modal
+  const [memberActionTarget, setMemberActionTarget] = useState<{
+    readonly band: BandSummary
+    readonly member: BandMember
+    readonly isSelf: boolean
+  } | null>(null)
+  const [memberActionBusy, setMemberActionBusy] = useState(false)
+
+  // Invite link per bandId
+  const [inviteByBandId, setInviteByBandId] = useState<
+    Record<string, { readonly url: string; readonly expiresAt: number }>
+  >({})
+  const [inviteBusyBandId, setInviteBusyBandId] = useState<string | null>(null)
+  const [copiedBandId, setCopiedBandId] = useState<string | null>(null)
+
+  // Promote local folder -> cloud band
+  const [promotingFolder, setPromotingFolder] = useState<string | null>(null)
+
+  const projectList = useMemo(() => Object.values(projects), [projects])
+
+  const localFolderNames = useMemo(
+    () => collectBandFolders(projectList, savedFolders),
+    [projectList, savedFolders],
   )
 
-  const modifiedDemoIds = useMemo(() => {
-    const ids = new Set<string>()
-    for (const project of allProjects) {
-      if (project.isSeedDemo && isSeedDemoModified(project)) {
-        ids.add(project.id)
-      }
+  const bandItems = useMemo<readonly BandListItem[]>(() => {
+    const items: BandListItem[] = []
+    const cloudNames = new Set<string>()
+
+    for (const band of bands) {
+      cloudNames.add(band.name)
+      const localMatches = projectList.filter(
+        (p) =>
+          p.bandId === band.id ||
+          (!p.bandId && sanitizeFolderName(p.folderName) === band.name),
+      ).length
+      items.push({
+        kind: 'cloud',
+        key: `cloud:${band.id}`,
+        band,
+        songCount: Math.max(band.projectCount, localMatches),
+      })
     }
-    return ids
-  }, [allProjects])
 
-  const myProjects = useMemo(
-    () =>
-      allProjects.filter(
-        (project) => !project.isSeedDemo || modifiedDemoIds.has(project.id),
-      ),
-    [allProjects, modifiedDemoIds],
-  )
-
-  const bandFolders = useMemo(
-    () => collectBandFolders(allProjects, savedFolders),
-    [allProjects, savedFolders],
-  )
-
-  const groupedMyProjects = useMemo(
-    () => groupProjectsByBandFolder(myProjects, savedFolders),
-    [myProjects, savedFolders],
-  )
-
-  const activeFolderTab =
-    selectedFolderTab === TAB_ALL ||
-    selectedFolderTab === TAB_UNCATEGORIZED ||
-    groupedMyProjects.folders.some((group) => group.folderName === selectedFolderTab)
-      ? selectedFolderTab
-      : TAB_ALL
-
-  const latestDerivedByDemoId = useMemo(() => {
-    const map = new Map<string, Project>()
-    const demoIds = new Set(demos.map((d) => d.id))
-    for (const project of allProjects) {
-      if (project.isSeedDemo || !project.forkedFromId || !demoIds.has(project.forkedFromId)) {
+    for (const folderName of localFolderNames) {
+      if (cloudNames.has(folderName)) {
         continue
       }
-      const prev = map.get(project.forkedFromId)
-      if (!prev || project.updatedAt > prev.updatedAt) {
-        map.set(project.forkedFromId, project)
-      }
+      const songCount = projectList.filter(
+        (p) => sanitizeFolderName(p.folderName) === folderName,
+      ).length
+      items.push({
+        kind: 'local',
+        key: `local:${folderName}`,
+        name: folderName,
+        songCount,
+      })
     }
-    return map
-  }, [allProjects, demos])
 
-  // Regenerate initial seed demos if none exist and storage is writable
-  useEffect(() => {
-    if (hydrated && !isReadOnly && demos.length === 0 && !autoReseededRef.current) {
-      autoReseededRef.current = true
-      resetSeedDemos()
-    }
-  }, [hydrated, isReadOnly, demos.length, resetSeedDemos])
+    return items
+  }, [bands, localFolderNames, projectList])
 
-  const loadPublicFeed = useCallback(async () => {
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      setFeedLoading(false)
-      setFeedError(
-        'オフラインのためコミュニティ公開フィードを取得できません。オンライン復帰後に再読み込みしてください。',
-      )
-      return
+  const activeItem = useMemo<BandListItem | null>(() => {
+    if (bandItems.length === 0) return null
+    if (selectedKey) {
+      const found = bandItems.find((item) => item.key === selectedKey)
+      if (found) return found
     }
-    setFeedLoading(true)
-    setFeedError(null)
-    try {
-      const items = await fetchPublicFeed()
-      setFeedItems(items)
-    } catch {
-      setFeedError('コミュニティ公開フィードを取得できませんでした。')
-    } finally {
-      setFeedLoading(false)
-    }
-  }, [])
+    return bandItems[0]
+  }, [bandItems, selectedKey])
 
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void loadPublicFeed()
-    }, 0)
-    return () => {
-      window.clearTimeout(timer)
-    }
-  }, [loadPublicFeed, user?.id])
-
-  // Preload preview audio engine on idle so first tap on iOS Safari stays synchronous
-  useEffect(() => {
-    const win = window as Window & {
-      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
-      cancelIdleCallback?: (id: number) => void
-    }
-    if (typeof win.requestIdleCallback === 'function') {
-      const idleId = win.requestIdleCallback(() => {
-        void preloadPreviewEngine()
-      }, { timeout: 1200 })
-      return () => {
-        win.cancelIdleCallback?.(idleId)
-      }
-    }
-    const timer = window.setTimeout(() => {
-      void preloadPreviewEngine()
-    }, 800)
-    return () => {
-      window.clearTimeout(timer)
-    }
-  }, [])
-
-  const handleSelectFolderTab = (tab: string) => {
-    preview.stopPreview()
-    setSelectedFolderTab(tab)
+  const openCreateModal = () => {
+    setCreateName('')
+    setCreateDescription('')
+    setCreateError(null)
+    setCreateOpen(true)
   }
 
-  const openCreateModal = (tab: 'track' | 'ai', explicitFolder?: string) => {
-    const inferredFolder =
-      explicitFolder ??
-      (activeFolderTab !== TAB_ALL && activeFolderTab !== TAB_UNCATEGORIZED
-        ? activeFolderTab
-        : undefined)
-    setCreateDefaultFolder(inferredFolder)
-    setCreateTab(tab)
-  }
-
-  const handleForkProject = (projectId: string) => {
-    preview.stopPreview()
-    const forked = forkExistingProject(projectId)
-    if (forked) {
-      navigate(`/studio/${forked.id}`)
-    }
-  }
-
-  const handleToggleFeedLike = async (item: PublicFeedItem) => {
-    if (!user) {
-      openAuthModal()
-      return
-    }
-    if (likingFeedId) return
-    setLikingFeedId(item.id)
-    try {
-      const res = await togglePublicProjectLike(item.id)
-      setFeedItems((prev) =>
-        prev.map((entry) =>
-          entry.id === item.id
-            ? { ...entry, likeCount: res.likeCount, likedByMe: res.likedByMe }
-            : entry,
-        ),
-      )
-    } catch {
-      setFeedError('いいねの更新に失敗しました。')
-    } finally {
-      setLikingFeedId(null)
-    }
-  }
-
-  const handleForkFeedItem = async (item: PublicFeedItem) => {
-    if (!item.allowFork || isReadOnly || forkingFeedId) return
-    preview.stopPreview()
-    setForkingFeedId(item.id)
-    setFeedError(null)
-    try {
-      if (user) {
-        const res = await cloudForkPublicProject(item.id)
-        const sanitized = sanitizeProject(res.project)
-        if (sanitized) {
-          mergeCloudProjects({
-            ...projects,
-            [res.id]: { ...sanitized, id: res.id },
-          })
-        }
-        await syncNow()
-        navigate(`/studio/${res.id}`)
-      } else {
-        const record = await fetchPublicProject(item.id)
-        const sanitized = record ? sanitizeProject(record.payload) : null
-        if (!sanitized) {
-          setFeedError('公開プロジェクトの読み込みに失敗しました。')
-          return
-        }
-        const forked = forkProjectObject({
-          ...sanitized,
-          id: item.id,
-          folderName: undefined,
-        })
-        navigate(`/studio/${forked.id}`)
-      }
-    } catch (error) {
-      setFeedError(error instanceof Error ? error.message : 'Fork に失敗しました。')
-    } finally {
-      setForkingFeedId(null)
-    }
-  }
-
-  const handleCreateFromModal = (kind: TrackKind, name: string, folderName?: string) => {
-    preview.stopPreview()
-    const created = createProject(kind, name || undefined, folderName)
-    navigate(`/studio/${created.id}`)
-  }
-
-  const handleSongstarterFromHome = (
-    result: SongstarterResult,
-    _mode: SongstarterApplyMode,
-    folderName?: string,
-  ) => {
-    preview.stopPreview()
-    const created = createProjectFromSongstarter(
-      createProjectFromBlueprint(result.blueprint, Date.now()),
-      folderName,
-    )
-    navigate(`/studio/${created.id}`)
-  }
-
-  const handleCreateBandSubmit = (event: FormEvent) => {
+  const handleCreateSubmit = async (event: FormEvent) => {
     event.preventDefault()
-    const clean = sanitizeFolderName(newBandDraft)
-    if (!clean) {
-      setNewBandError('バンド名を入力してください（1〜40文字）。')
+    if (createBusy) return
+    const nameRes = validateBandName(createName)
+    if (!nameRes.ok) {
+      setCreateError(nameRes.error)
       return
     }
-    createFolder(clean)
-    setSelectedFolderTab(clean)
-    setNewBandDraft('')
-    setNewBandError(null)
-    setBandModalOpen(false)
+    const descRes = validateBandDescription(createDescription)
+    if (!descRes.ok) {
+      setCreateError(descRes.error)
+      return
+    }
+
+    if (user && (typeof navigator === 'undefined' || navigator.onLine)) {
+      setCreateBusy(true)
+      setCreateError(null)
+      try {
+        const created = await createBand(nameRes.value, descRes.value)
+        await refreshBands()
+        setSelectedKey(`cloud:${created.id}`)
+        setCreateOpen(false)
+        setStatusBanner({
+          kind: 'ok',
+          text: `クラウドバンド「${created.name}」を作成しました。`,
+        })
+      } catch (error) {
+        setCreateError(error instanceof Error ? error.message : 'バンドの作成に失敗しました。')
+      } finally {
+        setCreateBusy(false)
+      }
+      return
+    }
+
+    createFolder(nameRes.value)
+    setSelectedKey(`local:${nameRes.value}`)
+    setCreateOpen(false)
+    setStatusBanner({
+      kind: 'ok',
+      text: `ローカルバンド「${nameRes.value}」を作成しました。`,
+    })
   }
 
-  const handleDeleteEmptyFolder = (folderName: string) => {
+  const openEditModal = (item: BandListItem) => {
+    setEditTarget(item)
+    setEditName(item.kind === 'cloud' ? item.band.name : item.name)
+    setEditDescription(item.kind === 'cloud' ? item.band.description : '')
+    setEditError(null)
+  }
+
+  const handleEditSubmit = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!editTarget || editBusy) return
+
+    const nameRes = validateBandName(editName)
+    if (!nameRes.ok) {
+      setEditError(nameRes.error)
+      return
+    }
+
+    if (editTarget.kind === 'cloud') {
+      const descRes = validateBandDescription(editDescription)
+      if (!descRes.ok) {
+        setEditError(descRes.error)
+        return
+      }
+      setEditBusy(true)
+      setEditError(null)
+      try {
+        const updated = await updateBand(editTarget.band.id, {
+          name: nameRes.value,
+          description: descRes.value,
+        })
+        if (updated.name !== editTarget.band.name) {
+          for (const project of projectList) {
+            if (
+              project.bandId === updated.id ||
+              (!project.bandId && sanitizeFolderName(project.folderName) === editTarget.band.name)
+            ) {
+              setProjectBand(project.id, updated.id, updated.name)
+            }
+          }
+        }
+        await refreshBands()
+        setEditTarget(null)
+        setStatusBanner({
+          kind: 'ok',
+          text: `バンド「${updated.name}」を更新しました。`,
+        })
+      } catch (error) {
+        setEditError(error instanceof Error ? error.message : 'バンドの更新に失敗しました。')
+      } finally {
+        setEditBusy(false)
+      }
+      return
+    }
+
+    const oldName = editTarget.name
+    const newName = nameRes.value
+    if (oldName !== newName) {
+      renameFolder(oldName, newName)
+      for (const project of projectList) {
+        if (!project.bandId && sanitizeFolderName(project.folderName) === oldName) {
+          setProjectBand(project.id, undefined, newName)
+        }
+      }
+      setSelectedKey(`local:${newName}`)
+    }
+    setEditTarget(null)
+    setStatusBanner({
+      kind: 'ok',
+      text: `ローカルバンド名を「${newName}」に変更しました。`,
+    })
+  }
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || deleteBusy) return
+    setDeleteBusy(true)
+
+    if (deleteTarget.kind === 'cloud') {
+      const band = deleteTarget.band
+      try {
+        await deleteBand(band.id)
+        for (const project of projectList) {
+          if (project.bandId === band.id) {
+            setProjectBand(project.id, undefined, undefined)
+          }
+        }
+        deleteFolder(band.name)
+        await refreshBands()
+        await syncNow()
+        setSelectedKey(null)
+        setDeleteTarget(null)
+        setStatusBanner({
+          kind: 'ok',
+          text: `バンド「${band.name}」を削除しました。紐付いていた曲は「未分類」として残っています。`,
+        })
+      } catch (error) {
+        setStatusBanner({
+          kind: 'error',
+          text: error instanceof Error ? error.message : 'バンドの削除に失敗しました。',
+        })
+        setDeleteTarget(null)
+      } finally {
+        setDeleteBusy(false)
+      }
+      return
+    }
+
+    const folderName = deleteTarget.name
+    for (const project of projectList) {
+      if (!project.bandId && sanitizeFolderName(project.folderName) === folderName) {
+        setProjectBand(project.id, undefined, undefined)
+      }
+    }
     deleteFolder(folderName)
-    if (selectedFolderTab === folderName) {
-      setSelectedFolderTab(TAB_ALL)
+    setSelectedKey(null)
+    setDeleteTarget(null)
+    setDeleteBusy(false)
+    setStatusBanner({
+      kind: 'ok',
+      text: `ローカルバンド「${folderName}」を削除しました。紐付いていた曲は「未分類」として残っています。`,
+    })
+  }
+
+  const handleIssueInvite = async (band: BandSummary) => {
+    if (inviteBusyBandId) return
+    setInviteBusyBandId(band.id)
+    setStatusBanner(null)
+    try {
+      const created = await createBandInvite(band.id)
+      const url = buildBandInviteUrl(window.location.origin, created.token)
+      setInviteByBandId((prev) => ({
+        ...prev,
+        [band.id]: { url, expiresAt: created.expiresAt },
+      }))
+      setCopiedBandId(null)
+    } catch (error) {
+      setStatusBanner({
+        kind: 'error',
+        text: error instanceof Error ? error.message : '招待リンクの発行に失敗しました。',
+      })
+    } finally {
+      setInviteBusyBandId(null)
     }
   }
 
-  const renderMyProjectCard = (project: Project) => {
-    const cardId = `my:${project.id}`
-    const isPlaying = preview.activeId === cardId
-    const isLoading = preview.loadingId === cardId
-    const target: PreviewSeekTarget = { kind: 'local', project }
-
-    return (
-      <article
-        key={project.id}
-        className={`${styles.card} ${isPlaying ? styles.cardPlaying : ''}`}
-        data-testid={`my-project-card-${project.id}`}
-      >
-        <div className={styles.coverWrap}>
-          <ProjectCover
-            id={project.id}
-            forkedFromId={project.forkedFromId}
-            folderName={project.folderName}
-          />
-          <SlimSeekBar
-            cardId={cardId}
-            title={project.title}
-            isPlaying={isPlaying}
-            setPlayheadRef={preview.setPlayheadRef}
-            onSeek={(ratio) => preview.seekPreview(cardId, ratio, target)}
-          />
-        </div>
-
-        <div className={styles.cardTop}>
-          <div className={styles.cardTitleRow}>
-            <h3 className={styles.cardTitle}>{project.title}</h3>
-            {project.isSeedDemo ? (
-              <span className={styles.editedBadge}>原本を編集済</span>
-            ) : project.forkedFromTitle ? (
-              <span className={styles.forkBadge} title={`Fork 元: ${project.forkedFromTitle}`}>
-                <GitFork size={11} aria-hidden="true" />
-                <span>Fork</span>
-              </span>
-            ) : null}
-          </div>
-          <p className={`${styles.cardMeta} tabular-nums`}>
-            {project.bpm} BPM · {project.timeSignature.numerator}/
-            {project.timeSignature.denominator} · {project.tracks.length} トラック · 更新{' '}
-            {formatUpdatedAt(project.updatedAt)}
-          </p>
-        </div>
-
-        <div className={styles.folderAssignRow}>
-          <Folder size={13} aria-hidden="true" className={styles.folderAssignIcon} />
-          <label className={styles.folderAssignLabel}>
-            <span className={styles.srOnly}>{project.title} の所属バンドフォルダ</span>
-            <select
-              className={styles.folderAssignSelect}
-              value={project.folderName ?? ''}
-              disabled={isReadOnly}
-              onChange={(e) => setProjectFolder(project.id, e.target.value || undefined)}
-              aria-label={`${project.title} の所属バンドフォルダ`}
-              data-testid={`folder-select-${project.id}`}
-            >
-              <option value="">未分類</option>
-              {bandFolders.map((folder) => (
-                <option key={folder} value={folder}>
-                  {folder}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-
-        <div className={styles.cardActions}>
-          <PreviewButton
-            cardId={cardId}
-            title={project.title}
-            isPlaying={isPlaying}
-            isLoading={isLoading}
-            onToggle={() => preview.toggleLocalPreview(cardId, project)}
-          />
-
-          <Link
-            to={`/studio/${project.id}`}
-            className={styles.secondaryLink}
-            onClick={() => preview.stopPreview()}
-            aria-label={`${project.title} を開いて編集`}
-          >
-            <Pencil size={14} aria-hidden="true" />
-            <span>開いて編集</span>
-          </Link>
-
-          <button
-            type="button"
-            className={styles.primaryBtn}
-            onClick={() => handleForkProject(project.id)}
-            disabled={isReadOnly}
-            title="最新の編集済み構成をそのまま丸ごと複製して Studio で開きます"
-            aria-label={`${project.title} の最新状態を複製して編集`}
-            data-testid={`fork-btn-${project.id}`}
-          >
-            <GitFork size={14} aria-hidden="true" />
-            <span>複製して編集</span>
-          </button>
-        </div>
-      </article>
-    )
+  const handleCopyInvite = async (bandId: string, url: string) => {
+    try {
+      await navigator.clipboard.writeText(url)
+      setCopiedBandId(bandId)
+      window.setTimeout(() => {
+        setCopiedBandId((curr) => (curr === bandId ? null : curr))
+      }, 2200)
+    } catch {
+      setStatusBanner({
+        kind: 'error',
+        text: 'クリップボードへコピーできませんでした。URL を手動で選択してコピーしてください。',
+      })
+    }
   }
 
-  const isLoggedIn = Boolean(user)
-  const syncBadgeLabel = formatSyncBadgeLabel(isLoggedIn, syncStatus)
-  const isSyncDegraded = isLoggedIn && (syncStatus === 'offline' || syncStatus === 'error')
+  const handleConfirmMemberAction = async () => {
+    if (!memberActionTarget || memberActionBusy) return
+    const { band, member, isSelf } = memberActionTarget
+    setMemberActionBusy(true)
+    try {
+      await removeBandMember(band.id, member.userId)
+      if (isSelf) {
+        for (const project of projectList) {
+          if (
+            project.bandId === band.id &&
+            roleByProjectId[project.id] === 'editor' &&
+            accessSourceByProjectId[project.id] === 'band'
+          ) {
+            deleteProject(project.id)
+          }
+        }
+        setSelectedKey(null)
+      }
+      await refreshBands()
+      await syncNow()
+      setMemberActionTarget(null)
+      setStatusBanner({
+        kind: 'ok',
+        text: isSelf
+          ? `バンド「${band.name}」から退出しました。`
+          : `@${member.username} を「${band.name}」から除名しました。`,
+      })
+    } catch (error) {
+      setStatusBanner({
+        kind: 'error',
+        text: error instanceof Error ? error.message : 'メンバー操作に失敗しました。',
+      })
+      setMemberActionTarget(null)
+    } finally {
+      setMemberActionBusy(false)
+    }
+  }
 
-  const selectedBandGroup =
-    activeFolderTab !== TAB_ALL && activeFolderTab !== TAB_UNCATEGORIZED
-      ? groupedMyProjects.folders.find((group) => group.folderName === activeFolderTab) ?? null
-      : null
+  const handlePromoteLocalFolder = async (folderName: string) => {
+    if (!user || promotingFolder) return
+    setPromotingFolder(folderName)
+    setStatusBanner(null)
+    try {
+      const created = await createBand(folderName, '')
+      for (const project of projectList) {
+        if (!project.bandId && sanitizeFolderName(project.folderName) === folderName) {
+          setProjectBand(project.id, created.id, created.name)
+        }
+      }
+      deleteFolder(folderName)
+      await refreshBands()
+      setSelectedKey(`cloud:${created.id}`)
+      setStatusBanner({
+        kind: 'ok',
+        text: `「${created.name}」をクラウドバンドへ昇格しました。メンバー招待リンクを発行できます。`,
+      })
+    } catch (error) {
+      setStatusBanner({
+        kind: 'error',
+        text:
+          error instanceof Error
+            ? error.message
+            : 'クラウドバンドへの昇格に失敗しました。',
+      })
+    } finally {
+      setPromotingFolder(null)
+    }
+  }
+
+  const activeInvite =
+    activeItem?.kind === 'cloud' ? inviteByBandId[activeItem.band.id] ?? null : null
 
   return (
     <main className={styles.page}>
-      <div className={styles.header}>
+      <header className={styles.header}>
         <div className={styles.headerCopy}>
-          <h1 className={styles.heading}>制作を始める</h1>
-          <div
-            className={`${styles.syncNotice} ${
-              isLoggedIn
-                ? isSyncDegraded
-                  ? styles.syncNoticeWarn
-                  : styles.syncNoticeCloud
-                : styles.syncNoticeLocal
-            }`}
-            role="status"
-            data-testid="home-sync-status"
-          >
-            {isLoggedIn ? (
-              isSyncDegraded ? (
-                <CloudOff size={15} aria-hidden="true" className={styles.syncIcon} />
+          <h1 className={styles.heading}>バンド管理</h1>
+          <p className={styles.syncNotice}>
+            {user ? (
+              syncStatus === 'offline' || syncStatus === 'error' ? (
+                <CloudOff size={14} aria-hidden="true" className={styles.syncIconWarn} />
               ) : (
-                <Cloud size={15} aria-hidden="true" className={styles.syncIcon} />
+                <Cloud size={14} aria-hidden="true" className={styles.syncIconCloud} />
               )
             ) : (
-              <HardDrive size={15} aria-hidden="true" className={styles.syncIcon} />
+              <HardDrive size={14} aria-hidden="true" className={styles.syncIconLocal} />
             )}
-            <span>{syncBadgeLabel}</span>
-          </div>
+            <span>{formatSyncBadgeLabel(Boolean(user), syncStatus)}</span>
+          </p>
         </div>
-        <div className={styles.startActions}>
-          <button
-            type="button"
-            className={styles.quickBtn}
-            onClick={() => openCreateModal('ai')}
-            disabled={isReadOnly}
-          >
-            <Sparkles size={17} aria-hidden="true" />
-            AI Songstarter
-          </button>
+
+        <div className={styles.headerActions}>
+          {user && (
+            <button
+              type="button"
+              className={styles.secondaryBtn}
+              onClick={() => void refreshBands()}
+              disabled={bandsLoading}
+              aria-label="バンド一覧を再読み込み"
+            >
+              <RefreshCw
+                size={15}
+                aria-hidden="true"
+                className={bandsLoading ? styles.spinIcon : undefined}
+              />
+              <span>更新</span>
+            </button>
+          )}
           <button
             type="button"
             className={styles.primaryBtn}
-            onClick={() => openCreateModal('track')}
-            disabled={isReadOnly}
-          >
-            <Plus size={18} aria-hidden="true" />
-            新規作成
-          </button>
-        </div>
-      </div>
-
-      {preview.previewError && (
-        <p className={styles.feedNotice} role="status">
-          {preview.previewError}
-        </p>
-      )}
-
-      {isReadOnly && (
-        <p className={styles.readOnlyNotice} role="status">
-          読み取り専用モードのため、複製（Fork）・新規作成・フォルダ編集・初期デモ復元は無効になっています。
-        </p>
-      )}
-
-      {/* Section 1: Band Folders & My Projects */}
-      <section className={styles.feedSection} aria-label="バンド・マイプロジェクト">
-        <div className={styles.sectionHeader}>
-          <div className={styles.sectionHeadingGroup}>
-            <div className={styles.sectionTitleRow}>
-              <Folder size={18} aria-hidden="true" className={styles.feedIcon} />
-              <h2 className={styles.sectionTitle}>バンド・マイプロジェクト</h2>
-            </div>
-            <p className={styles.sectionNote}>
-              バンド毎に曲を整理し、最新の編集状態をその場で試聴・そのまま複製して制作できます。
-            </p>
-          </div>
-          <span className={`${styles.sectionCount} tabular-nums`}>{myProjects.length} 曲</span>
-        </div>
-
-        <div className={styles.bandFolderBar} role="tablist" aria-label="バンドフォルダ切替">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeFolderTab === TAB_ALL}
-            className={`${styles.folderTab} ${
-              activeFolderTab === TAB_ALL ? styles.folderTabActive : ''
-            }`}
-            onClick={() => handleSelectFolderTab(TAB_ALL)}
-            data-testid="band-tab-all"
-          >
-            <span>すべて</span>
-            <span className={`${styles.folderCountBadge} tabular-nums`}>{myProjects.length}</span>
-          </button>
-
-          {groupedMyProjects.folders.map((group) => (
-            <button
-              key={group.folderName}
-              type="button"
-              role="tab"
-              aria-selected={activeFolderTab === group.folderName}
-              className={`${styles.folderTab} ${
-                activeFolderTab === group.folderName ? styles.folderTabActive : ''
-              }`}
-              onClick={() => handleSelectFolderTab(group.folderName)}
-              data-testid={`band-tab-${group.folderName}`}
-            >
-              <Folder size={13} aria-hidden="true" />
-              <span>{group.folderName}</span>
-              <span className={`${styles.folderCountBadge} tabular-nums`}>
-                {group.projects.length}
-              </span>
-            </button>
-          ))}
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeFolderTab === TAB_UNCATEGORIZED}
-            className={`${styles.folderTab} ${
-              activeFolderTab === TAB_UNCATEGORIZED ? styles.folderTabActive : ''
-            }`}
-            onClick={() => handleSelectFolderTab(TAB_UNCATEGORIZED)}
-            data-testid="band-tab-uncategorized"
-          >
-            <span>未分類</span>
-            <span className={`${styles.folderCountBadge} tabular-nums`}>
-              {groupedMyProjects.uncategorized.length}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            className={styles.addBandBtn}
-            onClick={() => {
-              setNewBandDraft('')
-              setNewBandError(null)
-              setBandModalOpen(true)
-            }}
+            onClick={openCreateModal}
             disabled={isReadOnly}
             data-testid="create-band-btn"
           >
-            <FolderPlus size={14} aria-hidden="true" />
-            <span>＋ バンドを作成</span>
+            <Plus size={16} aria-hidden="true" />
+            <span>バンドを作成</span>
           </button>
         </div>
+      </header>
 
-        {!hydrated ? (
-          <p className={styles.loadingText}>マイプロジェクトを読み込んでいます...</p>
-        ) : activeFolderTab === TAB_ALL ? (
-          myProjects.length === 0 && groupedMyProjects.folders.length === 0 ? (
-            <div className={styles.emptyState}>
-              <p className={styles.emptyText}>
-                まだマイプロジェクトはありません。下のスターターデモを「複製して編集」するか、「新規作成」や「＋ バンドを作成」から制作を始めましょう。
-              </p>
-            </div>
-          ) : groupedMyProjects.folders.length === 0 ? (
-            <div className={styles.cardGrid}>
-              {groupedMyProjects.uncategorized.map(renderMyProjectCard)}
-            </div>
-          ) : (
-            <div className={styles.folderGroupList}>
-              {groupedMyProjects.folders.map((group) => (
-                <div key={group.folderName} className={styles.folderGroup}>
-                  <div className={styles.folderGroupHeader}>
-                    <div className={styles.folderGroupTitleRow}>
-                      <Folder size={15} aria-hidden="true" className={styles.feedIcon} />
-                      <h3 className={styles.folderGroupTitle}>{group.folderName}</h3>
-                      <span className={`${styles.sectionCount} tabular-nums`}>
-                        {group.projects.length} 曲
-                      </span>
-                    </div>
-                    {group.projects.length === 0 && !isReadOnly && (
-                      <div className={styles.folderGroupActions}>
-                        <button
-                          type="button"
-                          className={styles.folderMiniBtn}
-                          onClick={() => openCreateModal('track', group.folderName)}
-                        >
-                          <Plus size={13} aria-hidden="true" />
-                          <span>このバンドで作成</span>
-                        </button>
-                        <button
-                          type="button"
-                          className={styles.folderDeleteBtn}
-                          onClick={() => handleDeleteEmptyFolder(group.folderName)}
-                          aria-label={`空のバンドフォルダ「${group.folderName}」を削除`}
-                        >
-                          <Trash2 size={13} aria-hidden="true" />
-                          <span>空フォルダを削除</span>
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                  {group.projects.length === 0 ? (
-                    <p className={styles.emptyFolderHint}>
-                      まだ曲が入っていません。曲カードのフォルダ選択から割り当てるか、「このバンドで作成」で追加できます。
-                    </p>
-                  ) : (
-                    <div className={styles.cardGrid}>
-                      {group.projects.map(renderMyProjectCard)}
-                    </div>
-                  )}
-                </div>
-              ))}
+      {isReadOnly && (
+        <p className={styles.warnBanner} role="alert">
+          新しい保存データのため読み取り専用モードです。
+        </p>
+      )}
 
-              {groupedMyProjects.uncategorized.length > 0 && (
-                <div className={styles.folderGroup}>
-                  <div className={styles.folderGroupHeader}>
-                    <div className={styles.folderGroupTitleRow}>
-                      <h3 className={styles.folderGroupTitle}>未分類</h3>
-                      <span className={`${styles.sectionCount} tabular-nums`}>
-                        {groupedMyProjects.uncategorized.length} 曲
-                      </span>
-                    </div>
-                  </div>
-                  <div className={styles.cardGrid}>
-                    {groupedMyProjects.uncategorized.map(renderMyProjectCard)}
-                  </div>
-                </div>
-              )}
-            </div>
-          )
-        ) : activeFolderTab === TAB_UNCATEGORIZED ? (
-          groupedMyProjects.uncategorized.length === 0 ? (
-            <div className={styles.emptyState}>
-              <p className={styles.emptyText}>未分類のプロジェクトはありません。</p>
-            </div>
-          ) : (
-            <div className={styles.cardGrid}>
-              {groupedMyProjects.uncategorized.map(renderMyProjectCard)}
-            </div>
-          )
-        ) : selectedBandGroup && selectedBandGroup.projects.length > 0 ? (
-          <div className={styles.cardGrid}>
-            {selectedBandGroup.projects.map(renderMyProjectCard)}
+      {statusBanner && (
+        <p
+          className={
+            statusBanner.kind === 'error' ? styles.errorBanner : styles.statusBanner
+          }
+          role={statusBanner.kind === 'error' ? 'alert' : 'status'}
+          aria-live="polite"
+        >
+          {statusBanner.text}
+        </p>
+      )}
+
+      {bandItems.length === 0 ? (
+        <section className={styles.emptyHub} aria-label="バンド未作成の状態">
+          <div className={styles.emptyHubIcon} aria-hidden="true">
+            <Users size={28} />
           </div>
-        ) : (
-          <div className={styles.emptyState}>
-            <p className={styles.emptyText}>
-              バンド「{activeFolderTab}」にはまだ曲が入っていません。
-            </p>
-            <div className={styles.emptyActions}>
-              <button
-                type="button"
-                className={styles.primaryBtn}
-                onClick={() => openCreateModal('track', activeFolderTab)}
-                disabled={isReadOnly}
-              >
-                <Plus size={15} aria-hidden="true" />
-                <span>このバンドで新規作成</span>
-              </button>
-              <button
-                type="button"
-                className={styles.folderDeleteBtn}
-                onClick={() => handleDeleteEmptyFolder(activeFolderTab)}
-                disabled={isReadOnly}
-              >
-                <Trash2 size={14} aria-hidden="true" />
-                <span>空フォルダを削除</span>
-              </button>
-            </div>
-          </div>
-        )}
-      </section>
-
-      {/* Section 2: Starter Demos */}
-      <section className={styles.feedSection} aria-label="スターターデモ楽曲一覧">
-        <div className={styles.sectionHeader}>
-          <div className={styles.sectionHeadingGroup}>
-            <h2 className={styles.sectionTitle}>スターターデモから始める</h2>
-            <p className={styles.sectionNote}>
-              デモをその場で試聴したり、「複製して編集」で最新状態のまま自分用の曲を作れます。
-            </p>
-          </div>
-          <span className={`${styles.sectionCount} tabular-nums`}>{demos.length} 曲</span>
-        </div>
-
-        {!hydrated ? (
-          <p className={styles.loadingText}>デモプロジェクトを読み込んでいます...</p>
-        ) : demos.length === 0 ? (
-          <div className={styles.emptyState}>
-            <p className={styles.emptyText}>表示できる初期デモがありません。</p>
+          <h2 className={styles.emptyHubTitle}>まだバンドがありません</h2>
+          <p className={styles.emptyHubText}>
+            バンドを作成すると、メンバーを招待リンクで呼び込み、バンドに紐付けた曲をチーム全員で自動共有できます。
+          </p>
+          <div className={styles.emptyHubActions}>
             <button
               type="button"
               className={styles.primaryBtn}
-              onClick={resetSeedDemos}
+              onClick={openCreateModal}
               disabled={isReadOnly}
             >
-              初期デモを復元
+              <Plus size={16} aria-hidden="true" />
+              <span>最初のバンドを作成</span>
             </button>
+            {!user && (
+              <button
+                type="button"
+                className={styles.secondaryBtn}
+                onClick={openAuthModal}
+              >
+                <LogIn size={15} aria-hidden="true" />
+                <span>ログインしてクラウドバンドを使う</span>
+              </button>
+            )}
+            <Link to="/projects" className={styles.secondaryLink}>
+              <span>マイプロジェクトを見る</span>
+              <ArrowRight size={15} aria-hidden="true" />
+            </Link>
           </div>
-        ) : (
-          <div className={styles.cardGrid}>
-            {demos.map((demo) => {
-              const cardId = `demo:${demo.id}`
-              const isPlaying = preview.activeId === cardId
-              const isLoading = preview.loadingId === cardId
-              const modified = modifiedDemoIds.has(demo.id)
-              const latestDerived = latestDerivedByDemoId.get(demo.id) ?? null
-              const target: PreviewSeekTarget = { kind: 'local', project: demo }
+        </section>
+      ) : (
+        <div className={styles.hubGrid}>
+          <section className={styles.listPane} aria-label="所属バンド一覧">
+            <div className={styles.paneHeader}>
+              <h2 className={styles.paneTitle}>所属バンド</h2>
+              <span className={`${styles.paneCount} tabular-nums`}>{bandItems.length}</span>
+            </div>
 
-              return (
-                <article
-                  key={demo.id}
-                  className={`${styles.card} ${isPlaying ? styles.cardPlaying : ''}`}
-                  data-testid={`demo-card-${demo.id}`}
-                >
-                  <div className={styles.coverWrap}>
-                    <ProjectCover id={demo.id} forkedFromId={demo.forkedFromId} />
-                    <SlimSeekBar
-                      cardId={cardId}
-                      title={demo.title}
-                      isPlaying={isPlaying}
-                      setPlayheadRef={preview.setPlayheadRef}
-                      onSeek={(ratio) => preview.seekPreview(cardId, ratio, target)}
-                    />
-                  </div>
-                  <div className={styles.cardTop}>
-                    <div className={styles.cardTitleRow}>
-                      <h3 className={styles.cardTitle}>{demo.title}</h3>
-                      {modified && (
-                        <span className={styles.editedBadge}>編集済みを反映</span>
-                      )}
-                    </div>
-                    <p className={`${styles.cardMeta} tabular-nums`}>
-                      {demo.bpm} BPM · {demo.timeSignature.numerator}/
-                      {demo.timeSignature.denominator} · {demo.tracks.length} トラック
-                    </p>
-                  </div>
-
-                  {latestDerived && (
-                    <div
-                      className={styles.derivedCallout}
-                      data-testid={`demo-derived-${demo.id}`}
+            <ul className={styles.bandList}>
+              {bandItems.map((item) => {
+                const isSelected = activeItem?.key === item.key
+                const name = item.kind === 'cloud' ? item.band.name : item.name
+                return (
+                  <li key={item.key}>
+                    <button
+                      type="button"
+                      className={`${styles.bandRowBtn} ${
+                        isSelected ? styles.bandRowBtnActive : ''
+                      }`}
+                      onClick={() => setSelectedKey(item.key)}
+                      aria-pressed={isSelected}
+                      data-testid={`band-item-${name}`}
                     >
-                      <div className={styles.derivedInfo}>
-                        <span className={styles.derivedLabel}>最新の編集版あり</span>
-                        <span className={styles.derivedTitle}>{latestDerived.title}</span>
-                        <span className={`${styles.derivedMeta} tabular-nums`}>
-                          {latestDerived.bpm} BPM · {latestDerived.tracks.length} トラック
+                      <div className={styles.bandRowTop}>
+                        <span className={styles.bandRowName}>{name}</span>
+                        {item.kind === 'cloud' ? (
+                          <span
+                            className={
+                              item.band.myRole === 'owner'
+                                ? styles.roleBadgeOwner
+                                : styles.roleBadgeMember
+                            }
+                          >
+                            {item.band.myRole === 'owner' ? 'オーナー' : 'メンバー'}
+                          </span>
+                        ) : (
+                          <span className={styles.roleBadgeLocal}>ローカル</span>
+                        )}
+                      </div>
+                      <div className={`${styles.bandRowMeta} tabular-nums`}>
+                        {item.kind === 'cloud' ? (
+                          <span>
+                            <Users size={12} aria-hidden="true" /> {item.band.memberCount} 人
+                          </span>
+                        ) : (
+                          <span>
+                            <Folder size={12} aria-hidden="true" /> ローカルフォルダ
+                          </span>
+                        )}
+                        <span>
+                          <Music size={12} aria-hidden="true" /> {item.songCount} 曲
                         </span>
                       </div>
-                      <div className={styles.derivedActions}>
-                        <Link
-                          to={`/studio/${latestDerived.id}`}
-                          className={styles.derivedLink}
-                          onClick={() => preview.stopPreview()}
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+          </section>
+
+          {activeItem && (
+            <section className={styles.detailPane} aria-label="バンド詳細管理">
+              {activeItem.kind === 'cloud' ? (
+                <>
+                  <div className={styles.detailHeader}>
+                    <div className={styles.detailTitleGroup}>
+                      <div className={styles.detailTitleRow}>
+                        <h2 className={styles.detailTitle}>{activeItem.band.name}</h2>
+                        <span
+                          className={
+                            activeItem.band.myRole === 'owner'
+                              ? styles.roleBadgeOwner
+                              : styles.roleBadgeMember
+                          }
                         >
-                          開く
-                        </Link>
+                          {activeItem.band.myRole === 'owner' ? 'オーナー' : 'メンバー'}
+                        </span>
+                      </div>
+                      <p className={styles.detailDescription}>
+                        {activeItem.band.description || 'バンドの説明メモはまだ登録されていません。'}
+                      </p>
+                      <p className={`${styles.detailMeta} tabular-nums`}>
+                        オーナー: @{activeItem.band.ownerUsername} · 作成{' '}
+                        {formatDate(activeItem.band.createdAt)}
+                      </p>
+                    </div>
+
+                    {activeItem.band.myRole === 'owner' && (
+                      <div className={styles.detailHeaderActions}>
                         <button
                           type="button"
-                          className={styles.derivedForkBtn}
-                          onClick={() => handleForkProject(latestDerived.id)}
+                          className={styles.secondaryBtn}
+                          onClick={() => openEditModal(activeItem)}
                           disabled={isReadOnly}
                         >
-                          最新版を複製
+                          <Pencil size={14} aria-hidden="true" />
+                          <span>編集</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={styles.dangerBtn}
+                          onClick={() => setDeleteTarget(activeItem)}
+                          disabled={isReadOnly}
+                        >
+                          <Trash2 size={14} aria-hidden="true" />
+                          <span>削除</span>
                         </button>
                       </div>
+                    )}
+                  </div>
+
+                  <div className={styles.projectJumpCard}>
+                    <div className={styles.projectJumpCopy}>
+                      <span className={styles.projectJumpLabel}>このバンドの曲</span>
+                      <strong className={`${styles.projectJumpCount} tabular-nums`}>
+                        {activeItem.songCount} 件のプロジェクト
+                      </strong>
                     </div>
-                  )}
-
-                  <div className={styles.cardActions}>
-                    <PreviewButton
-                      cardId={cardId}
-                      title={demo.title}
-                      isPlaying={isPlaying}
-                      isLoading={isLoading}
-                      onToggle={() => preview.toggleLocalPreview(cardId, demo)}
-                    />
-
-                    <button
-                      type="button"
-                      className={styles.primaryBtn}
-                      onClick={() => handleForkProject(demo.id)}
-                      disabled={isReadOnly}
-                      title="元デモの最新状態を複製して自分専用のコピーを作成します"
-                      aria-label={`${demo.title} を複製して制作（Fork）`}
-                      data-testid={`fork-btn-${demo.id}`}
-                    >
-                      <GitFork size={14} aria-hidden="true" />
-                      <span>複製して編集</span>
-                    </button>
-
                     <Link
-                      to={`/studio/${demo.id}`}
-                      className={styles.secondaryLink}
-                      onClick={() => preview.stopPreview()}
-                      title="コピーを増やさず Studio で開いて構成を確認・編集します"
-                      aria-label={`${demo.title} を Studio で開く`}
+                      to={`/projects?band=${encodeURIComponent(activeItem.band.name)}`}
+                      className={styles.primaryLink}
+                      data-testid="goto-band-projects-link"
                     >
-                      <ExternalLink size={14} aria-hidden="true" />
-                      <span>Studio で開く</span>
+                      <span>このバンドのプロジェクトを見る</span>
+                      <ArrowRight size={15} aria-hidden="true" />
                     </Link>
                   </div>
-                </article>
-              )
-            })}
-          </div>
-        )}
-      </section>
 
-      {/* Section 3: Community Public Feed */}
-      <section className={styles.feedSection} aria-label="コミュニティ公開フィード">
-        <div className={styles.sectionHeader}>
-          <div className={styles.sectionHeadingGroup}>
-            <div className={styles.sectionTitleRow}>
-              <Globe size={17} aria-hidden="true" className={styles.feedIcon} />
-              <h2 className={styles.sectionTitle}>コミュニティ公開フィード</h2>
-            </div>
-            <p className={styles.sectionNote}>
-              トップ画面のまま試聴して、いいねや Fork で参加しましょう。
-            </p>
-          </div>
-          <button
-            type="button"
-            className={styles.refreshBtn}
-            onClick={() => void loadPublicFeed()}
-            disabled={feedLoading}
-            aria-label="公開フィードを再読み込み"
-          >
-            <RefreshCw size={14} aria-hidden="true" />
-            <span>更新</span>
-          </button>
-        </div>
-
-        {feedError && (
-          <p className={styles.feedNotice} role="status">
-            {feedError}
-          </p>
-        )}
-
-        {feedLoading ? (
-          <p className={styles.loadingText}>コミュニティ公開フィードを読み込んでいます...</p>
-        ) : feedItems.length === 0 ? (
-          <div className={styles.emptyState}>
-            <p className={styles.emptyText}>
-              まだ公開されているプロジェクトはありません。スタジオの「書き出し・共有」から自分の楽曲を公開するとここに表示されます。
-            </p>
-          </div>
-        ) : (
-          <div className={styles.cardGrid}>
-            {feedItems.map((item) => {
-              const cardId = `feed:${item.id}`
-              const isPlaying = preview.activeId === cardId
-              const isLoading = preview.loadingId === cardId
-              const target: PreviewSeekTarget = { kind: 'public', feedProjectId: item.id }
-
-              return (
-                <article
-                  key={item.id}
-                  className={`${styles.card} ${isPlaying ? styles.cardPlaying : ''}`}
-                >
-                  <div className={styles.coverWrap}>
-                    <ProjectCover id={item.id} />
-                    <SlimSeekBar
-                      cardId={cardId}
-                      title={item.title}
-                      isPlaying={isPlaying}
-                      setPlayheadRef={preview.setPlayheadRef}
-                      onSeek={(ratio) => preview.seekPreview(cardId, ratio, target)}
-                    />
-                  </div>
-                  <div className={styles.cardTop}>
-                    <div className={styles.cardTitleRow}>
-                      <h3 className={styles.cardTitle}>{item.title}</h3>
-                      <span className={styles.authorTag}>@{item.ownerUsername}</span>
+                  <div className={styles.sectionBlock}>
+                    <div className={styles.sectionHeader}>
+                      <h3 className={styles.sectionTitle}>メンバー招待</h3>
+                      {activeItem.band.myRole === 'owner' && (
+                        <button
+                          type="button"
+                          className={styles.secondaryBtn}
+                          onClick={() => void handleIssueInvite(activeItem.band)}
+                          disabled={inviteBusyBandId === activeItem.band.id}
+                          data-testid="issue-band-invite-btn"
+                        >
+                          {inviteBusyBandId === activeItem.band.id ? (
+                            <Loader2 size={14} aria-hidden="true" className={styles.spinIcon} />
+                          ) : (
+                            <Link2 size={14} aria-hidden="true" />
+                          )}
+                          <span>招待リンクを発行</span>
+                        </button>
+                      )}
                     </div>
-                    <p className={`${styles.cardMeta} tabular-nums`}>
-                      {item.bpm} BPM · {item.trackCount} トラック
-                    </p>
+
+                    {activeItem.band.myRole === 'owner' ? (
+                      activeInvite ? (
+                        <div className={styles.inviteBox}>
+                          <div className={styles.inviteUrlRow}>
+                            <input
+                              type="text"
+                              readOnly
+                              value={activeInvite.url}
+                              className={styles.inviteUrlInput}
+                              aria-label="バンド招待リンク"
+                              onFocus={(e) => e.currentTarget.select()}
+                              data-testid="band-invite-url-input"
+                            />
+                            <button
+                              type="button"
+                              className={styles.primaryBtn}
+                              onClick={() =>
+                                void handleCopyInvite(activeItem.band.id, activeInvite.url)
+                              }
+                            >
+                              {copiedBandId === activeItem.band.id ? (
+                                <Check size={15} aria-hidden="true" />
+                              ) : (
+                                <Copy size={15} aria-hidden="true" />
+                              )}
+                              <span>
+                                {copiedBandId === activeItem.band.id ? 'コピー済' : 'コピー'}
+                              </span>
+                            </button>
+                          </div>
+                          <p className={`${styles.inviteExpiry} tabular-nums`}>
+                            有効期限: {formatDateTime(activeInvite.expiresAt)}（7 日間有効）
+                          </p>
+                        </div>
+                      ) : (
+                        <p className={styles.mutedNote}>
+                          招待リンクを発行してメンバーに共有すると、参加したメンバーへこのバンドの曲が自動共有されます。
+                        </p>
+                      )
+                    ) : (
+                      <p className={styles.mutedNote}>
+                        メンバーの招待リンク発行はバンドオーナー（@{activeItem.band.ownerUsername}）のみ行えます。
+                      </p>
+                    )}
                   </div>
 
-                  <div className={styles.socialRow}>
-                    <button
-                      type="button"
-                      className={`${styles.likeBtn} ${item.likedByMe ? styles.likeBtnActive : ''}`}
-                      onClick={() => void handleToggleFeedLike(item)}
-                      disabled={likingFeedId === item.id}
-                      aria-pressed={item.likedByMe}
-                      aria-label={`${item.title} にいいね（現在 ${item.likeCount} 件）`}
-                    >
-                      <Heart
-                        size={14}
-                        aria-hidden="true"
-                        fill={item.likedByMe ? 'currentColor' : 'none'}
-                      />
-                      <span className="tabular-nums">{item.likeCount}</span>
-                    </button>
-                    <span className={`${styles.forkStat} tabular-nums`}>
-                      <GitFork size={13} aria-hidden="true" />
-                      <span>{item.forkCount} Fork</span>
-                    </span>
+                  <div className={styles.sectionBlock}>
+                    <div className={styles.sectionHeader}>
+                      <h3 className={styles.sectionTitle}>
+                        メンバー一覧（{activeItem.band.memberCount} 人）
+                      </h3>
+                    </div>
+
+                    <ul className={styles.memberList}>
+                      {activeItem.band.members.map((member) => {
+                        const isBandOwner = member.userId === activeItem.band.ownerId
+                        const isSelf = user?.id === member.userId
+                        const canKick =
+                          activeItem.band.myRole === 'owner' && !isBandOwner
+                        const canLeave =
+                          activeItem.band.myRole !== 'owner' && isSelf
+
+                        return (
+                          <li key={member.userId} className={styles.memberRow}>
+                            <div className={styles.memberInfo}>
+                              <span className={styles.memberName}>
+                                {isBandOwner && (
+                                  <Crown
+                                    size={14}
+                                    aria-hidden="true"
+                                    className={styles.ownerCrown}
+                                  />
+                                )}
+                                <span>@{member.username}</span>
+                                {isSelf && <span className={styles.selfTag}>自分</span>}
+                              </span>
+                              <span className={`${styles.memberMeta} tabular-nums`}>
+                                {isBandOwner ? 'オーナー' : 'メンバー'} · 参加{' '}
+                                {formatDate(member.joinedAt)}
+                              </span>
+                            </div>
+
+                            {canKick && (
+                              <button
+                                type="button"
+                                className={styles.dangerMiniBtn}
+                                onClick={() =>
+                                  setMemberActionTarget({
+                                    band: activeItem.band,
+                                    member,
+                                    isSelf: false,
+                                  })
+                                }
+                              >
+                                <UserMinus size={14} aria-hidden="true" />
+                                <span>除名</span>
+                              </button>
+                            )}
+                            {canLeave && (
+                              <button
+                                type="button"
+                                className={styles.dangerMiniBtn}
+                                onClick={() =>
+                                  setMemberActionTarget({
+                                    band: activeItem.band,
+                                    member,
+                                    isSelf: true,
+                                  })
+                                }
+                              >
+                                <LogOut size={14} aria-hidden="true" />
+                                <span>退出</span>
+                              </button>
+                            )}
+                          </li>
+                        )
+                      })}
+                    </ul>
                   </div>
+                </>
+              ) : (
+                <>
+                  <div className={styles.detailHeader}>
+                    <div className={styles.detailTitleGroup}>
+                      <div className={styles.detailTitleRow}>
+                        <h2 className={styles.detailTitle}>{activeItem.name}</h2>
+                        <span className={styles.roleBadgeLocal}>ローカルバンド</span>
+                      </div>
+                      <p className={styles.detailDescription}>
+                        このブラウザ内に保存されているバンドフォルダです。
+                      </p>
+                    </div>
 
-                  <div className={styles.cardActions}>
-                    <PreviewButton
-                      cardId={cardId}
-                      title={item.title}
-                      isPlaying={isPlaying}
-                      isLoading={isLoading}
-                      loadingLabel="読込中…"
-                      onToggle={() => preview.togglePublicPreview(cardId, item.id)}
-                    />
-
-                    {item.allowFork ? (
+                    <div className={styles.detailHeaderActions}>
                       <button
                         type="button"
-                        className={styles.primaryBtn}
-                        onClick={() => void handleForkFeedItem(item)}
-                        disabled={isReadOnly || forkingFeedId === item.id}
-                        aria-label={`${item.title} を複製して制作（Fork）`}
+                        className={styles.secondaryBtn}
+                        onClick={() => openEditModal(activeItem)}
+                        disabled={isReadOnly}
                       >
-                        <GitFork size={14} aria-hidden="true" />
-                        <span>{forkingFeedId === item.id ? '複製中…' : '複製して編集'}</span>
+                        <Pencil size={14} aria-hidden="true" />
+                        <span>改名</span>
                       </button>
-                    ) : (
-                      <span className={styles.forkDisabledNote}>Fork 不可</span>
-                    )}
+                      <button
+                        type="button"
+                        className={styles.dangerBtn}
+                        onClick={() => setDeleteTarget(activeItem)}
+                        disabled={isReadOnly}
+                      >
+                        <Trash2 size={14} aria-hidden="true" />
+                        <span>削除</span>
+                      </button>
+                    </div>
+                  </div>
 
+                  <div className={styles.projectJumpCard}>
+                    <div className={styles.projectJumpCopy}>
+                      <span className={styles.projectJumpLabel}>このバンドの曲</span>
+                      <strong className={`${styles.projectJumpCount} tabular-nums`}>
+                        {activeItem.songCount} 件のプロジェクト
+                      </strong>
+                    </div>
                     <Link
-                      to={`/studio/${item.id}`}
-                      className={styles.secondaryLink}
-                      onClick={() => preview.stopPreview()}
-                      aria-label={`${item.title} を Studio で開く`}
+                      to={`/projects?band=${encodeURIComponent(activeItem.name)}`}
+                      className={styles.primaryLink}
+                      data-testid="goto-band-projects-link"
                     >
-                      <ExternalLink size={14} aria-hidden="true" />
-                      <span>Studio で開く</span>
+                      <span>このバンドのプロジェクトを見る</span>
+                      <ArrowRight size={15} aria-hidden="true" />
                     </Link>
                   </div>
-                </article>
-              )
-            })}
-          </div>
-        )}
-      </section>
 
+                  <div className={styles.sectionBlock}>
+                    <h3 className={styles.sectionTitle}>メンバー招待・クラウド共有</h3>
+                    {user ? (
+                      <div className={styles.promoteCard}>
+                        <p className={styles.mutedNote}>
+                          このローカルフォルダをクラウドバンドへ昇格すると、招待リンクでメンバーを招待し、紐付いた曲を自動共有できます。
+                        </p>
+                        <button
+                          type="button"
+                          className={styles.primaryBtn}
+                          onClick={() => void handlePromoteLocalFolder(activeItem.name)}
+                          disabled={promotingFolder === activeItem.name}
+                          data-testid="promote-local-band-btn"
+                        >
+                          {promotingFolder === activeItem.name ? (
+                            <Loader2 size={15} aria-hidden="true" className={styles.spinIcon} />
+                          ) : (
+                            <CloudUpload size={15} aria-hidden="true" />
+                          )}
+                          <span>クラウドバンドへ昇格して招待を有効化</span>
+                        </button>
+                      </div>
+                    ) : (
+                      <div className={styles.loginInviteCard}>
+                        <p className={styles.mutedNote}>
+                          ログインするとメンバーをバンドへ招待して曲を自動共有できます。
+                        </p>
+                        <button
+                          type="button"
+                          className={styles.primaryBtn}
+                          onClick={openAuthModal}
+                          data-testid="band-invite-login-btn"
+                        >
+                          <LogIn size={15} aria-hidden="true" />
+                          <span>ログイン / 新規登録</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+            </section>
+          )}
+        </div>
+      )}
+
+      {/* Create Band Modal */}
       <ModalFrame
-        open={bandModalOpen}
-        title="バンドフォルダを作成"
-        onClose={() => setBandModalOpen(false)}
+        open={createOpen}
+        title="バンドを作成"
+        onClose={() => {
+          if (!createBusy) setCreateOpen(false)
+        }}
       >
-        <form className={styles.bandModalForm} onSubmit={handleCreateBandSubmit}>
-          <label className={styles.bandModalField}>
-            <span className={styles.bandModalLabel}>バンド名・フォルダ名（最大 40 文字）</span>
+        <form className={styles.modalForm} onSubmit={(e) => void handleCreateSubmit(e)}>
+          <label className={styles.modalField}>
+            <span className={styles.modalLabel}>バンド名（1〜40 文字）</span>
             <input
               type="text"
-              value={newBandDraft}
+              value={createName}
+              maxLength={MAX_BAND_NAME_LENGTH}
               onChange={(e) => {
-                setNewBandDraft(e.target.value)
-                setNewBandError(null)
+                setCreateName(e.target.value)
+                setCreateError(null)
               }}
-              placeholder="例: Midnight Club / アコースティック編成"
-              maxLength={MAX_FOLDER_NAME_LENGTH}
+              placeholder="例: Midnight Club / 軽音部 A バンド"
+              className={styles.modalInput}
               autoFocus
-              className={styles.bandModalInput}
-              data-testid="band-name-input"
+              disabled={createBusy}
+              data-testid="create-band-name-input"
             />
           </label>
-          {newBandError && (
-            <p className={styles.bandModalError} role="alert">
-              {newBandError}
+
+          {user && (
+            <label className={styles.modalField}>
+              <span className={styles.modalLabel}>説明メモ（任意・200 文字まで）</span>
+              <textarea
+                value={createDescription}
+                maxLength={MAX_BAND_DESCRIPTION_LENGTH}
+                onChange={(e) => {
+                  setCreateDescription(e.target.value)
+                  setCreateError(null)
+                }}
+                placeholder="例: 学園祭ライブ用セットリスト・新曲デモ共有"
+                className={styles.modalTextarea}
+                rows={3}
+                disabled={createBusy}
+                data-testid="create-band-desc-input"
+              />
+            </label>
+          )}
+
+          {createError && (
+            <p className={styles.modalError} role="alert">
+              {createError}
             </p>
           )}
-          <div className={styles.bandModalActions}>
+
+          <div className={styles.modalActions}>
             <button
               type="button"
-              className={styles.secondaryLink}
-              onClick={() => setBandModalOpen(false)}
+              className={styles.secondaryBtn}
+              disabled={createBusy}
+              onClick={() => setCreateOpen(false)}
             >
               キャンセル
             </button>
             <button
               type="submit"
               className={styles.primaryBtn}
-              data-testid="band-create-submit-btn"
+              disabled={createBusy}
+              data-testid="create-band-submit-btn"
             >
-              <FolderPlus size={15} aria-hidden="true" />
+              {createBusy ? (
+                <Loader2 size={15} aria-hidden="true" className={styles.spinIcon} />
+              ) : (
+                <Plus size={15} aria-hidden="true" />
+              )}
               <span>作成する</span>
             </button>
           </div>
         </form>
       </ModalFrame>
 
-      <NewTrackModal
-        open={createTab !== null}
-        initialTab={createTab ?? 'ai'}
-        allowAddTracks={false}
-        bandFolders={bandFolders}
-        defaultFolderName={createDefaultFolder}
-        onClose={() => setCreateTab(null)}
-        onCreateTrack={handleCreateFromModal}
-        onSongstarterResult={handleSongstarterFromHome}
-      />
+      {/* Edit Band Modal */}
+      <ModalFrame
+        open={editTarget !== null}
+        title={editTarget?.kind === 'cloud' ? 'バンド情報を編集' : 'ローカルバンド名を変更'}
+        onClose={() => {
+          if (!editBusy) setEditTarget(null)
+        }}
+      >
+        <form className={styles.modalForm} onSubmit={(e) => void handleEditSubmit(e)}>
+          <label className={styles.modalField}>
+            <span className={styles.modalLabel}>バンド名（1〜40 文字）</span>
+            <input
+              type="text"
+              value={editName}
+              maxLength={MAX_BAND_NAME_LENGTH}
+              onChange={(e) => {
+                setEditName(e.target.value)
+                setEditError(null)
+              }}
+              className={styles.modalInput}
+              autoFocus
+              disabled={editBusy}
+            />
+          </label>
+
+          {editTarget?.kind === 'cloud' && (
+            <label className={styles.modalField}>
+              <span className={styles.modalLabel}>説明メモ（任意・200 文字まで）</span>
+              <textarea
+                value={editDescription}
+                maxLength={MAX_BAND_DESCRIPTION_LENGTH}
+                onChange={(e) => {
+                  setEditDescription(e.target.value)
+                  setEditError(null)
+                }}
+                className={styles.modalTextarea}
+                rows={3}
+                disabled={editBusy}
+              />
+            </label>
+          )}
+
+          {editError && (
+            <p className={styles.modalError} role="alert">
+              {editError}
+            </p>
+          )}
+
+          <div className={styles.modalActions}>
+            <button
+              type="button"
+              className={styles.secondaryBtn}
+              disabled={editBusy}
+              onClick={() => setEditTarget(null)}
+            >
+              キャンセル
+            </button>
+            <button type="submit" className={styles.primaryBtn} disabled={editBusy}>
+              <span>保存する</span>
+            </button>
+          </div>
+        </form>
+      </ModalFrame>
+
+      {/* Delete Band Confirmation Modal */}
+      <ModalFrame
+        open={deleteTarget !== null}
+        title="バンドを削除"
+        onClose={() => {
+          if (!deleteBusy) setDeleteTarget(null)
+        }}
+      >
+        {deleteTarget && (
+          <div className={styles.modalForm}>
+            <p className={styles.dialogText}>
+              「{deleteTarget.kind === 'cloud' ? deleteTarget.band.name : deleteTarget.name}」を削除しますか？
+            </p>
+            <p className={styles.dialogSubText}>
+              バンドに紐付いている曲自体は削除されず、「未分類」になります。
+              {deleteTarget.kind === 'cloud' &&
+                ' メンバー一覧と発行済み招待リンクは削除されます。'}
+            </p>
+            <div className={styles.modalActions}>
+              <button
+                type="button"
+                className={styles.secondaryBtn}
+                disabled={deleteBusy}
+                onClick={() => setDeleteTarget(null)}
+              >
+                キャンセル
+              </button>
+              <button
+                type="button"
+                className={styles.dangerBtn}
+                disabled={deleteBusy}
+                onClick={() => void handleConfirmDelete()}
+              >
+                <Trash2 size={15} aria-hidden="true" />
+                <span>削除する</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </ModalFrame>
+
+      {/* Kick / Leave Band Confirmation Modal */}
+      <ModalFrame
+        open={memberActionTarget !== null}
+        title={memberActionTarget?.isSelf ? 'バンドから退出' : 'メンバーを除名'}
+        onClose={() => {
+          if (!memberActionBusy) setMemberActionTarget(null)
+        }}
+      >
+        {memberActionTarget && (
+          <div className={styles.modalForm}>
+            <p className={styles.dialogText}>
+              {memberActionTarget.isSelf
+                ? `「${memberActionTarget.band.name}」から退出しますか？`
+                : `@${memberActionTarget.member.username} を「${memberActionTarget.band.name}」から除名しますか？`}
+            </p>
+            <p className={styles.dialogSubText}>
+              {memberActionTarget.isSelf
+                ? '退出すると、このバンドに共有されている他のメンバーの曲へアクセスできなくなります。'
+                : '除名されたメンバーは、このバンドに共有されている曲へアクセスできなくなります。'}
+            </p>
+            <div className={styles.modalActions}>
+              <button
+                type="button"
+                className={styles.secondaryBtn}
+                disabled={memberActionBusy}
+                onClick={() => setMemberActionTarget(null)}
+              >
+                キャンセル
+              </button>
+              <button
+                type="button"
+                className={styles.dangerBtn}
+                disabled={memberActionBusy}
+                onClick={() => void handleConfirmMemberAction()}
+              >
+                <span>{memberActionTarget.isSelf ? '退出する' : '除名する'}</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </ModalFrame>
     </main>
   )
 }

@@ -3,6 +3,7 @@ import {
   sanitizeSongstarterBlueprint,
   type SongstarterRequest,
 } from '../src/domain/aiSongstarterCore.ts'
+import { sanitizeBandId } from '../src/domain/band.ts'
 import { detectVersionConflict } from '../src/domain/collab.ts'
 import {
   buildClearSessionCookie,
@@ -17,6 +18,16 @@ import {
   verifyCsrf,
   verifyPassword,
 } from './auth.ts'
+import {
+  handleAcceptBandInvite,
+  handleCreateBand,
+  handleCreateBandInvite,
+  handleDeleteBand,
+  handleGetBandInvitePreview,
+  handleListBands,
+  handleRemoveBandMember,
+  handleUpdateBand,
+} from './bands.ts'
 import {
   handleAcceptInvite,
   handleCloudForkPublicProject,
@@ -53,6 +64,7 @@ interface AuthedUser {
 interface ProjectRow {
   readonly id: string
   readonly owner_id: string
+  readonly band_id?: string | null
   readonly title: string
   readonly bpm: number
   readonly updated_at: number
@@ -146,13 +158,26 @@ async function canAccessAsset(
       `SELECT 1 AS found
        FROM projects p
        LEFT JOIN project_collaborators pc ON pc.project_id = p.id AND pc.user_id = ?
+       LEFT JOIN band_members bm_viewer ON p.band_id IS NOT NULL AND bm_viewer.band_id = p.band_id AND bm_viewer.user_id = ?
        WHERE p.deleted_at IS NULL
          AND instr(p.payload_json, ?) > 0
-         AND (p.is_public = 1 OR p.owner_id = ? OR pc.user_id IS NOT NULL)
-         AND (p.owner_id = ? OR EXISTS (SELECT 1 FROM project_collaborators pc_owner WHERE pc_owner.project_id = p.id AND pc_owner.user_id = ?))
+         AND (p.is_public = 1 OR p.owner_id = ? OR pc.user_id IS NOT NULL OR bm_viewer.user_id IS NOT NULL)
+         AND (
+           p.owner_id = ?
+           OR EXISTS (SELECT 1 FROM project_collaborators pc_owner WHERE pc_owner.project_id = p.id AND pc_owner.user_id = ?)
+           OR (p.band_id IS NOT NULL AND EXISTS (SELECT 1 FROM band_members bm_owner WHERE bm_owner.band_id = p.band_id AND bm_owner.user_id = ?))
+         )
        LIMIT 1`,
     )
-      .bind(viewerUserId, quotedAssetId, viewerUserId, assetOwnerId, assetOwnerId)
+      .bind(
+        viewerUserId,
+        viewerUserId,
+        quotedAssetId,
+        viewerUserId,
+        assetOwnerId,
+        assetOwnerId,
+        assetOwnerId,
+      )
       .first<{ found: number }>()
     return row !== null
   }
@@ -162,10 +187,14 @@ async function canAccessAsset(
      WHERE p.is_public = 1
        AND p.deleted_at IS NULL
        AND instr(p.payload_json, ?) > 0
-       AND (p.owner_id = ? OR EXISTS (SELECT 1 FROM project_collaborators pc_owner WHERE pc_owner.project_id = p.id AND pc_owner.user_id = ?))
+       AND (
+         p.owner_id = ?
+         OR EXISTS (SELECT 1 FROM project_collaborators pc_owner WHERE pc_owner.project_id = p.id AND pc_owner.user_id = ?)
+         OR (p.band_id IS NOT NULL AND EXISTS (SELECT 1 FROM band_members bm_owner WHERE bm_owner.band_id = p.band_id AND bm_owner.user_id = ?))
+       )
      LIMIT 1`,
   )
-    .bind(quotedAssetId, assetOwnerId, assetOwnerId)
+    .bind(quotedAssetId, assetOwnerId, assetOwnerId, assetOwnerId)
     .first<{ found: number }>()
   return row !== null
 }
@@ -293,38 +322,72 @@ async function handleLogout(request: Request, env: Env): Promise<Response> {
 
 async function handleListProjects(user: AuthedUser, env: Env): Promise<Response> {
   const { results } = await env.DB.prepare(
-    `SELECT p.id, p.owner_id, p.title, p.bpm, p.updated_at, p.is_public, p.allow_fork, p.version, p.payload_json,
+    `SELECT p.id, p.owner_id, p.band_id, b.name AS band_name, p.title, p.bpm, p.updated_at,
+            p.is_public, p.allow_fork, p.version, p.payload_json,
             u.username AS owner_username,
             CASE WHEN p.owner_id = ? THEN 'owner' ELSE 'editor' END AS my_role,
+            CASE
+              WHEN p.owner_id = ? THEN 'owner'
+              WHEN pc.user_id IS NOT NULL THEN 'collaborator'
+              ELSE 'band'
+            END AS access_source,
             (SELECT COUNT(*) FROM project_collaborators pc2 WHERE pc2.project_id = p.id) AS collaborator_count
      FROM projects p
      JOIN users u ON u.id = p.owner_id
+     LEFT JOIN bands b ON b.id = p.band_id
      LEFT JOIN project_collaborators pc ON pc.project_id = p.id AND pc.user_id = ?
-     WHERE p.deleted_at IS NULL AND (p.owner_id = ? OR pc.user_id IS NOT NULL)
+     LEFT JOIN band_members bm ON p.band_id IS NOT NULL AND bm.band_id = p.band_id AND bm.user_id = ?
+     WHERE p.deleted_at IS NULL AND (p.owner_id = ? OR pc.user_id IS NOT NULL OR bm.user_id IS NOT NULL)
      ORDER BY p.updated_at DESC`,
   )
-    .bind(user.id, user.id, user.id)
+    .bind(user.id, user.id, user.id, user.id, user.id)
     .all<
       ProjectRow & {
+        band_name: string | null
         owner_username: string
         my_role: string
+        access_source: string
         collaborator_count: number
       }
     >()
 
-  const projects = (results ?? []).map((row) => ({
-    id: row.id,
-    title: row.title,
-    bpm: row.bpm,
-    updatedAt: row.updated_at,
-    isPublic: row.is_public === 1,
-    allowFork: row.allow_fork === 1,
-    version: row.version,
-    ownerUsername: row.owner_username,
-    role: row.my_role === 'owner' ? ('owner' as const) : ('editor' as const),
-    collaboratorCount: Number(row.collaborator_count ?? 0),
-    payload: parseProjectPayload(row.payload_json),
-  }))
+  const projects = (results ?? []).map((row) => {
+    const parsed = parseProjectPayload(row.payload_json)
+    let normalizedPayload = parsed
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const record = { ...(parsed as Record<string, unknown>) }
+      if (row.band_id) {
+        record.bandId = row.band_id
+        if (row.band_name) {
+          record.folderName = row.band_name
+        }
+      } else if ('bandId' in record) {
+        delete record.bandId
+      }
+      normalizedPayload = record
+    }
+
+    return {
+      id: row.id,
+      title: row.title,
+      bpm: row.bpm,
+      updatedAt: row.updated_at,
+      isPublic: row.is_public === 1,
+      allowFork: row.allow_fork === 1,
+      version: row.version,
+      ...(row.band_id ? { bandId: row.band_id } : {}),
+      ownerUsername: row.owner_username,
+      role: row.my_role === 'owner' ? ('owner' as const) : ('editor' as const),
+      accessSource:
+        row.access_source === 'owner'
+          ? ('owner' as const)
+          : row.access_source === 'collaborator'
+            ? ('collaborator' as const)
+            : ('band' as const),
+      collaboratorCount: Number(row.collaborator_count ?? 0),
+      payload: normalizedPayload,
+    }
+  })
 
   return jsonResponse({ projects })
 }
@@ -357,21 +420,19 @@ async function handlePutProject(
     return jsonResponse({ error: 'Invalid project payload' }, 400)
   }
 
-  const payloadJson = JSON.stringify(project)
-  if (new TextEncoder().encode(payloadJson).byteLength > MAX_PROJECT_JSON_BYTES) {
-    return jsonResponse({ error: 'プロジェクトデータが上限（512 KiB）を超えています。' }, 413)
-  }
-
   const existing = await env.DB.prepare(
-    `SELECT p.owner_id, p.updated_at, p.deleted_at, p.is_public, p.allow_fork, p.version, p.payload_json,
-            pc.role AS collab_role
+    `SELECT p.owner_id, p.band_id, p.updated_at, p.deleted_at, p.is_public, p.allow_fork, p.version, p.payload_json,
+            pc.role AS collab_role,
+            bm.user_id AS band_member_user_id
      FROM projects p
      LEFT JOIN project_collaborators pc ON pc.project_id = p.id AND pc.user_id = ?
+     LEFT JOIN band_members bm ON p.band_id IS NOT NULL AND bm.band_id = p.band_id AND bm.user_id = ?
      WHERE p.id = ?`,
   )
-    .bind(user.id, projectId)
+    .bind(user.id, user.id, projectId)
     .first<{
       owner_id: string
+      band_id: string | null
       updated_at: number
       deleted_at: number | null
       is_public: number
@@ -379,13 +440,51 @@ async function handlePutProject(
       version: number
       payload_json: string
       collab_role: string | null
+      band_member_user_id: string | null
     }>()
 
   const isOwner = !existing || existing.owner_id === user.id
-  const isEditor = existing !== null && existing.deleted_at === null && existing.collab_role === 'editor'
+  const isEditor =
+    existing !== null &&
+    existing.deleted_at === null &&
+    (existing.collab_role === 'editor' || existing.band_member_user_id !== null)
 
   if (existing && !isOwner && !isEditor) {
     return jsonResponse({ error: 'このプロジェクトを更新する権限がありません。' }, 403)
+  }
+
+  const rawBandId = project.bandId
+  let nextBandId: string | null = null
+  if (rawBandId !== undefined && rawBandId !== null && rawBandId !== '') {
+    const cleanBandId = sanitizeBandId(rawBandId)
+    if (!cleanBandId) {
+      return jsonResponse({ error: 'Invalid bandId' }, 400)
+    }
+    const memberRow = await env.DB.prepare(
+      'SELECT 1 AS found FROM band_members WHERE band_id = ? AND user_id = ?',
+    )
+      .bind(cleanBandId, user.id)
+      .first<{ found: number }>()
+    if (!memberRow) {
+      return jsonResponse({ error: '所属していないバンドにはプロジェクトを設定できません。' }, 403)
+    }
+    if (existing && !isOwner && cleanBandId !== existing.band_id) {
+      return jsonResponse({ error: 'バンド所属を変更できるのはプロジェクトのオーナーのみです。' }, 403)
+    }
+    nextBandId = cleanBandId
+  } else if (existing && !isOwner && existing.band_id !== null) {
+    return jsonResponse({ error: 'バンド所属を変更できるのはプロジェクトのオーナーのみです。' }, 403)
+  }
+
+  const normalizedProject: Record<string, unknown> = { ...project }
+  if (nextBandId) {
+    normalizedProject.bandId = nextBandId
+  } else {
+    delete normalizedProject.bandId
+  }
+  const payloadJson = JSON.stringify(normalizedProject)
+  if (new TextEncoder().encode(payloadJson).byteLength > MAX_PROJECT_JSON_BYTES) {
+    return jsonResponse({ error: 'プロジェクトデータが上限（512 KiB）を超えています。' }, 413)
   }
 
   const hasExplicitSharing =
@@ -457,7 +556,7 @@ async function handlePutProject(
   if (existing) {
     const updateRes = await env.DB.prepare(
       `UPDATE projects
-       SET title = ?, bpm = ?, updated_at = ?, deleted_at = NULL, is_public = ?, allow_fork = ?, version = ?, payload_json = ?, forked_from_id = COALESCE(forked_from_id, ?)
+       SET title = ?, bpm = ?, updated_at = ?, deleted_at = NULL, is_public = ?, allow_fork = ?, version = ?, payload_json = ?, forked_from_id = COALESCE(forked_from_id, ?), band_id = ?
        WHERE id = ? AND version = ?`,
     )
       .bind(
@@ -469,6 +568,7 @@ async function handlePutProject(
         nextVersion,
         payloadJson,
         forkedFromId,
+        nextBandId,
         projectId,
         existing.version,
       )
@@ -495,8 +595,8 @@ async function handlePutProject(
   } else {
     await env.DB.prepare(
       `INSERT INTO projects
-       (id, owner_id, title, bpm, updated_at, deleted_at, is_public, allow_fork, version, payload_json, forked_from_id)
-       VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`,
+       (id, owner_id, title, bpm, updated_at, deleted_at, is_public, allow_fork, version, payload_json, forked_from_id, band_id)
+       VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)`,
     )
       .bind(
         projectId,
@@ -509,6 +609,7 @@ async function handlePutProject(
         nextVersion,
         payloadJson,
         forkedFromId,
+        nextBandId,
       )
       .run()
   }
@@ -854,7 +955,7 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
   const path = url.pathname
   const method = request.method.toUpperCase()
 
-  if (method === 'POST' || method === 'PUT' || method === 'DELETE') {
+  if (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') {
     const csrf = verifyCsrf(request)
     if (!csrf.ok) {
       return jsonResponse({ error: csrf.error }, 403)
@@ -918,6 +1019,63 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
   const publicProjectMatch = /^\/api\/public\/projects\/([^/]+)$/.exec(path)
   if (method === 'GET' && publicProjectMatch) {
     return handleGetPublicProject(decodeURIComponent(publicProjectMatch[1]), env)
+  }
+
+  // Band invites (preview is public; accept requires auth)
+  const bandInviteAcceptMatch = /^\/api\/band-invites\/([^/]+)\/accept$/.exec(path)
+  if (method === 'POST' && bandInviteAcceptMatch) {
+    const user = await getAuthenticatedUser(request, env)
+    if (!user) return jsonResponse({ error: 'ログインが必要です。' }, 401)
+    return handleAcceptBandInvite(decodeURIComponent(bandInviteAcceptMatch[1]), user, env)
+  }
+
+  const bandInvitePreviewMatch = /^\/api\/band-invites\/([^/]+)$/.exec(path)
+  if (method === 'GET' && bandInvitePreviewMatch) {
+    return handleGetBandInvitePreview(decodeURIComponent(bandInvitePreviewMatch[1]), env)
+  }
+
+  // Bands (auth required)
+  if (path === '/api/bands') {
+    const user = await getAuthenticatedUser(request, env)
+    if (!user) return jsonResponse({ error: 'ログインが必要です。' }, 401)
+    if (method === 'GET') {
+      return handleListBands(user, env)
+    }
+    if (method === 'POST') {
+      return handleCreateBand(user, request, env)
+    }
+  }
+
+  const bandInvitesMatch = /^\/api\/bands\/([^/]+)\/invites$/.exec(path)
+  if (method === 'POST' && bandInvitesMatch) {
+    const user = await getAuthenticatedUser(request, env)
+    if (!user) return jsonResponse({ error: 'ログインが必要です。' }, 401)
+    return handleCreateBandInvite(decodeURIComponent(bandInvitesMatch[1]), user, env)
+  }
+
+  const bandMemberMatch = /^\/api\/bands\/([^/]+)\/members\/([^/]+)$/.exec(path)
+  if (method === 'DELETE' && bandMemberMatch) {
+    const user = await getAuthenticatedUser(request, env)
+    if (!user) return jsonResponse({ error: 'ログインが必要です。' }, 401)
+    return handleRemoveBandMember(
+      decodeURIComponent(bandMemberMatch[1]),
+      decodeURIComponent(bandMemberMatch[2]),
+      user,
+      env,
+    )
+  }
+
+  const bandMatch = /^\/api\/bands\/([^/]+)$/.exec(path)
+  if (bandMatch) {
+    const user = await getAuthenticatedUser(request, env)
+    if (!user) return jsonResponse({ error: 'ログインが必要です。' }, 401)
+    const bandId = decodeURIComponent(bandMatch[1])
+    if (method === 'PATCH') {
+      return handleUpdateBand(bandId, user, request, env)
+    }
+    if (method === 'DELETE') {
+      return handleDeleteBand(bandId, user, env)
+    }
   }
 
   // Invites

@@ -69,6 +69,67 @@
   border-bottom: 1px solid var(--border-default);
 }
 
+.headerResizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -3px;
+  width: 7px;
+  z-index: 4;
+  cursor: ew-resize;
+  touch-action: none;
+  background: transparent;
+}
+
+.headerResizer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 2px;
+  background-color: transparent;
+  transition: background-color var(--duration-fast) var(--ease-out);
+}
+
+.headerResizer:hover::after,
+.headerResizer:focus-visible::after,
+.headerResizer[data-resizing='true']::after {
+  background-color: var(--accent-primary);
+}
+
+.headerResizer:focus-visible {
+  outline: none;
+}
+
+.rowHeightResizer {
+  position: absolute;
+  left: 0;
+  right: 6px;
+  bottom: -2px;
+  height: 5px;
+  z-index: 3;
+  cursor: ns-resize;
+  touch-action: none;
+  background: transparent;
+}
+
+.rowHeightResizer::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 1px;
+  height: 2px;
+  background-color: transparent;
+  transition: background-color var(--duration-fast) var(--ease-out);
+}
+
+.rowHeightResizer:hover::after,
+.rowHeightResizer[data-resizing='true']::after {
+  background-color: var(--accent-primary);
+}
+
 .addTrackBtn {
   display: inline-flex;
   align-items: center;
@@ -158,6 +219,17 @@
 .rulerPlayheadHandle[data-recording='true'] .rulerPlayheadLine {
   background-color: var(--status-rec);
   box-shadow: 0 0 6px rgba(239, 68, 68, 0.75);
+}
+
+.rulerPlayheadHandle[data-magnet-active='true'] .rulerPlayheadCap {
+  fill: var(--accent-primary-hover);
+  filter: drop-shadow(0 0 8px rgba(96, 226, 194, 0.95));
+}
+
+.rulerPlayheadHandle[data-magnet-active='true'] .rulerPlayheadLine {
+  width: 3px;
+  background-color: var(--accent-primary);
+  box-shadow: 0 0 10px rgba(96, 226, 194, 0.9);
 }
 
 .loopRange {
@@ -597,14 +669,20 @@
   pointer-events: auto;
   cursor: grab;
   user-select: none;
+  -webkit-touch-callout: none;
 }
 
 .clip[data-dragging='true'] {
   cursor: grabbing;
   z-index: calc(var(--z-clip) + 5);
-  opacity: 0.9;
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.5);
+  opacity: 0.94;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.58), 0 0 0 1px var(--accent-primary-border);
+  filter: brightness(1.06);
   will-change: transform;
+}
+
+.clip[data-dragging='true'][data-snap-kind='playhead'] {
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.58), 0 0 0 2px var(--accent-primary);
 }
 
 .clipSelected {
@@ -717,6 +795,43 @@
   box-shadow: 0 0 8px rgba(239, 68, 68, 0.75);
 }
 
+.playhead[data-magnet-active='true'] {
+  width: 3px;
+  left: -1.5px;
+  background-color: var(--accent-primary);
+  box-shadow: 0 0 12px rgba(96, 226, 194, 0.95), 0 0 4px #ffffff;
+}
+
+.snapGuide {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -1px;
+  width: 2px;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  will-change: transform;
+  transform: translate3d(0px, 0, 0);
+}
+
+.snapGuide[data-active='true'] {
+  opacity: 1;
+  visibility: visible;
+}
+
+.snapGuide[data-snap-kind='clip-edge'] {
+  background-color: #38bdf8;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.85);
+}
+
+.snapGuide[data-snap-kind='grid'] {
+  width: 1px;
+  left: 0;
+  background-color: rgba(244, 246, 251, 0.75);
+  box-shadow: 0 0 6px rgba(96, 226, 194, 0.5);
+}
+
 @media (max-width: 767px) {
   .grid {
     grid-template-columns: var(--track-header-width-mobile) var(--timeline-width);
@@ -744,7 +859,9 @@
   .shortcuts, .trackFooter, .trackCount,
   .volumeRow,
   .armBtn,
-  .trackIconBtn {
+  .trackIconBtn,
+  .headerResizer,
+  .rowHeightResizer {
     display: none;
   }
 

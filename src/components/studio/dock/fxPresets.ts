@@ -46,7 +46,7 @@ export const AMP_MODEL_OPTIONS: readonly { readonly value: AmpModel; readonly la
   { value: 'british_vox', label: 'British Vox' },
   { value: 'british_plexi', label: 'British Plexi' },
   { value: 'modern_metal', label: 'Modern Metal' },
-  { value: 'mesa_boogie', label: 'Mesa Boogie（メサブギー）' },
+  { value: 'mesa_boogie', label: 'Mesa Boogie' },
   { value: 'vintage_fuzz', label: 'Vintage Fuzz' },
   { value: 'bass_svt', label: 'Bass SVT' },
   { value: 'nam_custom', label: 'NAM Custom (.nam)' },
