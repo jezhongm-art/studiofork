@@ -1,5 +1,16 @@
-import { AudioWaveform, Drum, Headphones, Music2, Pencil, Plus, Trash2 } from 'lucide-react'
 import {
+  AudioWaveform,
+  ChevronDown,
+  ChevronUp,
+  Drum,
+  Headphones,
+  Music2,
+  Pencil,
+  Plus,
+  Trash2,
+} from 'lucide-react'
+import {
+  memo,
   useEffect,
   useMemo,
   useRef,
@@ -21,6 +32,7 @@ import {
   type SiblingClipRange,
 } from '../../domain/clipEdit.ts'
 import { isTrackFxNeutral } from '../../domain/fx.ts'
+import { TRACK_COLOR_PALETTE } from '../../domain/seedProjects.ts'
 import {
   formatTimecode,
   getEffectiveClipDurationTicks,
@@ -31,6 +43,7 @@ import {
   TICKS_PER_SIXTEENTH,
   ticksToBarBeatTick,
   ticksToPx,
+  ticksToSeconds,
 } from '../../domain/timebase.ts'
 import { useProjects } from '../../state/projectsContext.ts'
 import { useStudioSession } from '../../state/studioSessionContext.ts'
@@ -98,7 +111,7 @@ function TrackKindIcon({ kind }: { readonly kind: TrackKind }) {
   return <AudioWaveform size={14} aria-hidden="true" />
 }
 
-function ClipVisual({
+const ClipVisual = memo(function ClipVisual({
   clip,
   color,
   bpm,
@@ -191,7 +204,7 @@ function ClipVisual({
       <span className={styles.midiNote} style={{ left: '74%', top: '44%', width: '20%', backgroundColor: color }} />
     </div>
   )
-}
+})
 
 export interface TimelineGridProps {
   readonly trackHeaderWidthPx?: number | null
@@ -212,6 +225,8 @@ export function TimelineGrid({
 }: TimelineGridProps = {}) {
   const {
     renameTrack,
+    setTrackColor,
+    reorderTrack,
     moveClip,
     toggleMute,
     toggleSolo,
@@ -250,9 +265,11 @@ export function TimelineGrid({
   )
   const isInputLocked = snapshot.isInputLocked
   const isRecording = snapshot.isRecording
+  const isPlaying = snapshot.isPlaying
 
   const [editingTrackId, setEditingTrackId] = useState<string | null>(null)
   const [editingTrackName, setEditingTrackName] = useState('')
+  const [colorPickerTrackId, setColorPickerTrackId] = useState<string | null>(null)
   const renameCancelledRef = useRef(false)
   const [fileDropState, setFileDropState] = useState<{
     readonly targetTrackId: string | null
@@ -489,6 +506,100 @@ export function TimelineGrid({
     setEditingTrackId(track.id)
     setEditingTrackName(track.name)
   }
+
+  // Close inline track color picker on outside click or Escape
+  useEffect(() => {
+    if (!colorPickerTrackId) {
+      return
+    }
+    const onPointerDown = (event: globalThis.PointerEvent) => {
+      const target = event.target instanceof HTMLElement ? event.target : null
+      if (target?.closest('[data-color-picker-container="true"]')) {
+        return
+      }
+      setColorPickerTrackId(null)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setColorPickerTrackId(null)
+      }
+    }
+    window.addEventListener('pointerdown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [colorPickerTrackId])
+
+  // Keyboard ArrowLeft / ArrowRight clip movement when a clip is selected (1/16 note, Shift = 1 beat)
+  useEffect(() => {
+    if (!ui.selectedClipId || isReadOnly || isInputLocked) {
+      return
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.altKey
+      ) {
+        return
+      }
+      if (document.querySelector('dialog[open]') !== null) {
+        return
+      }
+      const target = event.target instanceof HTMLElement ? event.target : null
+      if (target) {
+        const tag = target.tagName
+        if (
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          target.isContentEditable ||
+          target.closest(
+            '[role="slider"], [role="tablist"], [role="tab"], [role="separator"], [role="radio"], [role="radiogroup"], [role="listbox"], [role="menu"]',
+          ) !== null
+        ) {
+          return
+        }
+        if (target.closest('[data-clip-id]') !== null) {
+          // Handled directly by clip's onKeyDown
+          return
+        }
+        const isBody = target === document.body || target === document.documentElement
+        if (!isBody && target.closest('[data-testid="timeline-drop-zone"]') === null) {
+          return
+        }
+      }
+      for (const track of project.tracks) {
+        const clip = track.clips.find((c) => c.id === ui.selectedClipId)
+        if (clip) {
+          if (ui.automationTrackId === track.id) {
+            return
+          }
+          event.preventDefault()
+          const step = event.shiftKey ? ticksPerBeat : TICKS_PER_SIXTEENTH
+          const delta = event.key === 'ArrowLeft' ? -step : step
+          moveClip(project.id, track.id, clip.id, clip.startTick + delta)
+          return
+        }
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [
+    ui.selectedClipId,
+    ui.automationTrackId,
+    isReadOnly,
+    isInputLocked,
+    project.id,
+    project.tracks,
+    ticksPerBeat,
+    moveClip,
+  ])
 
   // F2 shortcut to immediately rename the selected track
   useEffect(() => {
@@ -1198,7 +1309,6 @@ export function TimelineGrid({
           aria-label="タイムラインルーラー（クリック・ドラッグでシーク、ダブルクリックで再生）"
           aria-valuemin={0}
           aria-valuemax={totalTicks}
-          aria-valuenow={0}
           tabIndex={0}
           onKeyDown={(e) => {
             if (isInputLocked) {
@@ -1234,6 +1344,7 @@ export function TimelineGrid({
           <div
             ref={rulerHandleRef}
             className={styles.rulerPlayheadHandle}
+            data-playing={isPlaying ? 'true' : undefined}
             data-recording={isRecording ? 'true' : undefined}
             data-testid="ruler-playhead-handle"
             aria-hidden="true"
@@ -1435,6 +1546,86 @@ export function TimelineGrid({
                   <span className={`${styles.volumeValue} tabular-nums`}>
                     {Math.round(track.volume * 100)}%
                   </span>
+                </div>
+
+                <div className={styles.desktopUtilityRow}>
+                  <div className={styles.trackOrderColorGroup} data-color-picker-container="true">
+                    <button
+                      type="button"
+                      className={`${styles.fxBadgeBtn} ${styles.colorSwatchTrigger}`}
+                      disabled={isReadOnly || isInputLocked}
+                      onClick={() =>
+                        setColorPickerTrackId((prev) => (prev === track.id ? null : track.id))
+                      }
+                      title={`${track.name} のカラーを変更`}
+                      aria-label={`${track.name} のカラーを変更`}
+                      aria-expanded={colorPickerTrackId === track.id}
+                      data-testid={`track-color-btn-${track.id}`}
+                    >
+                      <span
+                        className={styles.colorSwatchDot}
+                        style={{ backgroundColor: track.color }}
+                        aria-hidden="true"
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      className={`${styles.fxBadgeBtn} ${styles.reorderTrackBtn}`}
+                      disabled={isReadOnly || isInputLocked || rowIndex === 0}
+                      onClick={() => reorderTrack(project.id, track.id, 'up')}
+                      title={`${track.name} を上へ移動`}
+                      aria-label={`${track.name} を上へ移動`}
+                      data-testid={`track-move-up-${track.id}`}
+                    >
+                      <ChevronUp size={13} aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      className={`${styles.fxBadgeBtn} ${styles.reorderTrackBtn}`}
+                      disabled={
+                        isReadOnly || isInputLocked || rowIndex === project.tracks.length - 1
+                      }
+                      onClick={() => reorderTrack(project.id, track.id, 'down')}
+                      title={`${track.name} を下へ移動`}
+                      aria-label={`${track.name} を下へ移動`}
+                      data-testid={`track-move-down-${track.id}`}
+                    >
+                      <ChevronDown size={13} aria-hidden="true" />
+                    </button>
+
+                    {colorPickerTrackId === track.id && (
+                      <div
+                        className={`${styles.colorPopover} ${
+                          rowIndex === 0 ? styles.colorPopoverDown : ''
+                        }`}
+                        role="group"
+                        aria-label={`${track.name} のカラーパレット`}
+                        data-testid={`track-color-palette-${track.id}`}
+                      >
+                        {TRACK_COLOR_PALETTE.map((swatch) => {
+                          const active = track.color.toLowerCase() === swatch.value
+                          return (
+                            <button
+                              key={swatch.value}
+                              type="button"
+                              className={`${styles.colorPopoverSwatch} ${
+                                active ? styles.colorPopoverSwatchActive : ''
+                              }`}
+                              style={{ ['--swatch-color' as string]: swatch.value }}
+                              aria-label={`${track.name} のカラーを${swatch.label}に変更`}
+                              aria-pressed={active}
+                              data-testid={`track-color-swatch-${track.id}-${swatch.value}`}
+                              onClick={() => {
+                                setTrackColor(project.id, track.id, swatch.value)
+                                setColorPickerTrackId(null)
+                              }}
+                            />
+                          )
+                        })}
+                      </div>
+                    )}
+                  </div>
+
                   <div className={styles.desktopFxBadges}>
                     <button
                       type="button"
@@ -1534,6 +1725,15 @@ export function TimelineGrid({
                     clip.kind === 'audio' &&
                     clip.recordedBpm !== undefined &&
                     clip.recordedBpm !== project.bpm
+                  const clipDurationSec = ticksToSeconds(effectiveDurationTicks, project.bpm)
+                  const fadeInPct =
+                    clip.kind === 'audio' && clipDurationSec > 0 && (clip.fadeInSec ?? 0) > 0
+                      ? Math.min(100, ((clip.fadeInSec ?? 0) / clipDurationSec) * 100)
+                      : 0
+                  const fadeOutPct =
+                    clip.kind === 'audio' && clipDurationSec > 0 && (clip.fadeOutSec ?? 0) > 0
+                      ? Math.min(100 - fadeInPct, ((clip.fadeOutSec ?? 0) / clipDurationSec) * 100)
+                      : 0
                   const isSelected = ui.selectedClipId === clip.id
                   return (
                     <div
@@ -1583,6 +1783,23 @@ export function TimelineGrid({
                           event.preventDefault()
                           event.stopPropagation()
                           selectClip(track.id, clip.id)
+                          return
+                        }
+                        if (
+                          (event.key === 'ArrowLeft' || event.key === 'ArrowRight') &&
+                          !event.ctrlKey &&
+                          !event.metaKey &&
+                          !event.altKey &&
+                          !isReadOnly &&
+                          !isInputLocked &&
+                          !isEditingAuto
+                        ) {
+                          event.preventDefault()
+                          event.stopPropagation()
+                          const step = event.shiftKey ? ticksPerBeat : TICKS_PER_SIXTEENTH
+                          const delta = event.key === 'ArrowLeft' ? -step : step
+                          selectClip(track.id, clip.id)
+                          moveClip(project.id, track.id, clip.id, clip.startTick + delta)
                         }
                       }}
                     >
@@ -1594,12 +1811,40 @@ export function TimelineGrid({
                           </span>
                         )}
                       </div>
-                      <ClipVisual
-                        clip={clip}
-                        color={track.color}
-                        bpm={project.bpm}
-                        peaksResult={clip.kind === 'audio' ? getAssetPeaks(clip.assetId) : undefined}
-                      />
+                      <div className={styles.clipBody}>
+                        <ClipVisual
+                          clip={clip}
+                          color={track.color}
+                          bpm={project.bpm}
+                          peaksResult={clip.kind === 'audio' ? getAssetPeaks(clip.assetId) : undefined}
+                        />
+                        {fadeInPct > 0 && (
+                          <svg
+                            className={`${styles.clipFadeOverlay} ${styles.clipFadeIn}`}
+                            style={{ width: `${fadeInPct}%` }}
+                            viewBox="0 0 100 100"
+                            preserveAspectRatio="none"
+                            aria-hidden="true"
+                            data-testid={`clip-fade-in-${clip.id}`}
+                          >
+                            <polygon points="0,0 100,0 0,100" className={styles.clipFadeShade} />
+                            <line x1="0" y1="100" x2="100" y2="0" className={styles.clipFadeLine} />
+                          </svg>
+                        )}
+                        {fadeOutPct > 0 && (
+                          <svg
+                            className={`${styles.clipFadeOverlay} ${styles.clipFadeOut}`}
+                            style={{ width: `${fadeOutPct}%` }}
+                            viewBox="0 0 100 100"
+                            preserveAspectRatio="none"
+                            aria-hidden="true"
+                            data-testid={`clip-fade-out-${clip.id}`}
+                          >
+                            <polygon points="0,0 100,0 100,100" className={styles.clipFadeShade} />
+                            <line x1="0" y1="0" x2="100" y2="100" className={styles.clipFadeLine} />
+                          </svg>
+                        )}
+                      </div>
                     </div>
                   )
                 })}
@@ -1669,6 +1914,7 @@ export function TimelineGrid({
             <div
               ref={playheadRef}
               className={styles.playhead}
+              data-playing={isPlaying ? 'true' : undefined}
               data-recording={isRecording ? 'true' : undefined}
               data-testid="timeline-playhead"
             />

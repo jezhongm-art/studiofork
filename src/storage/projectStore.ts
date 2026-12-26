@@ -13,6 +13,7 @@ import { sanitizeProjectMastering } from '../domain/aiMastering.ts'
 import { sanitizeTrackAutomation } from '../domain/automation.ts'
 import { sanitizeBandId } from '../domain/band.ts'
 import { sanitizeFolderName } from '../domain/bandFolder.ts'
+import { clampClipFadeSec } from '../domain/clipEdit.ts'
 import { sanitizeTrackFxSummary } from '../domain/fx.ts'
 import { MAX_MIDI_NOTES_PER_CLIP } from '../domain/midi.ts'
 import {
@@ -100,6 +101,8 @@ function sanitizeClip(rawClip: Record<string, unknown>, isSeedDemo: boolean): Cl
     sourceTotalDurationSec: _rawSrcTotal,
     recordedBpm: _rawRecBpm,
     sourceBpm: _rawSrcBpm,
+    fadeInSec: _rawFadeIn,
+    fadeOutSec: _rawFadeOut,
     ...rest
   } = rawClip
   void _rawNotes
@@ -108,6 +111,8 @@ function sanitizeClip(rawClip: Record<string, unknown>, isSeedDemo: boolean): Cl
   void _rawSrcTotal
   void _rawRecBpm
   void _rawSrcBpm
+  void _rawFadeIn
+  void _rawFadeOut
 
   const clipId = typeof base.id === 'string' ? base.id : ''
   let notes = sanitizeMidiNotes(rawClip.notes, clipId)
@@ -154,6 +159,9 @@ function sanitizeClip(rawClip: Record<string, unknown>, isSeedDemo: boolean): Cl
     sourceBpm = BUILTIN_AUDIO_RECIPES[base.assetId].bpm
   }
 
+  const fadeInSec = base.kind === 'audio' ? clampClipFadeSec(rawClip.fadeInSec) : 0
+  const fadeOutSec = base.kind === 'audio' ? clampClipFadeSec(rawClip.fadeOutSec) : 0
+
   return {
     ...(rest as unknown as Clip),
     ...(notes !== undefined ? { notes } : {}),
@@ -162,6 +170,8 @@ function sanitizeClip(rawClip: Record<string, unknown>, isSeedDemo: boolean): Cl
     ...(sourceTotalDurationSec !== undefined ? { sourceTotalDurationSec } : {}),
     ...(recordedBpm !== undefined ? { recordedBpm } : {}),
     ...(sourceBpm !== undefined ? { sourceBpm } : {}),
+    ...(fadeInSec > 0 ? { fadeInSec } : {}),
+    ...(fadeOutSec > 0 ? { fadeOutSec } : {}),
   }
 }
 

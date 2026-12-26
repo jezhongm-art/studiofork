@@ -25,7 +25,11 @@
 }
 
 .titleRow { gap: 10px; }
-.title, .moduleTitle, .moduleTitleWithIcon { font-size: var(--text-sm); font-weight: 650; }
+.title, .moduleTitle, .moduleTitleWithIcon {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 650;
+}
 .icon { color: var(--accent-primary); }
 .trackBadge, .neutralNote, .moduleHint, .emptyText, .subLabel, .checkboxRow {
   color: var(--text-muted);
@@ -36,6 +40,7 @@
 .trackName { max-width: 16ch; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .headerRight { gap: 10px; }
 .chainLabel { margin-right: 6px; }
+.presetToggleBtn { display: none; }
 .presetGroup { flex-wrap: wrap; gap: 4px; }
 .presetGroup::before { content: 'プリセット'; color: var(--text-muted); font-size: var(--text-xs); margin-right: 4px; }
 
@@ -97,19 +102,21 @@
   gap: 10px;
 }
 
-.accentCyan { --module-color: #82ccff; }
-.accentMint { --module-color: #76e4bf; }
-.accentAmber { --module-color: #ffc077; }
-.accentPurple { --module-color: #e7adff; }
+.accentCyan { --module-color: var(--fx-cyan); }
+.accentMint { --module-color: var(--fx-mint); }
+.accentAmber { --module-color: var(--fx-amber); }
+.accentPurple { --module-color: var(--fx-purple); }
 
 .moduleCard {
-  --module-color: #76e4bf;
+  --module-color: var(--fx-mint);
   min-width: 0;
   padding: 0 12px 10px;
   background: var(--bg-panel);
   border: 1px solid var(--border-default);
   border-top: 2px solid var(--module-color);
   border-radius: var(--radius-md);
+  transition: opacity var(--duration-fast) var(--ease-out),
+    filter var(--duration-fast) var(--ease-out);
 }
 
 .wideCard {
@@ -208,7 +215,16 @@
   gap: 4px 16px;
 }
 
-.moduleBypassed, .moduleDisabled { border-top-color: var(--border-strong); }
+.moduleBypassed {
+  border-top-color: var(--border-strong);
+  opacity: 0.62;
+  filter: saturate(0.45);
+}
+
+.moduleDisabled {
+  border-top-color: var(--border-strong);
+  opacity: 0.72;
+}
 .moduleHeader {
   min-height: 44px;
   justify-content: space-between;
@@ -312,7 +328,7 @@
   height: 14px;
   border-radius: 3px;
   background: var(--module-color);
-  box-shadow: 0 1px 3px #0007;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
 }
 
 .grTrack {
@@ -333,7 +349,7 @@
 
 .grFill {
   height: 100%;
-  background: linear-gradient(to left, #5de5bb, #ffcb70 70%, #ff727a);
+  background: linear-gradient(to left, var(--meter-ok), var(--meter-warn) 70%, var(--meter-peak));
   transform: scaleX(0);
   transform-origin: right;
 }
@@ -346,8 +362,62 @@
   line-height: 1.7;
 }
 
-.checkboxRow { cursor: pointer; accent-color: var(--module-color); }
-.checkboxRow input { width: 18px; height: 18px; }
+.checkboxRow {
+  cursor: pointer;
+  accent-color: var(--module-color);
+  min-height: 44px;
+  padding: 8px 4px;
+  gap: 10px;
+}
+
+.checkboxRow input {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+}
+
+.deleteDialogBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.deleteDialogText {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+  line-height: 1.5;
+}
+
+.deleteDialogActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+.dialogCancelBtn,
+.dialogDangerBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 var(--space-4);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.dialogCancelBtn {
+  border: 1px solid var(--border-default);
+  background-color: var(--bg-surface);
+  color: var(--text-secondary);
+}
+
+.dialogDangerBtn {
+  border: 1px solid rgba(239, 68, 68, 0.65);
+  background-color: rgba(239, 68, 68, 0.22);
+  color: var(--status-rec-text);
+}
 
 @media (767px < width < 1400px) {
   .presetGroup { order: 3; width: 100%; }
@@ -362,11 +432,33 @@
 
 @media (max-width: 767px) {
   .panel { padding: 0 8px 12px; }
-  .header { gap: 8px; }
-  .titleRow { max-width: 55%; }
+  .header { gap: 6px; padding: 6px 0 4px; }
+  .titleRow { max-width: 46%; }
   .title, .chainLabel { display: none; }
   .headerRight { gap: 5px; }
-  .presetGroup { order: 3; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; }
+  .presetToggleBtn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    min-height: 44px;
+    padding: 0 10px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-default);
+    background: var(--bg-surface);
+    color: var(--text-secondary);
+    font-size: var(--text-xs);
+    font-weight: 600;
+  }
+  .presetGroup {
+    order: 3;
+    display: none;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    width: 100%;
+  }
+  .presetGroupExpanded {
+    display: grid;
+  }
   .presetBtn { padding-inline: 3px; line-height: 1.2; text-wrap: balance; }
   .presetGroup::before { display: none; }
   .panel button, .select, .checkboxRow, .range, .numberInput { min-height: 44px; }
@@ -374,8 +466,9 @@
   .jumpBar {
     display: grid;
     grid-template-columns: repeat(6, minmax(0, 1fr));
-    gap: 5px;
-    padding: 6px 0;
+    gap: 4px;
+    padding: 4px 0 6px;
+    margin-bottom: 6px;
     background: var(--bg-canvas);
   }
   .catBtn { grid-column: span 2; padding: 0 4px; gap: 3px; }

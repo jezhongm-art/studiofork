@@ -54,6 +54,11 @@ export interface StudioSessionContextValue {
   readonly setInputChannelMode: (mode: InputChannelMode) => void
   readonly inputDeviceId: string
   readonly setInputDeviceId: (deviceId: string) => void
+  readonly outputDeviceId: string
+  readonly setOutputDeviceId: (deviceId: string) => Promise<boolean>
+  readonly supportsOutputDeviceSelection: boolean
+  readonly metronomeVolume: number
+  readonly setMetronomeVolume: (volume: number) => void
   readonly lowLatencyMonitorMode: boolean
   readonly setLowLatencyMonitorMode: (enabled: boolean) => void
   readonly importAudioFiles: (

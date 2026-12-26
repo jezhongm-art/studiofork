@@ -4,6 +4,8 @@ export const DEFAULT_SNAP_TICKS = 480 as const // 1 beat
 export const MAX_PROJECT_BARS = 128 as const
 export const MAX_PROJECT_TICKS = (MAX_PROJECT_BARS * 4 * PPQ) as number
 export const STORAGE_SCHEMA_VERSION = 1 as const
+export const MAX_CLIP_FADE_SEC = 10 as const
+export const MIN_ANTICLICK_FADE_SEC = 0.004 as const
 
 /** 非負整数 tick（480 PPQ、0 始まり） */
 export type Tick = number
@@ -59,6 +61,8 @@ export interface Clip {
   readonly sourceTotalDurationSec?: number // 元音声の総秒数 (波形切り出し比率算出用)
   readonly recordedBpm?: number // マイク録音時の BPM (乖離表示用)
   readonly sourceBpm?: number // デモ audio / MOCK_LOOPS の原曲 BPM (playbackRate 追従用)
+  readonly fadeInSec?: number // クリップ先頭フェードイン秒 (0..10、既定 0)
+  readonly fadeOutSec?: number // クリップ末尾フェードアウト秒 (0..10、既定 0)
 }
 
 export type AutoPitchScale = 'chromatic' | 'major' | 'minor' | 'minor_pentatonic'
@@ -447,6 +451,9 @@ export interface AudioEnginePort {
   ): void
   setMonitorChannelMode(mode: InputChannelMode): void
   setLowLatencyMonitorMode(enabled: boolean): void
+  setMetronomeVolume(volume: number): void
+  setOutputDeviceId(deviceId: string): Promise<boolean>
+  supportsOutputDeviceSelection(): boolean
   resumeAudio(): Promise<AudioEngineStatus>
   triggerKeyNoteOn(
     noteId: string,

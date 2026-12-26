@@ -171,6 +171,12 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
   const [inputDeviceId, setInputDeviceIdState] = useState<string>(
     initialCalibration.inputDeviceId,
   )
+  const [outputDeviceId, setOutputDeviceIdState] = useState<string>(
+    initialCalibration.outputDeviceId,
+  )
+  const [metronomeVolume, setMetronomeVolumeState] = useState<number>(
+    initialCalibration.metronomeVolume,
+  )
   const [lowLatencyMonitorMode, setLowLatencyMonitorModeState] = useState<boolean>(
     initialCalibration.lowLatencyMonitorMode,
   )
@@ -178,18 +184,38 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
   const manualLatencyOffsetMsRef = useRef(manualLatencyOffsetMs)
   const inputChannelModeRef = useRef(inputChannelMode)
   const inputDeviceIdRef = useRef(inputDeviceId)
+  const outputDeviceIdRef = useRef(outputDeviceId)
+  const metronomeVolumeRef = useRef(metronomeVolume)
   const lowLatencyMonitorModeRef = useRef(lowLatencyMonitorMode)
 
   useLayoutEffect(() => {
     manualLatencyOffsetMsRef.current = manualLatencyOffsetMs
     inputChannelModeRef.current = inputChannelMode
     inputDeviceIdRef.current = inputDeviceId
+    outputDeviceIdRef.current = outputDeviceId
+    metronomeVolumeRef.current = metronomeVolume
     lowLatencyMonitorModeRef.current = lowLatencyMonitorMode
-  }, [manualLatencyOffsetMs, inputChannelMode, inputDeviceId, lowLatencyMonitorMode])
+  }, [
+    manualLatencyOffsetMs,
+    inputChannelMode,
+    inputDeviceId,
+    outputDeviceId,
+    metronomeVolume,
+    lowLatencyMonitorMode,
+  ])
+
+  const supportsOutputDeviceSelection = useMemo(
+    () => audioEngine.supportsOutputDeviceSelection(),
+    [audioEngine],
+  )
 
   useEffect(() => {
     audioEngine.setMonitorChannelMode(inputChannelModeRef.current)
     audioEngine.setLowLatencyMonitorMode(lowLatencyMonitorModeRef.current)
+    audioEngine.setMetronomeVolume(metronomeVolumeRef.current)
+    if (outputDeviceIdRef.current && audioEngine.supportsOutputDeviceSelection()) {
+      void audioEngine.setOutputDeviceId(outputDeviceIdRef.current)
+    }
   }, [audioEngine])
 
   const setManualLatencyOffsetMs = useCallback((offsetMs: number) => {
@@ -214,6 +240,30 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       lowLatencyMonitorModeRef.current = saved.lowLatencyMonitorMode
       setLowLatencyMonitorModeState(saved.lowLatencyMonitorMode)
       audioEngine.setLowLatencyMonitorMode(saved.lowLatencyMonitorMode)
+    },
+    [audioEngine],
+  )
+
+  const setMetronomeVolume = useCallback(
+    (volume: number) => {
+      const saved = saveAudioCalibration({ metronomeVolume: volume })
+      metronomeVolumeRef.current = saved.metronomeVolume
+      setMetronomeVolumeState(saved.metronomeVolume)
+      audioEngine.setMetronomeVolume(saved.metronomeVolume)
+    },
+    [audioEngine],
+  )
+
+  const setOutputDeviceId = useCallback(
+    async (deviceId: string): Promise<boolean> => {
+      const ok = await audioEngine.setOutputDeviceId(deviceId)
+      if (!ok) {
+        return false
+      }
+      const saved = saveAudioCalibration({ outputDeviceId: deviceId })
+      outputDeviceIdRef.current = saved.outputDeviceId
+      setOutputDeviceIdState(saved.outputDeviceId)
+      return true
     },
     [audioEngine],
   )
@@ -2206,6 +2256,11 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       setInputChannelMode,
       inputDeviceId,
       setInputDeviceId,
+      outputDeviceId,
+      setOutputDeviceId,
+      supportsOutputDeviceSelection,
+      metronomeVolume,
+      setMetronomeVolume,
       lowLatencyMonitorMode,
       setLowLatencyMonitorMode,
       importAudioFiles,
@@ -2277,6 +2332,11 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       setInputChannelMode,
       inputDeviceId,
       setInputDeviceId,
+      outputDeviceId,
+      setOutputDeviceId,
+      supportsOutputDeviceSelection,
+      metronomeVolume,
+      setMetronomeVolume,
       lowLatencyMonitorMode,
       setLowLatencyMonitorMode,
       importAudioFiles,

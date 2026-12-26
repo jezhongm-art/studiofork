@@ -60,6 +60,8 @@ import {
 import type { Project, TrackKind } from '../types/studio.ts'
 import styles from './StudioPage.module.css'
 
+const CLIP_FADE_PRESET_SECS = [0, 0.05, 0.2, 0.5, 1] as const
+
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) {
     return false
@@ -76,6 +78,7 @@ function StudioWorkspace() {
   const {
     addTrack,
     renameClip,
+    setClipFades,
     undoProject,
     redoProject,
     applySongstarterTracks,
@@ -822,6 +825,70 @@ function StudioWorkspace() {
                   <Copy size={14} aria-hidden="true" />
                   <span>コピー</span>
                 </button>
+                {selectedClipEntry.clip.kind === 'audio' && (
+                  <div className={styles.clipFadeGroup} role="group" aria-label="クリップフェード設定">
+                    <label className={styles.clipFadeField}>
+                      <span className={styles.clipFadeLabel}>Fade In</span>
+                      <select
+                        className={`${styles.clipFadeSelect} tabular-nums`}
+                        value={String(selectedClipEntry.clip.fadeInSec ?? 0)}
+                        aria-label="フェードイン秒数"
+                        data-testid="clip-fade-in-select"
+                        onChange={(e) =>
+                          setClipFades(
+                            project.id,
+                            selectedClipEntry.track.id,
+                            selectedClipEntry.clip.id,
+                            { fadeInSec: Number(e.target.value) },
+                          )
+                        }
+                      >
+                        {!CLIP_FADE_PRESET_SECS.includes(
+                          (selectedClipEntry.clip.fadeInSec ?? 0) as (typeof CLIP_FADE_PRESET_SECS)[number],
+                        ) && (
+                          <option value={String(selectedClipEntry.clip.fadeInSec)}>
+                            {selectedClipEntry.clip.fadeInSec}s
+                          </option>
+                        )}
+                        {CLIP_FADE_PRESET_SECS.map((sec) => (
+                          <option key={sec} value={String(sec)}>
+                            {sec}s
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className={styles.clipFadeField}>
+                      <span className={styles.clipFadeLabel}>Fade Out</span>
+                      <select
+                        className={`${styles.clipFadeSelect} tabular-nums`}
+                        value={String(selectedClipEntry.clip.fadeOutSec ?? 0)}
+                        aria-label="フェードアウト秒数"
+                        data-testid="clip-fade-out-select"
+                        onChange={(e) =>
+                          setClipFades(
+                            project.id,
+                            selectedClipEntry.track.id,
+                            selectedClipEntry.clip.id,
+                            { fadeOutSec: Number(e.target.value) },
+                          )
+                        }
+                      >
+                        {!CLIP_FADE_PRESET_SECS.includes(
+                          (selectedClipEntry.clip.fadeOutSec ?? 0) as (typeof CLIP_FADE_PRESET_SECS)[number],
+                        ) && (
+                          <option value={String(selectedClipEntry.clip.fadeOutSec)}>
+                            {selectedClipEntry.clip.fadeOutSec}s
+                          </option>
+                        )}
+                        {CLIP_FADE_PRESET_SECS.map((sec) => (
+                          <option key={sec} value={String(sec)}>
+                            {sec}s
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                )}
               </>
             )}
             <button
@@ -1036,6 +1103,10 @@ function StudioWorkspace() {
             <div className={styles.shortcutRow}>
               <dt className={styles.shortcutKeys}><kbd>Delete</kbd> / <kbd>Backspace</kbd></dt>
               <dd className={styles.shortcutDesc}>選択中のノート・ポイント・クリップを削除</dd>
+            </div>
+            <div className={styles.shortcutRow}>
+              <dt className={styles.shortcutKeys}><kbd>←</kbd> / <kbd>→</kbd>（+<kbd>Shift</kbd>）</dt>
+              <dd className={styles.shortcutDesc}>選択クリップを 1/16 拍移動（Shift で 1 拍移動）</dd>
             </div>
             <div className={styles.shortcutRow}>
               <dt className={styles.shortcutKeys}><kbd>Shift</kbd> + ドラッグ</dt>

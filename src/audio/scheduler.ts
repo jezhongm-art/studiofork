@@ -1,4 +1,5 @@
 import { isTrackAudible } from '../domain/audible.ts'
+import { clampClipFadeSec } from '../domain/clipEdit.ts'
 import {
   clampBpm,
   getEffectiveClipDurationTicks,
@@ -48,6 +49,10 @@ export interface AudioScheduledEvent {
   readonly audioOffsetSec: number
   readonly remainingDurationSec: number
   readonly playbackRate: number
+  readonly clipElapsedSec: number
+  readonly clipTotalDurationSec: number
+  readonly fadeInSec: number
+  readonly fadeOutSec: number
 }
 
 export type ScheduledEvent =
@@ -281,8 +286,9 @@ export function collectScheduledEvents(
             clip.sourceOffsetSec > 0
               ? clip.sourceOffsetSec
               : 0
-          const audioOffsetSec =
-            baseSourceOffsetSec + ticksToSeconds(elapsedTimelineTicks, bpm) * playbackRate
+          const elapsedTimelineSec = ticksToSeconds(elapsedTimelineTicks, bpm)
+          const clipTotalDurationSec = ticksToSeconds(clipDuration, bpm)
+          const audioOffsetSec = baseSourceOffsetSec + elapsedTimelineSec * playbackRate
           const remainingDurationSec = ticksToSeconds(remainingTicks, bpm)
 
           events.push({
@@ -295,6 +301,10 @@ export function collectScheduledEvents(
             audioOffsetSec,
             remainingDurationSec,
             playbackRate,
+            clipElapsedSec: elapsedTimelineSec,
+            clipTotalDurationSec,
+            fadeInSec: clampClipFadeSec(clip.fadeInSec, clipTotalDurationSec),
+            fadeOutSec: clampClipFadeSec(clip.fadeOutSec, clipTotalDurationSec),
           })
         }
       }

@@ -67,6 +67,8 @@ function cloneClip(clip: Clip): Clip {
       : {}),
     ...(clip.recordedBpm !== undefined ? { recordedBpm: clip.recordedBpm } : {}),
     ...(clip.sourceBpm !== undefined ? { sourceBpm: clip.sourceBpm } : {}),
+    ...(clip.fadeInSec !== undefined && clip.fadeInSec > 0 ? { fadeInSec: clip.fadeInSec } : {}),
+    ...(clip.fadeOutSec !== undefined && clip.fadeOutSec > 0 ? { fadeOutSec: clip.fadeOutSec } : {}),
   }
 }
 

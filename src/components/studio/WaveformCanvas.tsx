@@ -1,5 +1,5 @@
 import { AlertTriangle } from 'lucide-react'
-import { useEffect, useRef } from 'react'
+import { memo, useEffect, useRef } from 'react'
 import type { AssetPeaksStatus } from '../../types/studio.ts'
 
 export interface WaveformCanvasProps {
@@ -12,7 +12,7 @@ export interface WaveformCanvasProps {
   readonly endRatio?: number
 }
 
-export function WaveformCanvas({
+function WaveformCanvasInner({
   assetId,
   peaks,
   status,
@@ -190,3 +190,5 @@ export function WaveformCanvas({
     </div>
   )
 }
+
+export const WaveformCanvas = memo(WaveformCanvasInner)

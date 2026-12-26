@@ -283,6 +283,27 @@ export const TRACK_COLORS: Record<TrackKind, string> = {
   drum: '#f59e0b',
 }
 
+export const TRACK_COLOR_PALETTE = [
+  { value: '#38bdf8', label: 'シアン' },
+  { value: '#f59e0b', label: 'アンバー' },
+  { value: '#34d399', label: 'エメラルド' },
+  { value: '#fb7185', label: 'コーラル' },
+  { value: '#60a5fa', label: 'ブルー' },
+  { value: '#2dd4bf', label: 'ティール' },
+] as const
+
+const TRACK_COLOR_VALUE_SET: ReadonlySet<string> = new Set(
+  TRACK_COLOR_PALETTE.map((item) => item.value),
+)
+
+export function normalizeTrackColor(color: unknown): string | null {
+  if (typeof color !== 'string') {
+    return null
+  }
+  const normalized = color.trim().toLowerCase()
+  return TRACK_COLOR_VALUE_SET.has(normalized) ? normalized : null
+}
+
 export interface MockLoopItem {
   readonly id: string
   readonly name: string

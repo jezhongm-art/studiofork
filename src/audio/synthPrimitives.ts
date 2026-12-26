@@ -1,5 +1,6 @@
 import { midiPitchToHz } from '../domain/midi.ts'
 import type { SynthVoiceKind } from '../domain/seedProjects.ts'
+import { MAX_CLIP_FADE_SEC, MIN_ANTICLICK_FADE_SEC } from '../types/studio.ts'
 
 export { midiPitchToHz }
 
@@ -240,18 +241,95 @@ export function scheduleMetronomeClick(
   destination: AudioNode,
   when: number,
   isAccent: boolean,
+  volume = 0.7,
 ): void {
+  const safeVol = Number.isFinite(volume) ? Math.min(1, Math.max(0, volume)) : 0.7
+  if (safeVol <= 0.001) {
+    return
+  }
+  const peak = Math.max(0.0001, (isAccent ? 0.54 : 0.31) * safeVol)
   const osc = ctx.createOscillator()
   const gain = ctx.createGain()
   osc.type = 'triangle'
   osc.frequency.setValueAtTime(isAccent ? 1520 : 1020, when)
   gain.gain.setValueAtTime(0.0001, when)
-  gain.gain.linearRampToValueAtTime(isAccent ? 0.38 : 0.22, when + 0.002)
+  gain.gain.linearRampToValueAtTime(peak, when + 0.002)
   gain.gain.exponentialRampToValueAtTime(0.0001, when + 0.045)
   osc.connect(gain)
   gain.connect(destination)
   osc.start(when)
   osc.stop(when + 0.06)
+}
+
+export interface ClipFadeEnvelopeOptions {
+  readonly fadeInSec?: number
+  readonly fadeOutSec?: number
+  readonly clipElapsedSec?: number
+  readonly clipTotalDurationSec?: number
+}
+
+/**
+ * Apply click-free linear fade-in/fade-out envelope (>= 4ms anti-click ramp at both ends)
+ * identically across live playback and offline mixdown.
+ */
+export function applyClipFadeEnvelope(
+  gainParam: AudioParam,
+  startWhen: number,
+  playDurSec: number,
+  options?: ClipFadeEnvelopeOptions,
+): void {
+  if (!Number.isFinite(playDurSec) || playDurSec <= 0) {
+    return
+  }
+  const clipElapsed = Math.max(0, options?.clipElapsedSec ?? 0)
+  const clipTotal = Math.max(playDurSec + clipElapsed, options?.clipTotalDurationSec ?? playDurSec)
+  const rawFadeIn = Math.min(MAX_CLIP_FADE_SEC, Math.max(0, options?.fadeInSec ?? 0))
+  const rawFadeOut = Math.min(MAX_CLIP_FADE_SEC, Math.max(0, options?.fadeOutSec ?? 0))
+
+  const segEndInClip = clipElapsed + playDurSec
+  const remainingFadeIn = clipElapsed < rawFadeIn ? rawFadeIn - clipElapsed : 0
+  const reachesClipEnd = segEndInClip >= clipTotal - 0.001
+  const fadeOutStartInClip = Math.max(0, clipTotal - Math.max(MIN_ANTICLICK_FADE_SEC, rawFadeOut))
+  const overlapFadeOut = reachesClipEnd
+    ? Math.max(MIN_ANTICLICK_FADE_SEC, rawFadeOut)
+    : segEndInClip > fadeOutStartInClip
+      ? Math.max(MIN_ANTICLICK_FADE_SEC, segEndInClip - fadeOutStartInClip)
+      : MIN_ANTICLICK_FADE_SEC
+
+  let effIn = Math.max(MIN_ANTICLICK_FADE_SEC, remainingFadeIn)
+  let effOut = Math.max(MIN_ANTICLICK_FADE_SEC, overlapFadeOut)
+
+  if (effIn + effOut > playDurSec) {
+    const scale = playDurSec / (effIn + effOut)
+    effIn *= scale
+    effOut *= scale
+  }
+
+  const endWhen = startWhen + playDurSec
+  const fadeInEnd = startWhen + effIn
+  const fadeOutStart = Math.max(fadeInEnd, endWhen - effOut)
+
+  const targetLevelAtFadeInEnd =
+    rawFadeIn > 0 && clipElapsed + effIn < rawFadeIn
+      ? Math.min(1, Math.max(0, (clipElapsed + effIn) / rawFadeIn))
+      : 1
+
+  gainParam.setValueAtTime(0, startWhen)
+
+  // Mid-fade-in seek: 4ms anti-click ramp to current curve level, then continue linear ramp to fadeInEnd
+  if (clipElapsed > 0 && clipElapsed < rawFadeIn && effIn > MIN_ANTICLICK_FADE_SEC + 1e-6) {
+    const midRampTime = startWhen + MIN_ANTICLICK_FADE_SEC
+    const midLevel = Math.min(targetLevelAtFadeInEnd, Math.max(0, clipElapsed / rawFadeIn))
+    gainParam.linearRampToValueAtTime(midLevel, midRampTime)
+    gainParam.linearRampToValueAtTime(targetLevelAtFadeInEnd, fadeInEnd)
+  } else {
+    gainParam.linearRampToValueAtTime(targetLevelAtFadeInEnd, fadeInEnd)
+  }
+
+  if (fadeOutStart > fadeInEnd + 1e-6) {
+    gainParam.setValueAtTime(targetLevelAtFadeInEnd, fadeOutStart)
+  }
+  gainParam.linearRampToValueAtTime(0, endWhen)
 }
 
 export interface VoiceHandle {

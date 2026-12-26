@@ -18,18 +18,21 @@ import {
 } from './automation.ts'
 import { sanitizeBandId } from './band.ts'
 import { sanitizeFolderName, sanitizeProjectTitle } from './bandFolder.ts'
-import { moveClipToTick, splitClipAtTick } from './clipEdit.ts'
+import { moveClipToTick, normalizeClipFades, splitClipAtTick } from './clipEdit.ts'
 import { mergeTrackFxPatch, type TrackFxPatch } from './fx.ts'
 import {
   countProjectMidiNotes,
   deleteMidiNoteInClip,
   upsertMidiNoteInClip,
 } from './midi.ts'
+import { normalizeTrackColor } from './seedProjects.ts'
 import {
   clampBpm,
   clampTick,
+  getEffectiveClipDurationTicks,
   getStepsPerBar,
   isSupportedTimeSignature,
+  ticksToSeconds,
 } from './timebase.ts'
 import {
   clearProjectUndoHistory,
@@ -338,6 +341,29 @@ export type ProjectAction =
       readonly type: 'RENAME_PROJECT'
       readonly projectId: string
       readonly title: string
+      readonly now: number
+    }
+  | {
+      readonly type: 'SET_CLIP_FADES'
+      readonly projectId: string
+      readonly trackId: string
+      readonly clipId: string
+      readonly fadeInSec?: number
+      readonly fadeOutSec?: number
+      readonly now: number
+    }
+  | {
+      readonly type: 'SET_TRACK_COLOR'
+      readonly projectId: string
+      readonly trackId: string
+      readonly color: string
+      readonly now: number
+    }
+  | {
+      readonly type: 'REORDER_TRACK'
+      readonly projectId: string
+      readonly trackId: string
+      readonly direction: 'up' | 'down'
       readonly now: number
     }
 
@@ -1124,6 +1150,98 @@ export function projectReducer(
         return {
           ...project,
           title: nextTitle,
+        }
+      })
+    }
+
+    case 'SET_CLIP_FADES': {
+      if (action.fadeInSec === undefined && action.fadeOutSec === undefined) {
+        return state
+      }
+      return updateProject(state, action.projectId, action.now, (project) => {
+        let changed = false
+        const tracks = project.tracks.map((track) => {
+          if (track.id !== action.trackId) {
+            return track
+          }
+          let trackChanged = false
+          const clips = track.clips.map((clip) => {
+            if (clip.id !== action.clipId || clip.kind !== 'audio') {
+              return clip
+            }
+            const clipDurationSec = ticksToSeconds(
+              getEffectiveClipDurationTicks(clip, project.bpm),
+              project.bpm,
+            )
+            const priority =
+              action.fadeInSec !== undefined && action.fadeOutSec === undefined
+                ? 'in'
+                : action.fadeOutSec !== undefined && action.fadeInSec === undefined
+                  ? 'out'
+                  : 'both'
+            const normalized = normalizeClipFades(
+              action.fadeInSec ?? clip.fadeInSec ?? 0,
+              action.fadeOutSec ?? clip.fadeOutSec ?? 0,
+              clipDurationSec,
+              priority,
+            )
+            const prevIn = clip.fadeInSec ?? 0
+            const prevOut = clip.fadeOutSec ?? 0
+            if (normalized.fadeInSec === prevIn && normalized.fadeOutSec === prevOut) {
+              return clip
+            }
+            trackChanged = true
+            const { fadeInSec: _oldIn, fadeOutSec: _oldOut, ...rest } = clip
+            void _oldIn
+            void _oldOut
+            return {
+              ...rest,
+              ...(normalized.fadeInSec > 0 ? { fadeInSec: normalized.fadeInSec } : {}),
+              ...(normalized.fadeOutSec > 0 ? { fadeOutSec: normalized.fadeOutSec } : {}),
+            }
+          })
+          if (!trackChanged) {
+            return track
+          }
+          changed = true
+          return { ...track, clips }
+        })
+        return changed ? { ...project, tracks } : project
+      })
+    }
+
+    case 'SET_TRACK_COLOR': {
+      const normalized = normalizeTrackColor(action.color)
+      if (!normalized) {
+        return state
+      }
+      return updateTrack(state, action.projectId, action.trackId, action.now, (track) => {
+        if (track.color.toLowerCase() === normalized) {
+          return track
+        }
+        return {
+          ...track,
+          color: normalized,
+        }
+      })
+    }
+
+    case 'REORDER_TRACK': {
+      return updateProject(state, action.projectId, action.now, (project) => {
+        const idx = project.tracks.findIndex((track) => track.id === action.trackId)
+        if (idx < 0) {
+          return project
+        }
+        const targetIdx = action.direction === 'up' ? idx - 1 : idx + 1
+        if (targetIdx < 0 || targetIdx >= project.tracks.length) {
+          return project
+        }
+        const tracks = [...project.tracks]
+        const [moved] = tracks.splice(idx, 1)
+        tracks.splice(targetIdx, 0, moved)
+        return {
+          ...project,
+          tracks,
         }
       })
     }

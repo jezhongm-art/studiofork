@@ -49,7 +49,11 @@ import {
   type Track,
 } from '../types/studio.ts'
 import { collectScheduledEvents, type AudioScheduledEvent } from './scheduler.ts'
-import { scheduleDrumRow, scheduleSynthNote } from './synthPrimitives.ts'
+import {
+  applyClipFadeEnvelope,
+  scheduleDrumRow,
+  scheduleSynthNote,
+} from './synthPrimitives.ts'
 
 export const MIXDOWN_SAMPLE_RATE = 44100 as const
 export const MIXDOWN_RELEASE_TAIL_SEC = 1.5 as const
@@ -456,7 +460,17 @@ export async function renderProjectMixdown({
       const source = offlineCtx.createBufferSource()
       source.buffer = playbackBuffer
       source.playbackRate.setValueAtTime(safePlaybackRate, when)
-      source.connect(input)
+
+      const clipGain = offlineCtx.createGain()
+      applyClipFadeEnvelope(clipGain.gain, when, playDurSec, {
+        fadeInSec: event.fadeInSec,
+        fadeOutSec: event.fadeOutSec,
+        clipElapsedSec: event.clipElapsedSec,
+        clipTotalDurationSec: event.clipTotalDurationSec,
+      })
+
+      source.connect(clipGain)
+      clipGain.connect(input)
       source.start(when, offsetSec, playDurSec)
     }
 

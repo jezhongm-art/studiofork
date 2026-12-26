@@ -420,6 +420,19 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
     dispatch({ type: 'RENAME_TRACK', projectId, trackId, name, now: Date.now() })
   }, [])
 
+  const setTrackColor = useCallback((projectId: string, trackId: string, color: string) => {
+    if (readOnlyRef.current) return
+    dispatch({ type: 'SET_TRACK_COLOR', projectId, trackId, color, now: Date.now() })
+  }, [])
+
+  const reorderTrack = useCallback(
+    (projectId: string, trackId: string, direction: 'up' | 'down') => {
+      if (readOnlyRef.current) return
+      dispatch({ type: 'REORDER_TRACK', projectId, trackId, direction, now: Date.now() })
+    },
+    [],
+  )
+
   const toggleMute = useCallback((projectId: string, trackId: string) => {
     if (readOnlyRef.current) return
     dispatch({ type: 'TOGGLE_MUTE', projectId, trackId, now: Date.now() })
@@ -522,6 +535,27 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
         trackId,
         clipId,
         name,
+        now: Date.now(),
+      })
+    },
+    [],
+  )
+
+  const setClipFades = useCallback(
+    (
+      projectId: string,
+      trackId: string,
+      clipId: string,
+      fades: { readonly fadeInSec?: number; readonly fadeOutSec?: number },
+    ) => {
+      if (readOnlyRef.current) return
+      dispatch({
+        type: 'SET_CLIP_FADES',
+        projectId,
+        trackId,
+        clipId,
+        ...(fades.fadeInSec !== undefined ? { fadeInSec: fades.fadeInSec } : {}),
+        ...(fades.fadeOutSec !== undefined ? { fadeOutSec: fades.fadeOutSec } : {}),
         now: Date.now(),
       })
     },
@@ -894,6 +928,8 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
       addTrack,
       deleteTrack,
       renameTrack,
+      setTrackColor,
+      reorderTrack,
       toggleMute,
       toggleSolo,
       toggleArm,
@@ -908,6 +944,7 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
       addClip,
       deleteClip,
       renameClip,
+      setClipFades,
       undoProject,
       redoProject,
       canUndo,
@@ -951,6 +988,8 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
       addTrack,
       deleteTrack,
       renameTrack,
+      setTrackColor,
+      reorderTrack,
       toggleMute,
       toggleSolo,
       toggleArm,
@@ -965,6 +1004,7 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
       addClip,
       deleteClip,
       renameClip,
+      setClipFades,
       undoProject,
       redoProject,
       canUndo,

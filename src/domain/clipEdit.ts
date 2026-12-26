@@ -1,4 +1,5 @@
 import {
+  MAX_CLIP_FADE_SEC,
   MAX_PROJECT_TICKS,
   MIN_CLIP_TICKS,
   PPQ,
@@ -32,6 +33,45 @@ function getSafeSourceOffsetSec(clip: Clip): number {
     clip.sourceOffsetSec >= 0
     ? clip.sourceOffsetSec
     : 0
+}
+
+export function clampClipFadeSec(value: unknown, maxDurationSec?: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    return 0
+  }
+  const upper =
+    typeof maxDurationSec === 'number' && Number.isFinite(maxDurationSec) && maxDurationSec >= 0
+      ? Math.min(MAX_CLIP_FADE_SEC, maxDurationSec)
+      : MAX_CLIP_FADE_SEC
+  const clamped = Math.min(upper, Math.max(0, value))
+  return Math.round(clamped * 1000) / 1000
+}
+
+export function normalizeClipFades(
+  fadeInSec: number,
+  fadeOutSec: number,
+  clipDurationSec: number,
+  priority: 'in' | 'out' | 'both' = 'both',
+): { readonly fadeInSec: number; readonly fadeOutSec: number } {
+  const safeDur =
+    Number.isFinite(clipDurationSec) && clipDurationSec > 0 ? clipDurationSec : 0
+  if (safeDur <= 0) {
+    return { fadeInSec: 0, fadeOutSec: 0 }
+  }
+  let nextIn = clampClipFadeSec(fadeInSec, safeDur)
+  let nextOut = clampClipFadeSec(fadeOutSec, safeDur)
+  if (nextIn + nextOut > safeDur) {
+    if (priority === 'in') {
+      nextOut = clampClipFadeSec(Math.max(0, safeDur - nextIn), safeDur)
+    } else if (priority === 'out') {
+      nextIn = clampClipFadeSec(Math.max(0, safeDur - nextOut), safeDur)
+    } else {
+      const scale = safeDur / (nextIn + nextOut)
+      nextIn = Math.floor(nextIn * scale * 1000) / 1000
+      nextOut = Math.floor(nextOut * scale * 1000) / 1000
+    }
+  }
+  return { fadeInSec: nextIn, fadeOutSec: nextOut }
 }
 
 /**
@@ -128,21 +168,31 @@ export function splitClipAtTick(
       Number.isFinite(clip.durationSec) &&
       clip.durationSec > 0
 
+    const leftTimelineSec = ticksToSeconds(leftDurationTicks, safeBpm)
+    const rightTimelineSec = ticksToSeconds(rightDurationTicks, safeBpm)
+    const inheritedFadeIn = clampClipFadeSec(clip.fadeInSec, leftTimelineSec)
+    const inheritedFadeOut = clampClipFadeSec(clip.fadeOutSec, rightTimelineSec)
+    const { fadeInSec: _origFadeIn, fadeOutSec: _origFadeOut, ...clipWithoutFades } = clip
+    void _origFadeIn
+    void _origFadeOut
+
     const leftClip: Clip = {
-      ...clip,
+      ...clipWithoutFades,
       durationTicks: leftDurationTicks,
       ...(hasDurationSec ? { durationSec: Math.max(0.001, cutSourceSec) } : {}),
       sourceOffsetSec: prevOffsetSec,
       sourceTotalDurationSec: totalSourceSec,
+      ...(inheritedFadeIn > 0 ? { fadeInSec: inheritedFadeIn } : {}),
     }
     const rightClip: Clip = {
-      ...clip,
+      ...clipWithoutFades,
       id: idFactory(),
       startTick: safeSplit,
       durationTicks: rightDurationTicks,
       ...(hasDurationSec ? { durationSec: rightSourceSec } : {}),
       sourceOffsetSec: prevOffsetSec + cutSourceSec,
       sourceTotalDurationSec: totalSourceSec,
+      ...(inheritedFadeOut > 0 ? { fadeOutSec: inheritedFadeOut } : {}),
     }
     return [leftClip, rightClip]
   }
@@ -283,6 +333,12 @@ export function cloneClipForPaste(
       : {}),
     ...(sourceClip.recordedBpm !== undefined ? { recordedBpm: sourceClip.recordedBpm } : {}),
     ...(sourceClip.sourceBpm !== undefined ? { sourceBpm: sourceClip.sourceBpm } : {}),
+    ...(sourceClip.fadeInSec !== undefined && sourceClip.fadeInSec > 0
+      ? { fadeInSec: clampClipFadeSec(sourceClip.fadeInSec) }
+      : {}),
+    ...(sourceClip.fadeOutSec !== undefined && sourceClip.fadeOutSec > 0
+      ? { fadeOutSec: clampClipFadeSec(sourceClip.fadeOutSec) }
+      : {}),
   }
 }
 

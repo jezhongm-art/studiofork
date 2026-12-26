@@ -1,4 +1,4 @@
-import { Gauge, Mic, Play, RefreshCw, RotateCcw, Square, Zap } from 'lucide-react'
+import { Gauge, Mic, Play, RefreshCw, RotateCcw, Speaker, Square, Volume2, Zap } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   clampManualLatencyOffsetMs,
@@ -16,7 +16,7 @@ interface LatencyCalibrationModalProps {
   readonly onClose: () => void
 }
 
-interface AudioInputOption {
+interface AudioDeviceOption {
   readonly deviceId: string
   readonly label: string
 }
@@ -43,18 +43,21 @@ const LATENCY_PRESETS: readonly {
   { ms: 180, label: 'Bluetooth (+180ms)' },
 ]
 
-async function listAudioInputDevices(): Promise<readonly AudioInputOption[]> {
+async function listAudioDevices(
+  kind: 'audioinput' | 'audiooutput',
+  fallbackPrefix: string,
+): Promise<readonly AudioDeviceOption[]> {
   const mediaDevices = globalThis.navigator?.mediaDevices
   if (!mediaDevices || typeof mediaDevices.enumerateDevices !== 'function') {
     return []
   }
   try {
     const devices = await mediaDevices.enumerateDevices()
-    const audioInputs: AudioInputOption[] = []
+    const list: AudioDeviceOption[] = []
     const seen = new Set<string>()
     let unnamedIdx = 1
     for (const device of devices) {
-      if (device.kind !== 'audioinput') {
+      if (device.kind !== kind) {
         continue
       }
       const id = device.deviceId?.trim() ?? ''
@@ -62,10 +65,10 @@ async function listAudioInputDevices(): Promise<readonly AudioInputOption[]> {
         continue
       }
       seen.add(id)
-      const label = device.label?.trim() || `入力デバイス ${unnamedIdx++}`
-      audioInputs.push({ deviceId: id, label })
+      const label = device.label?.trim() || `${fallbackPrefix} ${unnamedIdx++}`
+      list.push({ deviceId: id, label })
     }
-    return audioInputs
+    return list
   } catch {
     return []
   }
@@ -79,6 +82,11 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
     setInputChannelMode,
     inputDeviceId,
     setInputDeviceId,
+    outputDeviceId,
+    setOutputDeviceId,
+    supportsOutputDeviceSelection,
+    metronomeVolume,
+    setMetronomeVolume,
     lowLatencyMonitorMode,
     setLowLatencyMonitorMode,
     getEstimatedRoundTripLatencyMs,
@@ -89,7 +97,9 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
   const [estimatedMs, setEstimatedMs] = useState<number>(() =>
     getEstimatedRoundTripLatencyMs(),
   )
-  const [inputDevices, setInputDevices] = useState<readonly AudioInputOption[]>([])
+  const [inputDevices, setInputDevices] = useState<readonly AudioDeviceOption[]>([])
+  const [outputDevices, setOutputDevices] = useState<readonly AudioDeviceOption[]>([])
+  const [outputDeviceError, setOutputDeviceError] = useState<string | null>(null)
   const [devicesLoading, setDevicesLoading] = useState(false)
   const [draftValue, setDraftValue] = useState<string | null>(null)
   const [testRunning, setTestRunning] = useState(false)
@@ -109,15 +119,21 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
     testActiveRef.current = false
   }, [])
 
-  const refreshInputDevices = useCallback(async () => {
+  const refreshAudioDevices = useCallback(async () => {
     setDevicesLoading(true)
     try {
-      const list = await listAudioInputDevices()
-      setInputDevices(list)
+      const [inputs, outputs] = await Promise.all([
+        listAudioDevices('audioinput', '入力デバイス'),
+        supportsOutputDeviceSelection
+          ? listAudioDevices('audiooutput', '出力デバイス')
+          : Promise.resolve<readonly AudioDeviceOption[]>([]),
+      ])
+      setInputDevices(inputs)
+      setOutputDevices(outputs)
     } finally {
       setDevicesLoading(false)
     }
-  }, [])
+  }, [supportsOutputDeviceSelection])
 
   useEffect(() => {
     if (!open) {
@@ -125,9 +141,15 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
       return
     }
     let active = true
-    void listAudioInputDevices().then((list) => {
+    void Promise.all([
+      listAudioDevices('audioinput', '入力デバイス'),
+      supportsOutputDeviceSelection
+        ? listAudioDevices('audiooutput', '出力デバイス')
+        : Promise.resolve<readonly AudioDeviceOption[]>([]),
+    ]).then(([inputs, outputs]) => {
       if (active) {
-        setInputDevices(list)
+        setInputDevices(inputs)
+        setOutputDevices(outputs)
       }
     })
     void resumeAudio().then(() => {
@@ -139,7 +161,7 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
       active = false
       clearTestTimers()
     }
-  }, [open, resumeAudio, getEstimatedRoundTripLatencyMs, clearTestTimers])
+  }, [open, supportsOutputDeviceSelection, resumeAudio, getEstimatedRoundTripLatencyMs, clearTestTimers])
 
   const finishTest = useCallback(
     (deltas: number[]) => {
@@ -253,6 +275,8 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
 
   const hasSavedDeviceInList =
     inputDeviceId === '' || inputDevices.some((item) => item.deviceId === inputDeviceId)
+  const hasSavedOutputDeviceInList =
+    outputDeviceId === '' || outputDevices.some((item) => item.deviceId === outputDeviceId)
 
   const commitDraft = (raw: string) => {
     setDraftValue(null)
@@ -290,9 +314,9 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
             <button
               type="button"
               className={styles.resetBtn}
-              onClick={() => void refreshInputDevices()}
+              onClick={() => void refreshAudioDevices()}
               disabled={devicesLoading}
-              aria-label="入力デバイス一覧を更新"
+              aria-label="オーディオデバイス一覧を更新"
               data-testid="refresh-audio-devices-btn"
             >
               <RefreshCw size={13} aria-hidden="true" />
@@ -344,6 +368,97 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
           <p className={styles.hint}>
             ギター／マイクを 1 本だけ接続したオーディオ IF でも、両耳（L/R 均等）からモニター・録音されます。
           </p>
+        </div>
+
+        {supportsOutputDeviceSelection && (
+          <div className={styles.section}>
+            <div className={styles.sectionHeader}>
+              <label htmlFor="audio-output-device-select" className={styles.sectionLabel}>
+                <Speaker size={14} aria-hidden="true" />
+                <span>オーディオ出力デバイス</span>
+              </label>
+              <button
+                type="button"
+                className={styles.resetBtn}
+                onClick={() => void refreshAudioDevices()}
+                disabled={devicesLoading}
+                aria-label="出力デバイス一覧を更新"
+              >
+                <RefreshCw size={13} aria-hidden="true" />
+                <span>{devicesLoading ? '更新中…' : '更新'}</span>
+              </button>
+            </div>
+            <select
+              id="audio-output-device-select"
+              value={outputDeviceId}
+              onChange={(e) => {
+                const nextId = e.target.value
+                setOutputDeviceError(null)
+                void setOutputDeviceId(nextId).then((ok) => {
+                  if (!ok) {
+                    setOutputDeviceError(
+                      '出力デバイスの切替に失敗しました。デバイスが接続されているか確認してください。',
+                    )
+                  }
+                })
+              }}
+              className={styles.deviceSelect}
+              aria-label="オーディオ出力デバイス"
+              data-testid="audio-output-device-select"
+            >
+              <option value="">OS 既定の出力デバイス</option>
+              {!hasSavedOutputDeviceInList && (
+                <option value={outputDeviceId}>保存済み出力デバイス（未接続）</option>
+              )}
+              {outputDevices.map((device) => (
+                <option key={device.deviceId} value={device.deviceId}>
+                  {device.label}
+                </option>
+              ))}
+            </select>
+            {outputDeviceError && (
+              <p className={styles.errorHint} role="alert">
+                {outputDeviceError}
+              </p>
+            )}
+          </div>
+        )}
+
+        <div className={styles.section}>
+          <div className={styles.sectionHeader}>
+            <label htmlFor="metronome-volume-slider" className={styles.sectionLabel}>
+              <Volume2 size={14} aria-hidden="true" />
+              <span>メトロノーム・カウントイン音量</span>
+            </label>
+            <span
+              className={`${styles.volumePct} tabular-nums`}
+              data-testid="metronome-volume-value"
+            >
+              {Math.round(metronomeVolume * 100)}%
+            </span>
+          </div>
+          <div className={styles.controlRow}>
+            <input
+              id="metronome-volume-slider"
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={metronomeVolume}
+              onChange={(e) => setMetronomeVolume(Number(e.target.value))}
+              className={styles.rangeInput}
+              aria-label="メトロノーム音量"
+              data-testid="metronome-volume-slider"
+            />
+            <button
+              type="button"
+              className={styles.resetBtn}
+              onClick={() => playCalibrationClick(true)}
+              aria-label="メトロノーム音量を試聴"
+            >
+              試聴
+            </button>
+          </div>
         </div>
 
         <div className={styles.section}>

@@ -1,6 +1,8 @@
 import {
   AudioLines,
   AudioWaveform,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Gauge,
   RotateCcw,
@@ -12,7 +14,15 @@ import {
   Upload,
   Waves,
 } from 'lucide-react'
-import { useEffect, useRef, useState, useSyncExternalStore, type ChangeEvent } from 'react'
+import {
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ChangeEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from 'react'
+import { ModalFrame } from '../../modals/ModalFrame.tsx'
 import { AUTOPITCH_NOTE_NAMES } from '../../../domain/autoPitchDsp.ts'
 import {
   MAX_IR_DURATION_SEC,
@@ -243,14 +253,21 @@ export function FxAutoPitchPanel() {
   )
 
   const activeCategory = ui.activeFxCategory
+  const [presetsExpanded, setPresetsExpanded] = useState(false)
   const [namAssets, setNamAssets] = useState<readonly FxCustomAssetRecord[]>([])
   const [irAssets, setIrAssets] = useState<readonly FxCustomAssetRecord[]>([])
   const [namError, setNamError] = useState<string | null>(null)
   const [irError, setIrError] = useState<string | null>(null)
   const [namImporting, setNamImporting] = useState(false)
   const [irImporting, setIrImporting] = useState(false)
+  const [pendingAssetDelete, setPendingAssetDelete] = useState<{
+    readonly kind: 'nam' | 'ir'
+    readonly id: string
+    readonly name: string
+  } | null>(null)
   const namInputRef = useRef<HTMLInputElement>(null)
   const irInputRef = useRef<HTMLInputElement>(null)
+  const tabRefs = useRef<Partial<Record<FxCategory, HTMLButtonElement | null>>>({})
   const grFillRef = useRef<HTMLDivElement>(null)
   const grTextRef = useRef<HTMLSpanElement>(null)
 
@@ -413,18 +430,19 @@ export function FxAutoPitchPanel() {
     }
   }
 
-  const handleDeleteSelectedNam = async () => {
-    if (!amp.namModelId || controlsDisabled) return
-    const targetId = amp.namModelId
+  const handleDeleteSelectedNam = async (targetId: string) => {
+    if (!targetId || controlsDisabled) return
     setNamError(null)
     await deleteFxAsset(targetId)
     setNamAssets((prev) => prev.filter((item) => item.id !== targetId))
-    updateFxWithResume({
-      amp: {
-        namModelId: null,
-        namModelName: null,
-      },
-    })
+    if (amp.namModelId === targetId) {
+      updateFxWithResume({
+        amp: {
+          namModelId: null,
+          namModelName: null,
+        },
+      })
+    }
   }
 
   const handleIrFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -482,18 +500,53 @@ export function FxAutoPitchPanel() {
     }
   }
 
-  const handleDeleteSelectedIr = async () => {
-    if (!amp.customIrId || controlsDisabled) return
-    const targetId = amp.customIrId
+  const handleDeleteSelectedIr = async (targetId: string) => {
+    if (!targetId || controlsDisabled) return
     setIrError(null)
     await deleteFxAsset(targetId)
     setIrAssets((prev) => prev.filter((item) => item.id !== targetId))
-    updateFxWithResume({
-      amp: {
-        customIrId: null,
-        customIrName: null,
-      },
-    })
+    if (amp.customIrId === targetId) {
+      updateFxWithResume({
+        amp: {
+          customIrId: null,
+          customIrName: null,
+        },
+      })
+    }
+  }
+
+  const handleConfirmAssetDelete = async () => {
+    if (!pendingAssetDelete) return
+    const target = pendingAssetDelete
+    setPendingAssetDelete(null)
+    if (target.kind === 'nam') {
+      await handleDeleteSelectedNam(target.id)
+    } else {
+      await handleDeleteSelectedIr(target.id)
+    }
+  }
+
+  const handleCategoryTabKeyDown = (
+    event: ReactKeyboardEvent<HTMLButtonElement>,
+    index: number,
+  ) => {
+    let nextIndex: number | null = null
+    if (event.key === 'ArrowRight') {
+      nextIndex = (index + 1) % categories.length
+    } else if (event.key === 'ArrowLeft') {
+      nextIndex = (index - 1 + categories.length) % categories.length
+    } else if (event.key === 'Home') {
+      nextIndex = 0
+    } else if (event.key === 'End') {
+      nextIndex = categories.length - 1
+    }
+    if (nextIndex === null) {
+      return
+    }
+    event.preventDefault()
+    const nextCat = categories[nextIndex]
+    setActiveFxCategory(nextCat.id)
+    tabRefs.current[nextCat.id]?.focus()
   }
 
   const namStatusInfo = formatNamStatus(
@@ -521,7 +574,13 @@ export function FxAutoPitchPanel() {
           </span>
         </div>
 
-        <div className={styles.presetGroup} role="group" aria-label="FX プリセット">
+        <div
+          id="fx-preset-group"
+          className={`${styles.presetGroup} ${presetsExpanded ? styles.presetGroupExpanded : ''}`}
+          role="group"
+          aria-label="FX プリセット"
+          data-testid="fx-preset-group"
+        >
           {FX_PRESETS.map((preset) => (
             <button
               key={preset.id}
@@ -536,6 +595,21 @@ export function FxAutoPitchPanel() {
         </div>
 
         <div className={styles.headerRight}>
+          <button
+            type="button"
+            className={styles.presetToggleBtn}
+            aria-expanded={presetsExpanded}
+            aria-controls="fx-preset-group"
+            data-testid="fx-preset-toggle-btn"
+            onClick={() => setPresetsExpanded((prev) => !prev)}
+          >
+            <span>プリセット</span>
+            {presetsExpanded ? (
+              <ChevronUp size={14} aria-hidden="true" />
+            ) : (
+              <ChevronDown size={14} aria-hidden="true" />
+            )}
+          </button>
           <span className={styles.neutralNote} title="全エフェクトの状態（AutoPitch は独立）">
             <span className={styles.chainLabel}>FX Chain</span>
             {!fx.fxEnabled ? 'バイパス' : isNeutral ? '未適用' : '適用中'}
@@ -554,25 +628,52 @@ export function FxAutoPitchPanel() {
       </div>
 
       <div className={styles.jumpBar} role="tablist" aria-label="エフェクトカテゴリ">
-        {categories.map((cat) => (
-          <button
-            key={cat.id}
-            type="button"
-            role="tab"
-            aria-selected={activeCategory === cat.id}
-            className={`${styles.catBtn} ${activeCategory === cat.id ? styles.catBtnActive : ''}`}
-            data-cat={cat.id}
-            onClick={() => setActiveFxCategory(cat.id)}
-          >
-            <span className={styles.catLabel}>{cat.label}</span>
-            {cat.count > 0 && (
-              <span className={`${styles.catBadge} tabular-nums`}>{cat.count}</span>
-            )}
-          </button>
-        ))}
+        {categories.map((cat, idx) => {
+          const isSelected = activeCategory === cat.id
+          return (
+            <button
+              key={cat.id}
+              ref={(el) => {
+                tabRefs.current[cat.id] = el
+              }}
+              id={`fx-tab-${cat.id}`}
+              type="button"
+              role="tab"
+              aria-selected={isSelected}
+              aria-controls={`fx-panel-${cat.id}`}
+              tabIndex={isSelected ? 0 : -1}
+              className={`${styles.catBtn} ${isSelected ? styles.catBtnActive : ''}`}
+              data-cat={cat.id}
+              onClick={() => setActiveFxCategory(cat.id)}
+              onKeyDown={(event) => handleCategoryTabKeyDown(event, idx)}
+            >
+              <span className={styles.catLabel}>{cat.label}</span>
+              {cat.count > 0 && (
+                <span className={`${styles.catBadge} tabular-nums`}>{cat.count}</span>
+              )}
+            </button>
+          )
+        })}
       </div>
 
-      <div className={styles.grid}>
+      {categories.map((cat) =>
+        cat.id === activeCategory ? null : (
+          <div
+            key={cat.id}
+            id={`fx-panel-${cat.id}`}
+            role="tabpanel"
+            aria-labelledby={`fx-tab-${cat.id}`}
+            hidden
+          />
+        ),
+      )}
+
+      <div
+        id={`fx-panel-${activeCategory}`}
+        role="tabpanel"
+        aria-labelledby={`fx-tab-${activeCategory}`}
+        className={styles.grid}
+      >
         {activeCategory === 'dynamics' && (
           <>
             {/* Noise Gate */}
@@ -581,9 +682,9 @@ export function FxAutoPitchPanel() {
               aria-label="ノイズゲート"
             >
               <div className={styles.moduleHeader}>
-                <span className={styles.moduleTitle}>
+                <h2 className={styles.moduleTitle}>
                   <Shield size={16} aria-hidden="true" /> Noise Gate
-                </span>
+                </h2>
                 <div className={styles.moduleHeaderActions}>
                   <button
                     type="button"
@@ -679,9 +780,9 @@ export function FxAutoPitchPanel() {
               aria-label="プロ コンプレッサー"
             >
               <div className={styles.moduleHeader}>
-                <span className={styles.moduleTitle}>
+                <h2 className={styles.moduleTitle}>
                   <Gauge size={16} aria-hidden="true" /> Compressor
-                </span>
+                </h2>
                 <div className={styles.moduleHeaderActions}>
                   <button
                     type="button"
@@ -831,9 +932,9 @@ export function FxAutoPitchPanel() {
               aria-label="パラメトリック 3バンド EQ"
             >
               <div className={styles.moduleHeader}>
-                <span className={styles.moduleTitle}>
+                <h2 className={styles.moduleTitle}>
                   <AudioWaveform size={16} aria-hidden="true" /> 3-Band EQ
-                </span>
+                </h2>
                 <div className={styles.moduleHeaderActions}>
                   <button
                     type="button"
@@ -1025,9 +1126,9 @@ export function FxAutoPitchPanel() {
             aria-label="アンプ・キャビネット IR"
           >
             <div className={styles.moduleHeader}>
-              <span className={styles.moduleTitle}>
+              <h2 className={styles.moduleTitle}>
                 <Speaker size={16} aria-hidden="true" /> Amp &amp; Cab IR
-              </span>
+              </h2>
               <div className={styles.moduleHeaderActions}>
                 <button
                   type="button"
@@ -1217,12 +1318,24 @@ export function FxAutoPitchPanel() {
                     disabled={controlsDisabled || !amp.namModelId}
                     aria-label="選択中の NAM モデルを削除"
                     title="選択中の NAM モデルを削除"
-                    onClick={() => void handleDeleteSelectedNam()}
+                    onClick={() => {
+                      if (!amp.namModelId) return
+                      const found = namAssets.find((item) => item.id === amp.namModelId)
+                      setPendingAssetDelete({
+                        kind: 'nam',
+                        id: amp.namModelId,
+                        name: found?.name ?? amp.namModelName ?? 'NAM モデル',
+                      })
+                    }}
                   >
                     <Trash2 size={13} aria-hidden="true" />
                   </button>
                 </div>
-                {namError && <p className={styles.assetError}>{namError}</p>}
+                {namError && (
+                  <p className={styles.assetError} role="alert">
+                    {namError}
+                  </p>
+                )}
                 <p className={styles.assetHint}>
                   手元の .nam 実機キャプチャを読み込めます（ローカル保存）
                 </p>
@@ -1304,12 +1417,24 @@ export function FxAutoPitchPanel() {
                     disabled={controlsDisabled || !amp.customIrId}
                     aria-label="選択中のカスタム IR を削除"
                     title="選択中のカスタム IR を削除"
-                    onClick={() => void handleDeleteSelectedIr()}
+                    onClick={() => {
+                      if (!amp.customIrId) return
+                      const found = irAssets.find((item) => item.id === amp.customIrId)
+                      setPendingAssetDelete({
+                        kind: 'ir',
+                        id: amp.customIrId,
+                        name: found?.name ?? amp.customIrName ?? 'カスタム IR',
+                      })
+                    }}
                   >
                     <Trash2 size={13} aria-hidden="true" />
                   </button>
                 </div>
-                {irError && <p className={styles.assetError}>{irError}</p>}
+                {irError && (
+                  <p className={styles.assetError} role="alert">
+                    {irError}
+                  </p>
+                )}
               </div>
             )}
 
@@ -1415,9 +1540,9 @@ export function FxAutoPitchPanel() {
               aria-label="オートワウ"
             >
               <div className={styles.moduleHeader}>
-                <span className={styles.moduleTitle}>
+                <h2 className={styles.moduleTitle}>
                   <Waves size={16} aria-hidden="true" /> Auto-Wah
-                </span>
+                </h2>
                 <div className={styles.moduleHeaderActions}>
                   <button
                     type="button"
@@ -1465,9 +1590,9 @@ export function FxAutoPitchPanel() {
               aria-label="コーラス"
             >
               <div className={styles.moduleHeader}>
-                <span className={styles.moduleTitle}>
+                <h2 className={styles.moduleTitle}>
                   <Waves size={16} aria-hidden="true" /> Chorus
-                </span>
+                </h2>
                 <div className={styles.moduleHeaderActions}>
                   <button
                     type="button"
@@ -1512,9 +1637,9 @@ export function FxAutoPitchPanel() {
               aria-label="フランジャー"
             >
               <div className={styles.moduleHeader}>
-                <span className={styles.moduleTitle}>
+                <h2 className={styles.moduleTitle}>
                   <Waves size={16} aria-hidden="true" /> Flanger
-                </span>
+                </h2>
                 <div className={styles.moduleHeaderActions}>
                   <button
                     type="button"
@@ -1560,9 +1685,9 @@ export function FxAutoPitchPanel() {
               aria-label="フェイザー"
             >
               <div className={styles.moduleHeader}>
-                <span className={styles.moduleTitle}>
+                <h2 className={styles.moduleTitle}>
                   <Waves size={16} aria-hidden="true" /> Phaser
-                </span>
+                </h2>
                 <div className={styles.moduleHeaderActions}>
                   <button
                     type="button"
@@ -1623,9 +1748,9 @@ export function FxAutoPitchPanel() {
               aria-label="トレモロ"
             >
               <div className={styles.moduleHeader}>
-                <span className={styles.moduleTitle}>
+                <h2 className={styles.moduleTitle}>
                   <Waves size={16} aria-hidden="true" /> Tremolo
-                </span>
+                </h2>
                 <div className={styles.moduleHeaderActions}>
                   <button
                     type="button"
@@ -1705,9 +1830,9 @@ export function FxAutoPitchPanel() {
               aria-label="ディレイ"
             >
               <div className={styles.moduleHeader}>
-                <span className={styles.moduleTitle}>
+                <h2 className={styles.moduleTitle}>
                   <Clock size={16} aria-hidden="true" /> Delay
-                </span>
+                </h2>
                 <div className={styles.moduleHeaderActions}>
                   <button
                     type="button"
@@ -1778,9 +1903,9 @@ export function FxAutoPitchPanel() {
               aria-label="リバーブ"
             >
               <div className={styles.moduleHeader}>
-                <span className={styles.moduleTitle}>
+                <h2 className={styles.moduleTitle}>
                   <Sparkles size={16} aria-hidden="true" /> Reverb
-                </span>
+                </h2>
                 <div className={styles.moduleHeaderActions}>
                   <button
                     type="button"
@@ -1844,10 +1969,10 @@ export function FxAutoPitchPanel() {
             aria-label="AutoPitch 音程補正"
           >
             <div className={styles.moduleHeader}>
-              <span className={styles.moduleTitleWithIcon}>
+              <h2 className={styles.moduleTitleWithIcon}>
                 <AudioLines size={13} aria-hidden="true" />
                 <span>AutoPitch</span>
-              </span>
+              </h2>
               <div className={styles.apHeaderActions}>
                 {isAudioTrack && (
                   <span
@@ -2003,6 +2128,39 @@ export function FxAutoPitchPanel() {
           </section>
         )}
       </div>
+
+      <ModalFrame
+        open={pendingAssetDelete !== null}
+        title={
+          pendingAssetDelete?.kind === 'nam' ? 'NAM モデルを削除' : 'カスタム IR を削除'
+        }
+        onClose={() => setPendingAssetDelete(null)}
+      >
+        {pendingAssetDelete && (
+          <div className={styles.deleteDialogBody}>
+            <p className={styles.deleteDialogText}>
+              保存済みの「<strong>{pendingAssetDelete.name}</strong>」を削除しますか？削除後はローカルストレージから完全に消去されます。
+            </p>
+            <div className={styles.deleteDialogActions}>
+              <button
+                type="button"
+                className={styles.dialogCancelBtn}
+                onClick={() => setPendingAssetDelete(null)}
+              >
+                キャンセル
+              </button>
+              <button
+                type="button"
+                className={styles.dialogDangerBtn}
+                onClick={() => void handleConfirmAssetDelete()}
+                data-testid="confirm-delete-fx-asset-btn"
+              >
+                削除する
+              </button>
+            </div>
+          </div>
+        )}
+      </ModalFrame>
     </div>
   )
 }

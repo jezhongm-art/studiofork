@@ -2,11 +2,13 @@ import {
   AlertTriangle,
   Cloud,
   CloudOff,
+  Download,
   FolderKanban,
   HardDrive,
   LogIn,
   LogOut,
   RefreshCw,
+  Share,
   Sliders,
   Users,
   WifiOff,
@@ -17,10 +19,12 @@ import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-do
 import {
   applyPwaUpdate,
   getPwaSnapshot,
+  promptPwaInstall,
   subscribePwa,
 } from '../pwa/registerPwa.ts'
 import { useAuthSync, type SyncStatus } from '../state/authSyncContext.ts'
 import { useProjects } from '../state/projectsContext.ts'
+import { ModalFrame } from './modals/ModalFrame.tsx'
 import styles from './AppShell.module.css'
 
 const AuthModal = lazy(() =>
@@ -51,6 +55,7 @@ export function AppShell() {
 
   const pwa = useSyncExternalStore(subscribePwa, getPwaSnapshot, getPwaSnapshot)
   const [updateDismissed, setUpdateDismissed] = useState(false)
+  const [installGuideOpen, setInstallGuideOpen] = useState(false)
   const [isOnline, setIsOnline] = useState(() =>
     typeof navigator === 'undefined' ? true : navigator.onLine,
   )
@@ -80,6 +85,16 @@ export function AppShell() {
     }
     const created = createProject()
     navigate(`/studio/${created.id}`)
+  }
+
+  const handleInstallClick = async () => {
+    if (pwa.canInstall) {
+      const outcome = await promptPwaInstall()
+      if (outcome !== 'unavailable') {
+        return
+      }
+    }
+    setInstallGuideOpen(true)
   }
 
   return (
@@ -216,6 +231,19 @@ export function AppShell() {
                 <span>オフライン</span>
               </span>
             )}
+            {!pwa.isStandalone && (
+              <button
+                type="button"
+                className={styles.installBtn}
+                onClick={() => void handleInstallClick()}
+                aria-label="アプリをインストール"
+                title="ホーム画面・デスクトップへアプリをインストール"
+                data-testid="pwa-install-btn"
+              >
+                <Download size={14} aria-hidden="true" />
+                <span className={styles.installBtnText}>アプリをインストール</span>
+              </button>
+            )}
             <button
               type="button"
               className={styles.openStudioBtn}
@@ -286,6 +314,51 @@ export function AppShell() {
           <AuthModal />
         </Suspense>
       )}
+      <ModalFrame
+        open={installGuideOpen}
+        title="StudioFork をアプリとしてインストール"
+        onClose={() => setInstallGuideOpen(false)}
+      >
+        <div className={styles.installGuideBody} data-testid="pwa-install-guide">
+          {pwa.isIosInstallHintAvailable ? (
+            <ol className={styles.installSteps}>
+              <li>
+                Safari 下部の <Share size={14} aria-hidden="true" className={styles.inlineIcon} />{' '}
+                <strong>共有ボタン</strong> をタップします。
+              </li>
+              <li>
+                メニューから <strong>「ホーム画面に追加」</strong> を選択します。
+              </li>
+              <li>
+                右上の <strong>「追加」</strong> をタップすると、アプリとして全画面起動できます。
+              </li>
+            </ol>
+          ) : (
+            <div className={styles.installGuideTextGroup}>
+              <p className={styles.installGuideDesc}>
+                ホーム画面やデスクトップへ追加すると、オフラインでも素早くスタジオを起動できます。
+              </p>
+              <ul className={styles.installSteps}>
+                <li>
+                  <strong>Chrome / Edge（PC・Android）:</strong> アドレスバー右端のインストールアイコン、またはブラウザメニューの「アプリをインストール」を選択します。
+                </li>
+                <li>
+                  <strong>iPhone / iPad（Safari）:</strong> 画面下の <strong>共有ボタン</strong> → <strong>「ホーム画面に追加」</strong> を選択します。
+                </li>
+              </ul>
+            </div>
+          )}
+          <div className={styles.installGuideActions}>
+            <button
+              type="button"
+              className={styles.installGuideCloseBtn}
+              onClick={() => setInstallGuideOpen(false)}
+            >
+              閉じる
+            </button>
+          </div>
+        </div>
+      </ModalFrame>
     </div>
   )
 }

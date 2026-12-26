@@ -29,6 +29,7 @@ import {
   isVolumeAutomationActive,
 } from '../../domain/automation.ts'
 import { isTrackFxNeutral } from '../../domain/fx.ts'
+import { TRACK_COLOR_PALETTE } from '../../domain/seedProjects.ts'
 import { useProjects } from '../../state/projectsContext.ts'
 import { useStudioSession } from '../../state/studioSessionContext.ts'
 import {
@@ -449,6 +450,8 @@ export function BottomDock({
 export function TrackDetailSheet() {
   const {
     renameTrack,
+    setTrackColor,
+    reorderTrack,
     toggleMute,
     toggleSolo,
     toggleArm,
@@ -483,6 +486,7 @@ export function TrackDetailSheet() {
   const isOpen = ui.mobileOverlay === 'trackDetail'
   const track =
     project.tracks.find((item) => item.id === ui.selectedTrackId) ?? project.tracks[0] ?? null
+  const trackIndex = track ? project.tracks.findIndex((item) => item.id === track.id) : -1
 
   const [nameDraft, setNameDraft] = useState<{
     readonly trackId: string
@@ -588,6 +592,62 @@ export function TrackDetailSheet() {
             </button>
           </div>
         </form>
+
+        <div className={styles.sheetColorSection}>
+          <span className={styles.sheetRenameLabel}>トラックカラー</span>
+          <div className={styles.sheetColorGrid} role="group" aria-label="トラックカラーを選択">
+            {TRACK_COLOR_PALETTE.map((swatch) => {
+              const active = track.color.toLowerCase() === swatch.value
+              return (
+                <button
+                  key={swatch.value}
+                  type="button"
+                  disabled={isReadOnly || isInputLocked}
+                  className={`${styles.sheetColorBtn} ${
+                    active ? styles.sheetColorBtnActive : ''
+                  }`}
+                  aria-label={`トラックカラーを${swatch.label}に変更`}
+                  aria-pressed={active}
+                  data-testid={`mobile-track-color-${swatch.value}`}
+                  onClick={() => setTrackColor(project.id, track.id, swatch.value)}
+                >
+                  <span
+                    className={styles.sheetColorSwatch}
+                    style={{ backgroundColor: swatch.value }}
+                    aria-hidden="true"
+                  />
+                </button>
+              )
+            })}
+          </div>
+        </div>
+
+        <div className={styles.sheetReorderRow} role="group" aria-label="トラックの並び替え">
+          <button
+            type="button"
+            className={styles.sheetReorderBtn}
+            disabled={isReadOnly || isInputLocked || trackIndex <= 0}
+            onClick={() => reorderTrack(project.id, track.id, 'up')}
+            aria-label={`${track.name} を上へ移動`}
+            data-testid="mobile-track-move-up"
+          >
+            <ChevronUp size={16} aria-hidden="true" />
+            <span>上へ移動</span>
+          </button>
+          <button
+            type="button"
+            className={styles.sheetReorderBtn}
+            disabled={
+              isReadOnly || isInputLocked || trackIndex < 0 || trackIndex >= project.tracks.length - 1
+            }
+            onClick={() => reorderTrack(project.id, track.id, 'down')}
+            aria-label={`${track.name} を下へ移動`}
+            data-testid="mobile-track-move-down"
+          >
+            <ChevronDown size={16} aria-hidden="true" />
+            <span>下へ移動</span>
+          </button>
+        </div>
 
         <div
           className={`${styles.sheetToggleRow} ${

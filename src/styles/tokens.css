@@ -7,11 +7,12 @@
   --bg-hover: #313945;
   --bg-ruler: #191d25;
   --bg-lane-alt: #13161d;
+  --bg-lane-selected: #1b2429;
 
-  /* Hairline & Structural Borders */
+  /* Hairline & Structural Borders (WCAG 1.4.11 >= 3.0:1 on #161920) */
   --border-subtle: #292e38;
-  --border-default: #353d49;
-  --border-strong: #526073;
+  --border-default: #4b5566;
+  --border-strong: #64748b;
 
   /* Ink & Contrast (WCAG AA >= 4.5:1 on studio surfaces) */
   --text-primary: #f4f6fb;
@@ -38,6 +39,21 @@
   --status-ai: #aabfff;
   --status-warn: #ffbf63;
   --status-warn-soft: rgba(245, 158, 11, 0.14);
+  --status-mute-text: #fbbf24;
+  --status-solo-text: #7dd3fc;
+  --status-rec-text: #fca5a5;
+
+  /* FX Module & Meter Accent Tokens */
+  --fx-cyan: #82ccff;
+  --fx-mint: #76e4bf;
+  --fx-amber: #ffc077;
+  --fx-purple: #e7adff;
+  --meter-ok: #5de5bb;
+  --meter-warn: #ffcb70;
+  --meter-peak: #ff727a;
+  --playhead-color: #f8fafc;
+  --clip-header-ink: #10161b;
+  --clip-surface-base: #11151c;
 
   /* Track Palette Tokens */
   --track-cyan: #38bdf8;

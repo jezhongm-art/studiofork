@@ -266,8 +266,83 @@
 }
 
 .loginBtn:hover,
-.logoutBtn:hover {
+.logoutBtn:hover,
+.installBtn:hover {
   background-color: var(--bg-hover);
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.installBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background-color: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.installGuideBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.installGuideTextGroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.installGuideDesc {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  line-height: 1.55;
+}
+
+.installSteps {
+  margin: 0;
+  padding-left: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+  line-height: 1.55;
+}
+
+.inlineIcon {
+  display: inline-block;
+  vertical-align: -2px;
+  color: var(--accent-primary);
+}
+
+.installGuideActions {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: var(--space-1);
+}
+
+.installGuideCloseBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 var(--space-4);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--accent-primary-border);
+  background-color: var(--accent-primary-soft);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: 600;
 }
 
 .offlineStatus {
@@ -406,6 +481,16 @@
     padding: 0 12px;
   }
 
+  .installBtn {
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0 10px;
+  }
+
+  .installBtnText {
+    display: none;
+  }
+
   .logoutBtn {
     min-width: 44px;
     min-height: 44px;
@@ -453,7 +538,12 @@
   .pwaToast {
     left: var(--space-3);
     right: var(--space-3);
-    bottom: calc(var(--mobile-nav-height) + var(--space-3) + env(safe-area-inset-bottom, 0px));
+    bottom: calc(
+      max(var(--mobile-nav-height), var(--mobile-action-bar-height)) + var(--space-3) +
+        env(safe-area-inset-bottom, 0px)
+    );
     justify-content: space-between;
+    flex-wrap: wrap;
+    row-gap: var(--space-2);
   }
 }

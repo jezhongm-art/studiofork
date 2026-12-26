@@ -221,15 +221,19 @@
   pointer-events: auto;
   cursor: grab;
   touch-action: none;
-  will-change: transform;
   transform: translate3d(0px, 0, 0);
+}
+
+.rulerPlayheadHandle[data-playing='true'],
+.rulerCell[data-scrubbing='true'] .rulerPlayheadHandle {
+  will-change: transform;
 }
 
 .rulerPlayheadCap {
   flex-shrink: 0;
   display: block;
   fill: var(--accent-primary);
-  stroke: #f8fafc;
+  stroke: var(--playhead-color);
   stroke-width: 1;
   filter: drop-shadow(0 1px 4px rgba(96, 226, 194, 0.45));
 }
@@ -237,7 +241,7 @@
 .rulerPlayheadLine {
   width: 2px;
   flex: 1 1 auto;
-  background-color: #f8fafc;
+  background-color: var(--playhead-color);
   box-shadow: 0 0 6px rgba(0, 0, 0, 0.8);
   pointer-events: none;
 }
@@ -305,7 +309,7 @@
   flex-direction: column;
   justify-content: center;
   container-type: inline-size;
-  gap: clamp(4px, var(--track-row-height) - 58px, 10px);
+  gap: clamp(2px, var(--track-row-height) - 82px, 5px);
   padding: 2px 8px 2px 10px;
   background-color: var(--bg-panel);
   border-right: 1px solid var(--border-default);
@@ -489,19 +493,19 @@
 .muteActive {
   background-color: var(--status-mute-soft);
   border-color: rgba(245, 158, 11, 0.62);
-  color: #fbbf24;
+  color: var(--status-mute-text);
 }
 
 .soloActive {
   background-color: var(--status-solo-soft);
   border-color: rgba(56, 189, 248, 0.65);
-  color: #7dd3fc;
+  color: var(--status-solo-text);
 }
 
 .armActive {
   background-color: var(--status-rec-soft);
   border-color: rgba(239, 68, 68, 0.65);
-  color: #fca5a5;
+  color: var(--status-rec-text);
 }
 
 .monitorActive {
@@ -527,7 +531,7 @@
   flex: 1 1 auto;
   min-width: 0;
   width: 0;
-  height: 24px;
+  height: 16px;
   margin: 0;
   appearance: none;
   -webkit-appearance: none;
@@ -583,6 +587,83 @@
   flex-shrink: 0;
 }
 
+.desktopUtilityRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
+  position: relative;
+}
+
+.trackOrderColorGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  position: relative;
+}
+
+.colorSwatchTrigger,
+.reorderTrackBtn {
+  min-width: 24px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+}
+
+.reorderTrackBtn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.colorSwatchDot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  display: block;
+}
+
+.colorPopover {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 4px);
+  z-index: calc(var(--z-sticky-header) + 12);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 6px;
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.55);
+}
+
+.colorPopoverDown {
+  top: calc(100% + 4px);
+  bottom: auto;
+}
+
+.colorPopoverSwatch {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  background-color: var(--swatch-color);
+  flex-shrink: 0;
+}
+
+.colorPopoverSwatch:hover {
+  transform: scale(1.1);
+}
+
+.colorPopoverSwatchActive {
+  border-color: var(--text-primary);
+  box-shadow: 0 0 0 2px var(--bg-canvas);
+}
+
 .desktopFxBadges {
   display: inline-flex;
   align-items: center;
@@ -594,6 +675,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  min-width: 24px;
   height: 24px;
   padding: 0 6px;
   border-radius: 4px;
@@ -625,7 +707,7 @@
 .auBadgeActive {
   background-color: var(--status-warn-soft);
   border-color: rgba(245, 158, 11, 0.65);
-  color: #fbbf24;
+  color: var(--status-mute-text);
 }
 
 .auBadgeEditing {
@@ -643,7 +725,7 @@
 .deleteTrackIconBtn:hover:not(:disabled) {
   border-color: rgba(239, 68, 68, 0.55);
   background-color: var(--status-rec-soft);
-  color: #fca5a5;
+  color: var(--status-rec-text);
 }
 
 .trackLane {
@@ -673,7 +755,7 @@
 }
 
 .trackLaneSelected {
-  background-color: #1b2429;
+  background-color: var(--bg-lane-selected);
 }
 
 .trackLaneMuted .clip {
@@ -700,9 +782,9 @@
   flex-direction: column;
   overflow: hidden;
   border-radius: var(--radius-sm);
-  background-color: color-mix(in srgb, var(--clip-color) 12%, #11151c);
-  border: 1px solid color-mix(in srgb, var(--clip-color, #38bdf8) 55%, transparent);
-  border-top: 2px solid var(--clip-color, #38bdf8);
+  background-color: color-mix(in srgb, var(--clip-color) 12%, var(--clip-surface-base));
+  border: 1px solid color-mix(in srgb, var(--clip-color, var(--track-cyan)) 55%, transparent);
+  border-top: 2px solid var(--clip-color, var(--track-cyan));
   pointer-events: auto;
   cursor: grab;
   user-select: none;
@@ -742,7 +824,7 @@
   flex-shrink: 0;
   font-size: var(--text-xs);
   font-weight: 500;
-  color: #10161b;
+  color: var(--clip-header-ink);
   opacity: 0.85;
   white-space: nowrap;
 }
@@ -752,10 +834,45 @@
 .clipName {
   font-size: var(--text-xs);
   font-weight: 600;
-  color: #10161b;
+  color: var(--clip-header-ink);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.clipBody {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.clipFadeOverlay {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  height: 100%;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.clipFadeIn {
+  left: 0;
+}
+
+.clipFadeOut {
+  right: 0;
+}
+
+.clipFadeShade {
+  fill: rgba(14, 16, 21, 0.56);
+}
+
+.clipFadeLine {
+  stroke: rgba(244, 246, 251, 0.85);
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
 }
 
 .patternMiniGrid {
@@ -806,10 +923,13 @@
   bottom: 0;
   left: -1px;
   width: 2px;
-  background-color: #f8fafc;
+  background-color: var(--playhead-color);
   box-shadow: 0 0 8px rgba(0, 0, 0, 0.8);
-  will-change: transform;
   transform: translate3d(0px, 0, 0);
+}
+
+.playhead[data-playing='true'] {
+  will-change: transform;
 }
 
 .playhead[data-recording='true'] {
@@ -821,7 +941,7 @@
   width: 3px;
   left: -1.5px;
   background-color: var(--accent-primary);
-  box-shadow: 0 0 12px rgba(96, 226, 194, 0.95), 0 0 4px #ffffff;
+  box-shadow: 0 0 12px rgba(96, 226, 194, 0.95), 0 0 4px var(--playhead-color);
 }
 
 .snapGuide {
@@ -833,17 +953,17 @@
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  will-change: transform;
   transform: translate3d(0px, 0, 0);
 }
 
 .snapGuide[data-active='true'] {
   opacity: 1;
   visibility: visible;
+  will-change: transform;
 }
 
 .snapGuide[data-snap-kind='clip-edge'] {
-  background-color: #38bdf8;
+  background-color: var(--track-cyan);
   box-shadow: 0 0 8px rgba(56, 189, 248, 0.85);
 }
 
@@ -886,14 +1006,13 @@
     .volumeValue { width: 30px; }
   }
 
-  @container (max-width: 185px) {
+  @container (max-width: 195px) {
     .trackSelectBtn { gap: 2px; }
     .trackKindIcon svg { width: 12px; }
     .trackName { font-size: 11px; }
-    .trackButtons { gap: 1px; }
-    .controlToggle, .trackIconBtn { width: 22px; }
+    .trackButtons, .desktopFxBadges, .trackOrderColorGroup { gap: 1px; }
+    .controlToggle, .trackIconBtn, .fxBadgeBtn { min-width: 24px; width: 24px; padding-inline: 2px; }
     .volumeRow { gap: 2px; }
-    .fxBadgeBtn { padding-inline: 2px; }
   }
 }
 
@@ -923,6 +1042,7 @@
 
   .shortcuts, .trackFooter, .trackCount,
   .volumeRow,
+  .desktopUtilityRow,
   .armBtn,
   .trackIconBtn,
   .headerResizer,

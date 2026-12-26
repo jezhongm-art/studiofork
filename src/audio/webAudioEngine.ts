@@ -48,6 +48,7 @@ import {
 import { createMockTransportClock } from '../transport/mockTransportClock.ts'
 import {
   MAX_PROJECT_TICKS,
+  MIN_ANTICLICK_FADE_SEC,
   PPQ,
   type AssetStorePort,
   type AudioEnginePort,
@@ -73,6 +74,7 @@ import {
   type AudioScheduledEvent,
 } from './scheduler.ts'
 import {
+  applyClipFadeEnvelope,
   createPolyVoicePool,
   scheduleDrumRow,
   scheduleDrumPad,
@@ -140,6 +142,7 @@ interface ActiveAudioSource {
   readonly baseOffsetSec: number
   readonly playbackRate: number
   readonly endAudioSec: number
+  readonly fadeOutSec: number
   readonly appliedCacheKey: string | null
 }
 
@@ -160,6 +163,18 @@ function getAudioContextConstructor(): (typeof AudioContext) | null {
   return typeof ctor === 'function' ? ctor : null
 }
 
+interface AudioContextWithSinkId extends AudioContext {
+  setSinkId(sinkId: string): Promise<void>
+}
+
+export function isAudioContextSetSinkIdSupported(): boolean {
+  const ctor = getAudioContextConstructor()
+  if (!ctor) {
+    return false
+  }
+  return typeof (ctor.prototype as unknown as { setSinkId?: unknown }).setSinkId === 'function'
+}
+
 export function createWebAudioEngine({
   initialProject,
   assetStore,
@@ -170,6 +185,8 @@ export function createWebAudioEngine({
   let phase: TransportPhase = 'idle'
   let audioStatus: AudioEngineStatus = 'idle'
   let metronomeEnabled = false
+  let metronomeVolume = 0.7
+  let outputDeviceId = ''
   let countInEnabled = true
   let countInBeat: number | null = null
   let isRecording = false
@@ -717,9 +734,20 @@ export function createWebAudioEngine({
       newSource.buffer = nextBuffer
       newSource.playbackRate.setValueAtTime(oldEntry.playbackRate, startWhen)
 
+      const newEndAudioSec = startWhen + playDurSec
+      const tailFadeSec = Math.min(
+        Math.max(0, playDurSec - HOTSWAP_FADE_SEC),
+        Math.max(MIN_ANTICLICK_FADE_SEC, oldEntry.fadeOutSec),
+      )
+      const fadeOutStart = Math.max(startWhen + HOTSWAP_FADE_SEC, newEndAudioSec - tailFadeSec)
+
       const newGain = audioCtx.createGain()
       newGain.gain.setValueAtTime(0, startWhen)
       newGain.gain.linearRampToValueAtTime(1, startWhen + HOTSWAP_FADE_SEC)
+      if (fadeOutStart > startWhen + HOTSWAP_FADE_SEC + 1e-6) {
+        newGain.gain.setValueAtTime(1, fadeOutStart)
+      }
+      newGain.gain.linearRampToValueAtTime(0, newEndAudioSec)
 
       newSource.connect(newGain)
       newGain.connect(bus.fxInput)
@@ -733,7 +761,8 @@ export function createWebAudioEngine({
         clipStartAudioSec: oldEntry.clipStartAudioSec,
         baseOffsetSec: oldEntry.baseOffsetSec,
         playbackRate: oldEntry.playbackRate,
-        endAudioSec: startWhen + playDurSec,
+        endAudioSec: newEndAudioSec,
+        fadeOutSec: oldEntry.fadeOutSec,
         appliedCacheKey,
       }
       activeAudioSources.add(nextEntry)
@@ -1276,6 +1305,14 @@ export function createWebAudioEngine({
       }
       applyTrackBusParams(created, project)
       syncMasterChain(created, project.mastering)
+      if (
+        outputDeviceId &&
+        typeof (created as Partial<AudioContextWithSinkId>).setSinkId === 'function'
+      ) {
+        void (created as AudioContextWithSinkId).setSinkId(outputDeviceId).catch((err) => {
+          console.warn('[audio]', { event: 'set-sink-id-init-failed', error: String(err) })
+        })
+      }
       return created
     } catch (error) {
       console.warn('[audio]', { event: 'init-error', error: String(error) })
@@ -1499,7 +1536,13 @@ export function createWebAudioEngine({
         source.playbackRate.setValueAtTime(safePlaybackRate, startWhen)
 
         const clipGain = ctx.createGain()
-        clipGain.gain.setValueAtTime(1.0, startWhen)
+        const lateElapsedSec = Math.max(0, startWhen - whenAudioSec)
+        applyClipFadeEnvelope(clipGain.gain, startWhen, playDurSec, {
+          fadeInSec: event.fadeInSec,
+          fadeOutSec: event.fadeOutSec,
+          clipElapsedSec: event.clipElapsedSec + lateElapsedSec,
+          clipTotalDurationSec: event.clipTotalDurationSec,
+        })
 
         source.connect(clipGain)
         clipGain.connect(currentBus.fxInput)
@@ -1515,6 +1558,7 @@ export function createWebAudioEngine({
           baseOffsetSec: offsetSec,
           playbackRate: safePlaybackRate,
           endAudioSec,
+          fadeOutSec: event.fadeOutSec,
           appliedCacheKey,
         }
         activeAudioSources.add(entry)
@@ -1606,7 +1650,7 @@ export function createWebAudioEngine({
 
       if (event.kind === 'metronome') {
         if (masterGain) {
-          scheduleMetronomeClick(ctx, masterGain, whenAudioSec, event.isAccent)
+          scheduleMetronomeClick(ctx, masterGain, whenAudioSec, event.isAccent, metronomeVolume)
         }
         continue
       }
@@ -2151,6 +2195,33 @@ export function createWebAudioEngine({
       }
     },
 
+    setMetronomeVolume(volume: number): void {
+      metronomeVolume = Number.isFinite(volume) ? Math.min(1, Math.max(0, volume)) : 0.7
+    },
+
+    async setOutputDeviceId(deviceId: string): Promise<boolean> {
+      const normalized = typeof deviceId === 'string' ? deviceId.trim().slice(0, 256) : ''
+      if (!isAudioContextSetSinkIdSupported()) {
+        return false
+      }
+      if (!ctx) {
+        outputDeviceId = normalized
+        return true
+      }
+      try {
+        await (ctx as AudioContextWithSinkId).setSinkId(normalized)
+        outputDeviceId = normalized
+        return true
+      } catch (error) {
+        console.warn('[audio]', { event: 'set-sink-id-failed', error: String(error) })
+        return false
+      }
+    },
+
+    supportsOutputDeviceSelection(): boolean {
+      return isAudioContextSetSinkIdSupported()
+    },
+
     resumeAudio(): Promise<AudioEngineStatus> {
       return resumeAudioContextSync()
     },
@@ -2207,7 +2278,7 @@ export function createWebAudioEngine({
       if (!audioCtx || !masterGain) {
         return
       }
-      scheduleMetronomeClick(audioCtx, masterGain, audioCtx.currentTime, isAccent)
+      scheduleMetronomeClick(audioCtx, masterGain, audioCtx.currentTime, isAccent, metronomeVolume)
     },
 
     subscribeAutoPitchStatus(listener) {

@@ -55,6 +55,8 @@ export interface ProjectsContextValue {
   readonly addTrack: (projectId: string, kind: TrackKind, name?: string) => Track | null
   readonly deleteTrack: (projectId: string, trackId: string) => void
   readonly renameTrack: (projectId: string, trackId: string, name: string) => void
+  readonly setTrackColor: (projectId: string, trackId: string, color: string) => void
+  readonly reorderTrack: (projectId: string, trackId: string, direction: 'up' | 'down') => void
   readonly toggleMute: (projectId: string, trackId: string) => void
   readonly toggleSolo: (projectId: string, trackId: string) => void
   readonly toggleArm: (projectId: string, trackId: string) => void
@@ -86,6 +88,12 @@ export interface ProjectsContextValue {
     trackId: string,
     clipId: string,
     name: string,
+  ) => void
+  readonly setClipFades: (
+    projectId: string,
+    trackId: string,
+    clipId: string,
+    fades: { readonly fadeInSec?: number; readonly fadeOutSec?: number },
   ) => void
   readonly undoProject: (projectId: string) => boolean
   readonly redoProject: (projectId: string) => boolean
