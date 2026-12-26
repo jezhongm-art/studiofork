@@ -1,16 +1,7 @@
-import {
-  AudioWaveform,
-  ChevronDown,
-  ChevronUp,
-  Drum,
-  Headphones,
-  Music2,
-  Pencil,
-  Plus,
-  Trash2,
-} from 'lucide-react'
+import { Plus } from 'lucide-react'
 import {
   memo,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -31,8 +22,6 @@ import {
   getAudioClipWaveformRange,
   type SiblingClipRange,
 } from '../../domain/clipEdit.ts'
-import { isTrackFxNeutral } from '../../domain/fx.ts'
-import { TRACK_COLOR_PALETTE } from '../../domain/seedProjects.ts'
 import {
   formatTimecode,
   getEffectiveClipDurationTicks,
@@ -57,10 +46,10 @@ import {
   type AssetPeaksResult,
   type Clip,
   type Track,
-  type TrackKind,
 } from '../../types/studio.ts'
 import { AutomationOverlay } from './AutomationOverlay.tsx'
 import styles from './TimelineGrid.module.css'
+import { TrackHeaderRow } from './TrackHeaderRow.tsx'
 import { WaveformCanvas } from './WaveformCanvas.tsx'
 
 const MIN_TIMELINE_BARS = 16
@@ -99,16 +88,6 @@ function triggerHaptic(ms: number) {
   } catch {
     // Ignore when haptics are unavailable or blocked
   }
-}
-
-function TrackKindIcon({ kind }: { readonly kind: TrackKind }) {
-  if (kind === 'drum') {
-    return <Drum size={14} aria-hidden="true" />
-  }
-  if (kind === 'midi') {
-    return <Music2 size={14} aria-hidden="true" />
-  }
-  return <AudioWaveform size={14} aria-hidden="true" />
 }
 
 const ClipVisual = memo(function ClipVisual({
@@ -491,21 +470,27 @@ export function TimelineGrid({
     }
   }
 
-  const handleTrackHeaderClick = (track: Track) => {
-    selectTrack(track.id)
-    if (window.matchMedia('(max-width: 767px)').matches) {
-      setMobileOverlay('trackDetail')
-    }
-  }
+  const handleTrackHeaderClick = useCallback(
+    (track: Track) => {
+      selectTrack(track.id)
+      if (window.matchMedia('(max-width: 767px)').matches) {
+        setMobileOverlay('trackDetail')
+      }
+    },
+    [selectTrack, setMobileOverlay],
+  )
 
-  const startTrackRename = (track: Track) => {
-    if (isReadOnly || isInputLocked) {
-      return
-    }
-    renameCancelledRef.current = false
-    setEditingTrackId(track.id)
-    setEditingTrackName(track.name)
-  }
+  const startTrackRename = useCallback(
+    (track: Track) => {
+      if (isReadOnly || isInputLocked) {
+        return
+      }
+      renameCancelledRef.current = false
+      setEditingTrackId(track.id)
+      setEditingTrackName(track.name)
+    },
+    [isReadOnly, isInputLocked],
+  )
 
   // Close inline track color picker on outside click or Escape
   useEffect(() => {
@@ -644,17 +629,62 @@ export function TimelineGrid({
     }
   }, [isReadOnly, isInputLocked, project.tracks, ui.selectedTrackId])
 
-  const commitTrackRename = (trackId: string, rawName: string) => {
+  const commitTrackRename = useCallback(
+    (trackId: string, rawName: string) => {
+      setEditingTrackId(null)
+      if (renameCancelledRef.current) {
+        renameCancelledRef.current = false
+        return
+      }
+      const trimmed = rawName.trim().slice(0, 48)
+      if (trimmed.length > 0) {
+        renameTrack(project.id, trackId, trimmed)
+      }
+    },
+    [project.id, renameTrack],
+  )
+
+  const cancelTrackRename = useCallback(() => {
+    renameCancelledRef.current = true
     setEditingTrackId(null)
-    if (renameCancelledRef.current) {
-      renameCancelledRef.current = false
-      return
-    }
-    const trimmed = rawName.trim().slice(0, 48)
-    if (trimmed.length > 0) {
-      renameTrack(project.id, trackId, trimmed)
-    }
-  }
+  }, [])
+
+  const handleToggleMute = useCallback(
+    (trackId: string) => toggleMute(project.id, trackId),
+    [project.id, toggleMute],
+  )
+  const handleToggleSolo = useCallback(
+    (trackId: string) => toggleSolo(project.id, trackId),
+    [project.id, toggleSolo],
+  )
+  const handleToggleArm = useCallback(
+    (trackId: string) => toggleArm(project.id, trackId),
+    [project.id, toggleArm],
+  )
+  const handleSetTrackVolume = useCallback(
+    (trackId: string, volume: number) => setTrackVolume(project.id, trackId, volume),
+    [project.id, setTrackVolume],
+  )
+  const handleToggleColorPicker = useCallback((trackId: string) => {
+    setColorPickerTrackId((prev) => (prev === trackId ? null : trackId))
+  }, [])
+  const handleSelectTrackColor = useCallback(
+    (trackId: string, color: string) => {
+      setTrackColor(project.id, trackId, color)
+      setColorPickerTrackId(null)
+    },
+    [project.id, setTrackColor],
+  )
+  const handleReorderTrack = useCallback(
+    (trackId: string, direction: 'up' | 'down') => reorderTrack(project.id, trackId, direction),
+    [project.id, reorderTrack],
+  )
+  const handleResetHeaderWidth = useCallback(() => {
+    onCommitTrackHeaderWidth?.(null)
+  }, [onCommitTrackHeaderWidth])
+  const handleResetRowHeight = useCallback(() => {
+    onCommitTrackRowHeight?.(null)
+  }, [onCommitTrackRowHeight])
 
   const clearSnapFeedback = () => {
     if (playheadRef.current) {
@@ -966,81 +996,90 @@ export function TimelineGrid({
     }
   }
 
-  const handleHeaderResizeDown = (event: PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || !onPreviewTrackHeaderWidth) {
-      return
-    }
-    event.preventDefault()
-    event.stopPropagation()
-    const targetEl = event.currentTarget
-    targetEl.setPointerCapture(event.pointerId)
-    const startWidth =
-      cornerCellRef.current?.getBoundingClientRect().width ?? trackHeaderWidthPx ?? 250
-    const drag: NonNullable<typeof headerResizeRef.current> = {
-      pointerId: event.pointerId,
-      element: targetEl,
-      startX: event.clientX,
-      startWidth,
-      lastWidth: Math.round(startWidth),
-      hasMoved: false,
-      windowBlurHandler: null,
-    }
-    const onBlur = () => {
-      if (headerResizeRef.current !== drag) return
-      headerResizeRef.current = null
-      window.removeEventListener('blur', onBlur)
-      drag.windowBlurHandler = null
-      try {
-        if (drag.element.hasPointerCapture(drag.pointerId)) {
-          drag.element.releasePointerCapture(drag.pointerId)
-        }
-      } catch {
-        // ignore
+  const handleHeaderResizeDown = useCallback(
+    (event: PointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0 || !onPreviewTrackHeaderWidth) {
+        return
       }
-      delete drag.element.dataset.resizing
-      if (drag.hasMoved) {
+      event.preventDefault()
+      event.stopPropagation()
+      const targetEl = event.currentTarget
+      targetEl.setPointerCapture(event.pointerId)
+      const startWidth =
+        cornerCellRef.current?.getBoundingClientRect().width ?? trackHeaderWidthPx ?? 250
+      const drag: NonNullable<typeof headerResizeRef.current> = {
+        pointerId: event.pointerId,
+        element: targetEl,
+        startX: event.clientX,
+        startWidth,
+        lastWidth: Math.round(startWidth),
+        hasMoved: false,
+        windowBlurHandler: null,
+      }
+      const onBlur = () => {
+        if (headerResizeRef.current !== drag) return
+        headerResizeRef.current = null
+        window.removeEventListener('blur', onBlur)
+        drag.windowBlurHandler = null
+        try {
+          if (drag.element.hasPointerCapture(drag.pointerId)) {
+            drag.element.releasePointerCapture(drag.pointerId)
+          }
+        } catch {
+          // ignore
+        }
+        delete drag.element.dataset.resizing
+        if (drag.hasMoved) {
+          onCommitTrackHeaderWidth?.(trackHeaderWidthPx)
+        }
+      }
+      drag.windowBlurHandler = onBlur
+      window.addEventListener('blur', onBlur)
+      headerResizeRef.current = drag
+      targetEl.dataset.resizing = 'true'
+    },
+    [onPreviewTrackHeaderWidth, onCommitTrackHeaderWidth, trackHeaderWidthPx],
+  )
+
+  const handleHeaderResizeMove = useCallback(
+    (event: PointerEvent<HTMLDivElement>) => {
+      const drag = headerResizeRef.current
+      if (!drag || drag.pointerId !== event.pointerId || !onPreviewTrackHeaderWidth) {
+        return
+      }
+      const nextWidth = onPreviewTrackHeaderWidth(drag.startWidth + (event.clientX - drag.startX))
+      drag.lastWidth = nextWidth
+      drag.hasMoved = true
+      if (event.currentTarget.getAttribute('role') === 'separator') {
+        event.currentTarget.setAttribute('aria-valuenow', String(nextWidth))
+      }
+    },
+    [onPreviewTrackHeaderWidth],
+  )
+
+  const finishHeaderResize = useCallback(
+    (event: PointerEvent<HTMLDivElement>, commit: boolean) => {
+      const drag = headerResizeRef.current
+      if (!drag || drag.pointerId !== event.pointerId) {
+        return
+      }
+      headerResizeRef.current = null
+      if (drag.windowBlurHandler) {
+        window.removeEventListener('blur', drag.windowBlurHandler)
+        drag.windowBlurHandler = null
+      }
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId)
+      }
+      delete event.currentTarget.dataset.resizing
+      if (commit && drag.hasMoved) {
+        onCommitTrackHeaderWidth?.(drag.lastWidth)
+      } else if (!commit && drag.hasMoved) {
         onCommitTrackHeaderWidth?.(trackHeaderWidthPx)
       }
-    }
-    drag.windowBlurHandler = onBlur
-    window.addEventListener('blur', onBlur)
-    headerResizeRef.current = drag
-    targetEl.dataset.resizing = 'true'
-  }
-
-  const handleHeaderResizeMove = (event: PointerEvent<HTMLDivElement>) => {
-    const drag = headerResizeRef.current
-    if (!drag || drag.pointerId !== event.pointerId || !onPreviewTrackHeaderWidth) {
-      return
-    }
-    const nextWidth = onPreviewTrackHeaderWidth(drag.startWidth + (event.clientX - drag.startX))
-    drag.lastWidth = nextWidth
-    drag.hasMoved = true
-    if (event.currentTarget.getAttribute('role') === 'separator') {
-      event.currentTarget.setAttribute('aria-valuenow', String(nextWidth))
-    }
-  }
-
-  const finishHeaderResize = (event: PointerEvent<HTMLDivElement>, commit: boolean) => {
-    const drag = headerResizeRef.current
-    if (!drag || drag.pointerId !== event.pointerId) {
-      return
-    }
-    headerResizeRef.current = null
-    if (drag.windowBlurHandler) {
-      window.removeEventListener('blur', drag.windowBlurHandler)
-      drag.windowBlurHandler = null
-    }
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId)
-    }
-    delete event.currentTarget.dataset.resizing
-    if (commit && drag.hasMoved) {
-      onCommitTrackHeaderWidth?.(drag.lastWidth)
-    } else if (!commit && drag.hasMoved) {
-      onCommitTrackHeaderWidth?.(trackHeaderWidthPx)
-    }
-  }
+    },
+    [onCommitTrackHeaderWidth, trackHeaderWidthPx],
+  )
 
   const handleHeaderResizeKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (!onCommitTrackHeaderWidth) {
@@ -1058,78 +1097,87 @@ export function TimelineGrid({
     }
   }
 
-  const handleRowResizeDown = (event: PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || !onPreviewTrackRowHeight) {
-      return
-    }
-    event.preventDefault()
-    event.stopPropagation()
-    const targetEl = event.currentTarget
-    targetEl.setPointerCapture(event.pointerId)
-    const rowEl = targetEl.parentElement
-    const startHeight = rowEl?.getBoundingClientRect().height ?? trackRowHeightPx ?? 90
-    const drag: NonNullable<typeof rowResizeRef.current> = {
-      pointerId: event.pointerId,
-      element: targetEl,
-      startY: event.clientY,
-      startHeight,
-      lastHeight: Math.round(startHeight),
-      hasMoved: false,
-      windowBlurHandler: null,
-    }
-    const onBlur = () => {
-      if (rowResizeRef.current !== drag) return
-      rowResizeRef.current = null
-      window.removeEventListener('blur', onBlur)
-      drag.windowBlurHandler = null
-      try {
-        if (drag.element.hasPointerCapture(drag.pointerId)) {
-          drag.element.releasePointerCapture(drag.pointerId)
-        }
-      } catch {
-        // ignore
+  const handleRowResizeDown = useCallback(
+    (event: PointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0 || !onPreviewTrackRowHeight) {
+        return
       }
-      delete drag.element.dataset.resizing
-      if (drag.hasMoved) {
+      event.preventDefault()
+      event.stopPropagation()
+      const targetEl = event.currentTarget
+      targetEl.setPointerCapture(event.pointerId)
+      const rowEl = targetEl.parentElement
+      const startHeight = rowEl?.getBoundingClientRect().height ?? trackRowHeightPx ?? 90
+      const drag: NonNullable<typeof rowResizeRef.current> = {
+        pointerId: event.pointerId,
+        element: targetEl,
+        startY: event.clientY,
+        startHeight,
+        lastHeight: Math.round(startHeight),
+        hasMoved: false,
+        windowBlurHandler: null,
+      }
+      const onBlur = () => {
+        if (rowResizeRef.current !== drag) return
+        rowResizeRef.current = null
+        window.removeEventListener('blur', onBlur)
+        drag.windowBlurHandler = null
+        try {
+          if (drag.element.hasPointerCapture(drag.pointerId)) {
+            drag.element.releasePointerCapture(drag.pointerId)
+          }
+        } catch {
+          // ignore
+        }
+        delete drag.element.dataset.resizing
+        if (drag.hasMoved) {
+          onCommitTrackRowHeight?.(trackRowHeightPx)
+        }
+      }
+      drag.windowBlurHandler = onBlur
+      window.addEventListener('blur', onBlur)
+      rowResizeRef.current = drag
+      targetEl.dataset.resizing = 'true'
+    },
+    [onPreviewTrackRowHeight, onCommitTrackRowHeight, trackRowHeightPx],
+  )
+
+  const handleRowResizeMove = useCallback(
+    (event: PointerEvent<HTMLDivElement>) => {
+      const drag = rowResizeRef.current
+      if (!drag || drag.pointerId !== event.pointerId || !onPreviewTrackRowHeight) {
+        return
+      }
+      const nextHeight = onPreviewTrackRowHeight(drag.startHeight + (event.clientY - drag.startY))
+      drag.lastHeight = nextHeight
+      drag.hasMoved = true
+    },
+    [onPreviewTrackRowHeight],
+  )
+
+  const finishRowResize = useCallback(
+    (event: PointerEvent<HTMLDivElement>, commit: boolean) => {
+      const drag = rowResizeRef.current
+      if (!drag || drag.pointerId !== event.pointerId) {
+        return
+      }
+      rowResizeRef.current = null
+      if (drag.windowBlurHandler) {
+        window.removeEventListener('blur', drag.windowBlurHandler)
+        drag.windowBlurHandler = null
+      }
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId)
+      }
+      delete event.currentTarget.dataset.resizing
+      if (commit && drag.hasMoved) {
+        onCommitTrackRowHeight?.(drag.lastHeight)
+      } else if (!commit && drag.hasMoved) {
         onCommitTrackRowHeight?.(trackRowHeightPx)
       }
-    }
-    drag.windowBlurHandler = onBlur
-    window.addEventListener('blur', onBlur)
-    rowResizeRef.current = drag
-    targetEl.dataset.resizing = 'true'
-  }
-
-  const handleRowResizeMove = (event: PointerEvent<HTMLDivElement>) => {
-    const drag = rowResizeRef.current
-    if (!drag || drag.pointerId !== event.pointerId || !onPreviewTrackRowHeight) {
-      return
-    }
-    const nextHeight = onPreviewTrackRowHeight(drag.startHeight + (event.clientY - drag.startY))
-    drag.lastHeight = nextHeight
-    drag.hasMoved = true
-  }
-
-  const finishRowResize = (event: PointerEvent<HTMLDivElement>, commit: boolean) => {
-    const drag = rowResizeRef.current
-    if (!drag || drag.pointerId !== event.pointerId) {
-      return
-    }
-    rowResizeRef.current = null
-    if (drag.windowBlurHandler) {
-      window.removeEventListener('blur', drag.windowBlurHandler)
-      drag.windowBlurHandler = null
-    }
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId)
-    }
-    delete event.currentTarget.dataset.resizing
-    if (commit && drag.hasMoved) {
-      onCommitTrackRowHeight?.(drag.lastHeight)
-    } else if (!commit && drag.hasMoved) {
-      onCommitTrackRowHeight?.(trackRowHeightPx)
-    }
-  }
+    },
+    [onCommitTrackRowHeight, trackRowHeightPx],
+  )
 
   const loopLeftPx = ticksToPx(project.loop.startTick, ui.pxPerBeat)
   const loopWidthPx = Math.max(
@@ -1367,342 +1415,52 @@ export function TimelineGrid({
           const audible = isTrackAudible(track, project.tracks)
           const selected = ui.selectedTrackId === track.id
           const gridRow = rowIndex + 2
-          const isArmable = track.kind === 'audio' || track.kind === 'midi'
           const isEditingAuto = ui.automationTrackId === track.id
           const hasActiveAuto =
             isVolumeAutomationActive(track) || isPanAutomationActive(track)
+          const isEditingRename = editingTrackId === track.id
 
           return (
             <div key={track.id} className={styles.rowFragment}>
-              <div
-                className={`${styles.trackHeader} ${selected ? styles.trackHeaderSelected : ''} ${
-                  !audible ? styles.trackHeaderMuted : ''
-                }`}
-                style={{
-                  gridRow,
-                  ['--track-color' as string]: track.color,
-                }}
-              >
-                <div className={styles.trackColorBar} aria-hidden="true" />
-
-                <div className={styles.trackMetaRow}>
-                  {editingTrackId === track.id ? (
-                    <div className={styles.trackRenameWrap}>
-                      <span className={styles.trackKindIcon}>
-                        <TrackKindIcon kind={track.kind} />
-                      </span>
-                      <input
-                        type="text"
-                        maxLength={48}
-                        value={editingTrackName}
-                        autoFocus
-                        className={styles.trackRenameInput}
-                        aria-label="トラック名を編集"
-                        data-testid={`track-rename-input-${track.id}`}
-                        onFocus={(e) => e.currentTarget.select()}
-                        onChange={(e) => setEditingTrackName(e.target.value)}
-                        onBlur={() => commitTrackRename(track.id, editingTrackName)}
-                        onKeyDown={(e) => {
-                          e.stopPropagation()
-                          if (e.key === 'Enter') {
-                            e.preventDefault()
-                            commitTrackRename(track.id, editingTrackName)
-                          } else if (e.key === 'Escape') {
-                            e.preventDefault()
-                            renameCancelledRef.current = true
-                            setEditingTrackId(null)
-                          }
-                        }}
-                      />
-                    </div>
-                  ) : (
-                    <div className={styles.trackTitleCluster}>
-                      <button
-                        type="button"
-                        className={styles.trackSelectBtn}
-                        title={`${track.name}（クリックで選択 / ダブルクリック・鉛筆ボタン・F2キーで名前変更）`}
-                        onClick={() => handleTrackHeaderClick(track)}
-                        onDoubleClick={(e) => {
-                          e.stopPropagation()
-                          if (!window.matchMedia('(max-width: 767px)').matches) {
-                            startTrackRename(track)
-                          }
-                        }}
-                        aria-label={`${track.name} トラックを選択`}
-                      >
-                        <span className={styles.trackKindIcon}>
-                          <TrackKindIcon kind={track.kind} />
-                        </span>
-                        <span className={styles.trackName}>{track.name}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className={styles.trackIconBtn}
-                        disabled={isReadOnly || isInputLocked}
-                        title={`${track.name} の名前を変更（F2）`}
-                        aria-label={`${track.name} の名前を変更`}
-                        data-testid={`track-rename-btn-${track.id}`}
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          startTrackRename(track)
-                        }}
-                      >
-                        <Pencil size={14} aria-hidden="true" />
-                      </button>
-                    </div>
-                  )}
-
-                  <div className={styles.trackButtons}>
-                    <button
-                      type="button"
-                      className={`${styles.controlToggle} ${
-                        track.muted ? styles.muteActive : ''
-                      }`}
-                      title="ミュート"
-                      onClick={() => toggleMute(project.id, track.id)}
-                      aria-label={`${track.name} をミュート`}
-                      aria-pressed={track.muted}
-                    >
-                      M
-                    </button>
-                    <button
-                      type="button"
-                      className={`${styles.controlToggle} ${
-                        track.solo ? styles.soloActive : ''
-                      }`}
-                      title="ソロ"
-                      onClick={() => toggleSolo(project.id, track.id)}
-                      aria-label={`${track.name} をソロ`}
-                      aria-pressed={track.solo}
-                    >
-                      S
-                    </button>
-                    <button
-                      type="button"
-                      className={`${styles.controlToggle} ${styles.armBtn} ${
-                        track.armed ? styles.armActive : ''
-                      }`}
-                      disabled={!isArmable || isReadOnly || isInputLocked}
-                      title={
-                        !isArmable
-                          ? 'Drum 録音は非対応（シーケンサーで編集）'
-                          : isReadOnly
-                            ? '読み取り専用モード中は録音待機できません'
-                            : 'このトラックで録音する'
-                      }
-                      onClick={() => toggleArm(project.id, track.id)}
-                      aria-label={
-                        !isArmable
-                          ? `${track.name} は Drum 録音非対応（シーケンサーで編集）`
-                          : `${track.name} の録音待機（Arm）を切替`
-                      }
-                      aria-pressed={track.armed}
-                    >
-                      R
-                    </button>
-                    {track.kind === 'audio' && (
-                      <button
-                        type="button"
-                        className={`${styles.controlToggle} ${
-                          track.monitorEnabled
-                            ? audible
-                              ? styles.monitorActive
-                              : styles.monitorMutedWarn
-                            : ''
-                        }`}
-                        disabled={isReadOnly}
-                        title={
-                          track.monitorEnabled
-                            ? audible
-                              ? 'ライブモニター ON（クリックで OFF）'
-                              : 'モニター ON（トラックがミュート中のためモニター音が出ません）'
-                            : 'ライブモニター（入力音をリアルタイムで聴く）'
-                        }
-                        onClick={() => toggleTrackMonitor(track.id)}
-                        aria-label={`${track.name} のライブモニターを切替`}
-                        aria-pressed={track.monitorEnabled === true}
-                        data-testid={`track-monitor-btn-${track.id}`}
-                      >
-                        <Headphones size={13} aria-hidden="true" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                <div className={styles.volumeRow}>
-                  <input
-                    type="range"
-                    min={0}
-                    max={1}
-                    step={0.01}
-                    value={track.volume}
-                    onChange={(e) =>
-                      setTrackVolume(project.id, track.id, Number(e.target.value))
-                    }
-                    className={styles.volumeSlider}
-                    style={{ ['--volume' as string]: `${track.volume * 100}%` }}
-                    aria-label={`${track.name} の音量`}
-                  />
-                  <span className={`${styles.volumeValue} tabular-nums`}>
-                    {Math.round(track.volume * 100)}%
-                  </span>
-                </div>
-
-                <div className={styles.desktopUtilityRow}>
-                  <div className={styles.trackOrderColorGroup} data-color-picker-container="true">
-                    <button
-                      type="button"
-                      className={`${styles.fxBadgeBtn} ${styles.colorSwatchTrigger}`}
-                      disabled={isReadOnly || isInputLocked}
-                      onClick={() =>
-                        setColorPickerTrackId((prev) => (prev === track.id ? null : track.id))
-                      }
-                      title={`${track.name} のカラーを変更`}
-                      aria-label={`${track.name} のカラーを変更`}
-                      aria-expanded={colorPickerTrackId === track.id}
-                      data-testid={`track-color-btn-${track.id}`}
-                    >
-                      <span
-                        className={styles.colorSwatchDot}
-                        style={{ backgroundColor: track.color }}
-                        aria-hidden="true"
-                      />
-                    </button>
-                    <button
-                      type="button"
-                      className={`${styles.fxBadgeBtn} ${styles.reorderTrackBtn}`}
-                      disabled={isReadOnly || isInputLocked || rowIndex === 0}
-                      onClick={() => reorderTrack(project.id, track.id, 'up')}
-                      title={`${track.name} を上へ移動`}
-                      aria-label={`${track.name} を上へ移動`}
-                      data-testid={`track-move-up-${track.id}`}
-                    >
-                      <ChevronUp size={13} aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      className={`${styles.fxBadgeBtn} ${styles.reorderTrackBtn}`}
-                      disabled={
-                        isReadOnly || isInputLocked || rowIndex === project.tracks.length - 1
-                      }
-                      onClick={() => reorderTrack(project.id, track.id, 'down')}
-                      title={`${track.name} を下へ移動`}
-                      aria-label={`${track.name} を下へ移動`}
-                      data-testid={`track-move-down-${track.id}`}
-                    >
-                      <ChevronDown size={13} aria-hidden="true" />
-                    </button>
-
-                    {colorPickerTrackId === track.id && (
-                      <div
-                        className={`${styles.colorPopover} ${
-                          rowIndex === 0 ? styles.colorPopoverDown : ''
-                        }`}
-                        role="group"
-                        aria-label={`${track.name} のカラーパレット`}
-                        data-testid={`track-color-palette-${track.id}`}
-                      >
-                        {TRACK_COLOR_PALETTE.map((swatch) => {
-                          const active = track.color.toLowerCase() === swatch.value
-                          return (
-                            <button
-                              key={swatch.value}
-                              type="button"
-                              className={`${styles.colorPopoverSwatch} ${
-                                active ? styles.colorPopoverSwatchActive : ''
-                              }`}
-                              style={{ ['--swatch-color' as string]: swatch.value }}
-                              aria-label={`${track.name} のカラーを${swatch.label}に変更`}
-                              aria-pressed={active}
-                              data-testid={`track-color-swatch-${track.id}-${swatch.value}`}
-                              onClick={() => {
-                                setTrackColor(project.id, track.id, swatch.value)
-                                setColorPickerTrackId(null)
-                              }}
-                            />
-                          )
-                        })}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className={styles.desktopFxBadges}>
-                    <button
-                      type="button"
-                      className={`${styles.fxBadgeBtn} ${
-                        !isTrackFxNeutral(track.fx) ? styles.fxBadgeActive : ''
-                      }`}
-                      onClick={() => openTrackFx(track.id)}
-                      title={`${track.name} の FX を開く`}
-                      aria-label={`${track.name} の FX パネルを開く`}
-                    >
-                      FX
-                    </button>
-                    {track.kind === 'audio' && (
-                      <button
-                        type="button"
-                        className={`${styles.fxBadgeBtn} ${
-                          track.fx.autoPitchEnabled ? styles.apBadgeActive : ''
-                        }`}
-                        onClick={() => openTrackFx(track.id, 'autopitch')}
-                        title={`${track.name} の AutoPitch を開く`}
-                        aria-label={`${track.name} の AutoPitch パネルを開く`}
-                      >
-                        AP
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className={`${styles.fxBadgeBtn} ${
-                        isEditingAuto
-                          ? styles.auBadgeEditing
-                          : hasActiveAuto
-                            ? styles.auBadgeActive
-                            : ''
-                      }`}
-                      onClick={() => toggleAutomationOverlay(track.id)}
-                      title={`${track.name} のオートメーション編集を切替`}
-                      aria-label={`${track.name} のオートメーション編集を切替`}
-                      aria-pressed={isEditingAuto}
-                      data-testid={`track-au-btn-${track.id}`}
-                    >
-                      Au
-                    </button>
-                    <button
-                      type="button"
-                      className={`${styles.fxBadgeBtn} ${styles.deleteTrackIconBtn}`}
-                      disabled={isReadOnly || isInputLocked}
-                      onClick={() => requestDeleteTrack(track.id)}
-                      title={`${track.name} を削除`}
-                      aria-label={`${track.name} トラックを削除`}
-                      data-testid={`track-delete-btn-${track.id}`}
-                    >
-                      <Trash2 size={12} aria-hidden="true" />
-                    </button>
-                  </div>
-                </div>
-                <div
-                  aria-hidden="true"
-                  className={styles.headerResizer}
-                  onPointerDown={handleHeaderResizeDown}
-                  onPointerMove={handleHeaderResizeMove}
-                  onPointerUp={(e) => finishHeaderResize(e, true)}
-                  onPointerCancel={(e) => finishHeaderResize(e, false)}
-                  onLostPointerCapture={(e) => finishHeaderResize(e, false)}
-                  onDoubleClick={() => onCommitTrackHeaderWidth?.(null)}
-                />
-                <div
-                  aria-hidden="true"
-                  className={styles.rowHeightResizer}
-                  title="上下ドラッグでトラック行の高さを調整 / ダブルクリックで標準サイズに戻す"
-                  onPointerDown={handleRowResizeDown}
-                  onPointerMove={handleRowResizeMove}
-                  onPointerUp={(e) => finishRowResize(e, true)}
-                  onPointerCancel={(e) => finishRowResize(e, false)}
-                  onLostPointerCapture={(e) => finishRowResize(e, false)}
-                  onDoubleClick={() => onCommitTrackRowHeight?.(null)}
-                />
-              </div>
+              <TrackHeaderRow
+                track={track}
+                rowIndex={rowIndex}
+                totalTracks={project.tracks.length}
+                gridRow={gridRow}
+                audible={audible}
+                selected={selected}
+                isEditingAuto={isEditingAuto}
+                hasActiveAuto={hasActiveAuto}
+                isReadOnly={isReadOnly}
+                isInputLocked={isInputLocked}
+                isEditingRename={isEditingRename}
+                editingTrackName={isEditingRename ? editingTrackName : ''}
+                isColorPickerOpen={colorPickerTrackId === track.id}
+                onSelectHeader={handleTrackHeaderClick}
+                onStartRename={startTrackRename}
+                onEditingNameChange={setEditingTrackName}
+                onCommitRename={commitTrackRename}
+                onCancelRename={cancelTrackRename}
+                onToggleMute={handleToggleMute}
+                onToggleSolo={handleToggleSolo}
+                onToggleArm={handleToggleArm}
+                onToggleMonitor={toggleTrackMonitor}
+                onSetVolume={handleSetTrackVolume}
+                onToggleColorPicker={handleToggleColorPicker}
+                onSelectTrackColor={handleSelectTrackColor}
+                onReorderTrack={handleReorderTrack}
+                onOpenTrackFx={openTrackFx}
+                onToggleAutomation={toggleAutomationOverlay}
+                onRequestDelete={requestDeleteTrack}
+                onHeaderResizeDown={handleHeaderResizeDown}
+                onHeaderResizeMove={handleHeaderResizeMove}
+                onHeaderResizeFinish={finishHeaderResize}
+                onHeaderResizeReset={handleResetHeaderWidth}
+                onRowResizeDown={handleRowResizeDown}
+                onRowResizeMove={handleRowResizeMove}
+                onRowResizeFinish={finishRowResize}
+                onRowResizeReset={handleResetRowHeight}
+              />
 
               <div
                 data-drop-track-id={track.id}

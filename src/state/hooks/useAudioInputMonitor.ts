@@ -1,0 +1,441 @@
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type Dispatch,
+  type RefObject,
+  type SetStateAction,
+} from 'react'
+import { formatMicErrorNotice, MicRecorderError } from '../../audio/micRecorder.ts'
+import { buildAudioCaptureConstraints } from '../../audio/monoInputMixer.ts'
+import type { createWebAudioEngine } from '../../audio/webAudioEngine.ts'
+import { isTrackAudible } from '../../domain/audible.ts'
+import {
+  loadAudioCalibration,
+  saveAudioCalibration,
+} from '../../storage/audioCalibrationStore.ts'
+import type {
+  AudioTransportPort,
+  InputChannelMode,
+  Project,
+  StudioUiState,
+} from '../../types/studio.ts'
+import type { ProjectsContextValue } from '../projectsContext.ts'
+
+export function stopStreamTracks(stream: MediaStream | null): void {
+  if (!stream) {
+    return
+  }
+  for (const track of stream.getTracks()) {
+    try {
+      track.stop()
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export interface UseAudioInputMonitorParams {
+  readonly audioEngine: ReturnType<typeof createWebAudioEngine>['audioEngine']
+  readonly transport: AudioTransportPort
+  readonly projectId: string
+  readonly projectRef: RefObject<Project>
+  readonly isReadOnlyRef: RefObject<boolean>
+  readonly recordKindRef: RefObject<'audio' | 'midi' | null>
+  readonly toggleMonitor: ProjectsContextValue['toggleMonitor']
+  readonly setUi: Dispatch<SetStateAction<StudioUiState>>
+}
+
+export function useAudioInputMonitor({
+  audioEngine,
+  transport,
+  projectId,
+  projectRef,
+  isReadOnlyRef,
+  recordKindRef,
+  toggleMonitor,
+  setUi,
+}: UseAudioInputMonitorParams) {
+  const sharedMonitorStreamRef = useRef<MediaStream | null>(null)
+  const monitorRequestGenRef = useRef(0)
+  const monitorTipShownRef = useRef(false)
+  const lastMonitorProjectIdRef = useRef(projectId)
+
+  const [initialCalibration] = useState(() => loadAudioCalibration())
+  const [manualLatencyOffsetMs, setManualLatencyOffsetMsState] = useState<number>(
+    initialCalibration.manualLatencyOffsetMs,
+  )
+  const [inputChannelMode, setInputChannelModeState] = useState<InputChannelMode>(
+    initialCalibration.inputChannelMode,
+  )
+  const [inputDeviceId, setInputDeviceIdState] = useState<string>(
+    initialCalibration.inputDeviceId,
+  )
+  const [outputDeviceId, setOutputDeviceIdState] = useState<string>(
+    initialCalibration.outputDeviceId,
+  )
+  const [metronomeVolume, setMetronomeVolumeState] = useState<number>(
+    initialCalibration.metronomeVolume,
+  )
+  const [lowLatencyMonitorMode, setLowLatencyMonitorModeState] = useState<boolean>(
+    initialCalibration.lowLatencyMonitorMode,
+  )
+
+  const manualLatencyOffsetMsRef = useRef(manualLatencyOffsetMs)
+  const inputChannelModeRef = useRef(inputChannelMode)
+  const inputDeviceIdRef = useRef(inputDeviceId)
+  const outputDeviceIdRef = useRef(outputDeviceId)
+  const metronomeVolumeRef = useRef(metronomeVolume)
+  const lowLatencyMonitorModeRef = useRef(lowLatencyMonitorMode)
+
+  useLayoutEffect(() => {
+    manualLatencyOffsetMsRef.current = manualLatencyOffsetMs
+    inputChannelModeRef.current = inputChannelMode
+    inputDeviceIdRef.current = inputDeviceId
+    outputDeviceIdRef.current = outputDeviceId
+    metronomeVolumeRef.current = metronomeVolume
+    lowLatencyMonitorModeRef.current = lowLatencyMonitorMode
+  }, [
+    manualLatencyOffsetMs,
+    inputChannelMode,
+    inputDeviceId,
+    outputDeviceId,
+    metronomeVolume,
+    lowLatencyMonitorMode,
+  ])
+
+  const supportsOutputDeviceSelection = useMemo(
+    () => audioEngine.supportsOutputDeviceSelection(),
+    [audioEngine],
+  )
+
+  useEffect(() => {
+    audioEngine.setMonitorChannelMode(inputChannelModeRef.current)
+    audioEngine.setLowLatencyMonitorMode(lowLatencyMonitorModeRef.current)
+    audioEngine.setMetronomeVolume(metronomeVolumeRef.current)
+    if (outputDeviceIdRef.current && audioEngine.supportsOutputDeviceSelection()) {
+      void audioEngine.setOutputDeviceId(outputDeviceIdRef.current)
+    }
+  }, [audioEngine])
+
+  const setManualLatencyOffsetMs = useCallback((offsetMs: number) => {
+    const saved = saveAudioCalibration({ manualLatencyOffsetMs: offsetMs })
+    manualLatencyOffsetMsRef.current = saved.manualLatencyOffsetMs
+    setManualLatencyOffsetMsState(saved.manualLatencyOffsetMs)
+  }, [])
+
+  const setInputChannelMode = useCallback(
+    (mode: InputChannelMode) => {
+      const saved = saveAudioCalibration({ inputChannelMode: mode })
+      inputChannelModeRef.current = saved.inputChannelMode
+      setInputChannelModeState(saved.inputChannelMode)
+      audioEngine.setMonitorChannelMode(saved.inputChannelMode)
+    },
+    [audioEngine],
+  )
+
+  const setLowLatencyMonitorMode = useCallback(
+    (enabled: boolean) => {
+      const saved = saveAudioCalibration({ lowLatencyMonitorMode: enabled })
+      lowLatencyMonitorModeRef.current = saved.lowLatencyMonitorMode
+      setLowLatencyMonitorModeState(saved.lowLatencyMonitorMode)
+      audioEngine.setLowLatencyMonitorMode(saved.lowLatencyMonitorMode)
+    },
+    [audioEngine],
+  )
+
+  const setMetronomeVolume = useCallback(
+    (volume: number) => {
+      const saved = saveAudioCalibration({ metronomeVolume: volume })
+      metronomeVolumeRef.current = saved.metronomeVolume
+      setMetronomeVolumeState(saved.metronomeVolume)
+      audioEngine.setMetronomeVolume(saved.metronomeVolume)
+    },
+    [audioEngine],
+  )
+
+  const setOutputDeviceId = useCallback(
+    async (deviceId: string): Promise<boolean> => {
+      const ok = await audioEngine.setOutputDeviceId(deviceId)
+      if (!ok) {
+        return false
+      }
+      const saved = saveAudioCalibration({ outputDeviceId: deviceId })
+      outputDeviceIdRef.current = saved.outputDeviceId
+      setOutputDeviceIdState(saved.outputDeviceId)
+      return true
+    },
+    [audioEngine],
+  )
+
+  const getEstimatedRoundTripLatencyMs = useCallback(
+    () => audioEngine.getEstimatedRoundTripLatencyMs(),
+    [audioEngine],
+  )
+
+  const playCalibrationClick = useCallback(
+    (isAccent: boolean) => {
+      void audioEngine.resumeAudio()
+      audioEngine.playCountInClick(isAccent)
+    },
+    [audioEngine],
+  )
+
+  const stopSharedMonitorStream = useCallback(() => {
+    audioEngine.setMonitorInput([], null)
+    const stream = sharedMonitorStreamRef.current
+    sharedMonitorStreamRef.current = null
+    stopStreamTracks(stream)
+  }, [audioEngine])
+
+  const syncOrReleaseMonitorStream = useCallback(
+    (overrideTracks?: readonly Project['tracks'][number][]) => {
+      const tracks = overrideTracks ?? projectRef.current.tracks
+      const activeIds = tracks
+        .filter((track) => track.kind === 'audio' && track.monitorEnabled === true)
+        .map((track) => track.id)
+      const stream = sharedMonitorStreamRef.current
+      const isLive =
+        stream !== null && stream.getAudioTracks().some((t) => t.readyState === 'live')
+
+      if (activeIds.length === 0) {
+        audioEngine.setMonitorInput([], null)
+        const snap = transport.getSnapshot()
+        const isAudioRecording =
+          recordKindRef.current === 'audio' ||
+          snap.phase === 'preparingMic' ||
+          snap.phase === 'countIn' ||
+          snap.phase === 'recording'
+        if (!isAudioRecording) {
+          stopSharedMonitorStream()
+        }
+        return
+      }
+
+      if (isLive && stream) {
+        audioEngine.setMonitorInput(activeIds, stream, inputChannelModeRef.current)
+      }
+    },
+    [audioEngine, transport, projectRef, recordKindRef, stopSharedMonitorStream],
+  )
+
+  const resetMonitorOnProjectChange = useCallback(
+    (nextProjectId: string) => {
+      if (lastMonitorProjectIdRef.current !== nextProjectId) {
+        lastMonitorProjectIdRef.current = nextProjectId
+        monitorRequestGenRef.current += 1
+        stopSharedMonitorStream()
+      }
+    },
+    [stopSharedMonitorStream],
+  )
+
+  const disposeMonitor = useCallback(() => {
+    monitorRequestGenRef.current += 1
+    stopSharedMonitorStream()
+  }, [stopSharedMonitorStream])
+
+  const getLiveSharedMonitorStream = useCallback((): MediaStream | null => {
+    const existingStream = sharedMonitorStreamRef.current
+    return existingStream && existingStream.getAudioTracks().some((t) => t.readyState === 'live')
+      ? existingStream
+      : null
+  }, [])
+
+  const setInputDeviceId = useCallback(
+    (deviceId: string) => {
+      const saved = saveAudioCalibration({ inputDeviceId: deviceId })
+      const changed = inputDeviceIdRef.current !== saved.inputDeviceId
+      inputDeviceIdRef.current = saved.inputDeviceId
+      setInputDeviceIdState(saved.inputDeviceId)
+
+      if (!changed) {
+        return
+      }
+      const activeIds = projectRef.current.tracks
+        .filter((track) => track.kind === 'audio' && track.monitorEnabled === true)
+        .map((track) => track.id)
+      const snap = transport.getSnapshot()
+      const isAudioRecording =
+        recordKindRef.current === 'audio' ||
+        snap.phase === 'preparingMic' ||
+        snap.phase === 'countIn' ||
+        snap.phase === 'recording'
+      if (activeIds.length === 0 || isAudioRecording || !sharedMonitorStreamRef.current) {
+        return
+      }
+      const myGen = ++monitorRequestGenRef.current
+      stopSharedMonitorStream()
+      void (async () => {
+        try {
+          const mediaDevices = globalThis.navigator?.mediaDevices
+          if (!mediaDevices || typeof mediaDevices.getUserMedia !== 'function') {
+            return
+          }
+          const nextStream = await mediaDevices.getUserMedia({
+            audio: buildAudioCaptureConstraints(saved.inputDeviceId),
+          })
+          if (myGen !== monitorRequestGenRef.current) {
+            stopStreamTracks(nextStream)
+            return
+          }
+          sharedMonitorStreamRef.current = nextStream
+          const latestIds = projectRef.current.tracks
+            .filter((track) => track.kind === 'audio' && track.monitorEnabled === true)
+            .map((track) => track.id)
+          if (latestIds.length > 0) {
+            audioEngine.setMonitorInput(latestIds, nextStream, inputChannelModeRef.current)
+          } else {
+            stopSharedMonitorStream()
+          }
+        } catch (error) {
+          if (myGen !== monitorRequestGenRef.current) {
+            return
+          }
+          const latestProject = projectRef.current
+          for (const track of latestProject.tracks) {
+            if (track.kind === 'audio' && track.monitorEnabled === true) {
+              toggleMonitor(latestProject.id, track.id, false)
+            }
+          }
+          audioEngine.setMonitorInput([], null)
+          setUi((prev) => ({
+            ...prev,
+            notice: formatMicErrorNotice(error),
+          }))
+        }
+      })()
+    },
+    [audioEngine, transport, projectRef, recordKindRef, stopSharedMonitorStream, toggleMonitor, setUi],
+  )
+
+  const toggleTrackMonitor = useCallback(
+    (trackId: string) => {
+      if (isReadOnlyRef.current) {
+        return
+      }
+      const currentProject = projectRef.current
+      const target = currentProject.tracks.find((track) => track.id === trackId)
+      if (!target || target.kind !== 'audio') {
+        return
+      }
+      const currentlyEnabled = target.monitorEnabled === true
+
+      if (currentlyEnabled) {
+        monitorRequestGenRef.current += 1
+        toggleMonitor(currentProject.id, trackId, false)
+        const nextTracks = currentProject.tracks.map((track) =>
+          track.id === trackId ? { ...track, monitorEnabled: false } : track,
+        )
+        syncOrReleaseMonitorStream(nextTracks)
+        return
+      }
+
+      // Synchronous user gesture stack: resume AudioContext before async getUserMedia
+      void audioEngine.resumeAudio()
+      toggleMonitor(currentProject.id, trackId, true)
+
+      const nextTracks = currentProject.tracks.map((track) =>
+        track.id === trackId ? { ...track, monitorEnabled: true } : track,
+      )
+      const nextMonitorIds = nextTracks
+        .filter((track) => track.kind === 'audio' && track.monitorEnabled === true)
+        .map((track) => track.id)
+      const audible = isTrackAudible(target, nextTracks)
+
+      const showMonitorNotice = () => {
+        if (!monitorTipShownRef.current) {
+          monitorTipShownRef.current = true
+          setUi((prev) => ({
+            ...prev,
+            notice: audible
+              ? 'モニター ON：ハウリング防止のためイヤホン／ヘッドホンの使用を推奨します'
+              : 'モニター ON：トラックがミュート中のためモニター音が出ません（ハウリング防止のためイヤホン／ヘッドホン推奨）',
+          }))
+        } else if (!audible) {
+          setUi((prev) => ({
+            ...prev,
+            notice: 'トラックがミュート中のためモニター音が出ません',
+          }))
+        }
+      }
+
+      const existingStream = sharedMonitorStreamRef.current
+      if (
+        existingStream &&
+        existingStream.getAudioTracks().some((t) => t.readyState === 'live')
+      ) {
+        audioEngine.setMonitorInput(nextMonitorIds, existingStream, inputChannelModeRef.current)
+        showMonitorNotice()
+        return
+      }
+
+      const myGen = ++monitorRequestGenRef.current
+      void (async () => {
+        try {
+          if (typeof globalThis.isSecureContext === 'boolean' && !globalThis.isSecureContext) {
+            throw new MicRecorderError('insecure-context', 'Insecure context')
+          }
+          const mediaDevices = globalThis.navigator?.mediaDevices
+          if (!mediaDevices || typeof mediaDevices.getUserMedia !== 'function') {
+            throw new MicRecorderError('not-supported', 'getUserMedia unavailable')
+          }
+          const stream = await mediaDevices.getUserMedia({
+            audio: buildAudioCaptureConstraints(inputDeviceIdRef.current),
+          })
+          if (myGen !== monitorRequestGenRef.current) {
+            stopStreamTracks(stream)
+            return
+          }
+          sharedMonitorStreamRef.current = stream
+          const latestIds = projectRef.current.tracks
+            .filter((track) => track.kind === 'audio' && track.monitorEnabled === true)
+            .map((track) => track.id)
+          const activeIds = latestIds.length > 0 ? latestIds : nextMonitorIds
+          audioEngine.setMonitorInput(activeIds, stream, inputChannelModeRef.current)
+          showMonitorNotice()
+        } catch (error) {
+          if (myGen !== monitorRequestGenRef.current) {
+            return
+          }
+          toggleMonitor(currentProject.id, trackId, false)
+          audioEngine.setMonitorInput([], null)
+          setUi((prev) => ({
+            ...prev,
+            notice: formatMicErrorNotice(error),
+          }))
+        }
+      })()
+    },
+    [audioEngine, projectRef, isReadOnlyRef, toggleMonitor, syncOrReleaseMonitorStream, setUi],
+  )
+
+  return {
+    manualLatencyOffsetMs,
+    manualLatencyOffsetMsRef,
+    setManualLatencyOffsetMs,
+    inputChannelMode,
+    inputChannelModeRef,
+    setInputChannelMode,
+    inputDeviceId,
+    inputDeviceIdRef,
+    setInputDeviceId,
+    outputDeviceId,
+    setOutputDeviceId,
+    supportsOutputDeviceSelection,
+    metronomeVolume,
+    setMetronomeVolume,
+    lowLatencyMonitorMode,
+    setLowLatencyMonitorMode,
+    getEstimatedRoundTripLatencyMs,
+    playCalibrationClick,
+    toggleTrackMonitor,
+    syncOrReleaseMonitorStream,
+    resetMonitorOnProjectChange,
+    disposeMonitor,
+    getLiveSharedMonitorStream,
+  }
+}
