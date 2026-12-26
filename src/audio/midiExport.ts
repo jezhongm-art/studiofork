@@ -167,18 +167,14 @@ function collectDrumTrackEvents(track: Track, bpm: number): RawMidiEvent[] {
   return events
 }
 
-function encodeEventsToTrackData(name: string, events: RawMidiEvent[]): number[] {
+function appendEncodedEvents(data: number[], events: RawMidiEvent[]): number[] {
   events.sort((a, b) => a.tick - b.tick || a.order - b.order || a.note - b.note)
-  const data: number[] = []
-  pushTrackNameMeta(data, name)
-
   let prevTick = 0
   for (const event of events) {
     const delta = Math.max(0, event.tick - prevTick)
     prevTick = event.tick
     data.push(...encodeVlq(delta), ...event.bytes)
   }
-
   // End of Track meta event
   data.push(0x00, 0xff, 0x2f, 0x00)
   return data
@@ -190,30 +186,57 @@ function nextMelodicChannel(index: number): number {
   return ch >= MIDI_DRUM_CHANNEL ? ch + 1 : ch
 }
 
+function collectTargetTrackEvents(
+  tracks: readonly Track[],
+  bpm: number,
+): { readonly name: string; readonly events: RawMidiEvent[] }[] {
+  const collected: { readonly name: string; readonly events: RawMidiEvent[] }[] = []
+  let melodicChannelIdx = 0
+  for (const track of tracks) {
+    if (track.kind === 'midi') {
+      const channel = nextMelodicChannel(melodicChannelIdx++)
+      const events = collectMidiTrackEvents(track, channel, bpm)
+      if (events.length > 0) {
+        collected.push({ name: track.name, events })
+      }
+    } else if (track.kind === 'drum') {
+      const events = collectDrumTrackEvents(track, bpm)
+      if (events.length > 0) {
+        collected.push({ name: track.name, events })
+      }
+    }
+  }
+  return collected
+}
+
+export type MidiFileFormat = 0 | 1
+
 export interface ExportProjectToMidiOptions {
   readonly onlyTrackId?: string
+  readonly format?: MidiFileFormat
 }
 
 /**
  * Export audible MIDI and Drum tracks (or a single specified track) of a project
- * as a Standard MIDI File (Format 1, 480 PPQ, dynamic time signature).
+ * as a Standard MIDI File (Format 1 or Format 0, 480 PPQ, dynamic time signature).
  */
 export function exportProjectToMidi(
   project: Project,
   options?: ExportProjectToMidiOptions,
 ): Uint8Array<ArrayBuffer> {
+  const format: MidiFileFormat = options?.format === 0 ? 0 : 1
   const bpm = clampBpm(project.bpm)
   const mpqn = Math.round(60_000_000 / bpm)
   const ts = sanitizeTimeSignature(project.timeSignature)
   const tsDenominatorPow = Math.max(0, Math.round(Math.log2(ts.denominator)))
 
-  // Track 0: tempo, time signature, and project title
-  const metaData: number[] = []
-  pushTrackNameMeta(metaData, project.title)
+  // Shared meta events at tick 0: project title, time signature, tempo
+  const metaHeader: number[] = []
+  pushTrackNameMeta(metaHeader, project.title)
   // Time signature: FF 58 04 nn dd 18 08 (24 MIDI clocks/quarter, 8 32nd-notes/24 clocks)
-  metaData.push(0x00, 0xff, 0x58, 0x04, ts.numerator & 0xff, tsDenominatorPow & 0xff, 0x18, 0x08)
+  metaHeader.push(0x00, 0xff, 0x58, 0x04, ts.numerator & 0xff, tsDenominatorPow & 0xff, 0x18, 0x08)
   // Tempo meta: microseconds per quarter note (3 bytes BE)
-  metaData.push(
+  metaHeader.push(
     0x00,
     0xff,
     0x51,
@@ -222,35 +245,36 @@ export function exportProjectToMidi(
     (mpqn >>> 8) & 0xff,
     mpqn & 0xff,
   )
-  metaData.push(0x00, 0xff, 0x2f, 0x00)
-
-  const trackChunks: number[][] = [buildTrackChunk(metaData)]
-  let melodicChannelIdx = 0
 
   const onlyTrackId = options?.onlyTrackId
   const targetTracks = onlyTrackId
     ? project.tracks.filter((track) => track.id === onlyTrackId)
     : project.tracks.filter((track) => isTrackAudible(track, project.tracks))
 
-  for (const track of targetTracks) {
-    if (track.kind === 'midi') {
-      const channel = nextMelodicChannel(melodicChannelIdx++)
-      const events = collectMidiTrackEvents(track, channel, bpm)
-      if (events.length > 0) {
-        trackChunks.push(buildTrackChunk(encodeEventsToTrackData(track.name, events)))
+  const collectedTracks = collectTargetTrackEvents(targetTracks, bpm)
+  const trackChunks: number[][] = []
+
+  if (format === 0) {
+    const mergedEvents: RawMidiEvent[] = []
+    for (const entry of collectedTracks) {
+      for (const event of entry.events) {
+        mergedEvents.push(event)
       }
-    } else if (track.kind === 'drum') {
-      const events = collectDrumTrackEvents(track, bpm)
-      if (events.length > 0) {
-        trackChunks.push(buildTrackChunk(encodeEventsToTrackData(track.name, events)))
-      }
+    }
+    trackChunks.push(buildTrackChunk(appendEncodedEvents([...metaHeader], mergedEvents)))
+  } else {
+    trackChunks.push(buildTrackChunk([...metaHeader, 0x00, 0xff, 0x2f, 0x00]))
+    for (const entry of collectedTracks) {
+      const trackData: number[] = []
+      pushTrackNameMeta(trackData, entry.name)
+      trackChunks.push(buildTrackChunk(appendEncodedEvents(trackData, entry.events)))
     }
   }
 
   const header: number[] = []
   pushAscii(header, 'MThd')
   pushUint32BE(header, 6)
-  pushUint16BE(header, 1) // Format 1
+  pushUint16BE(header, format)
   pushUint16BE(header, trackChunks.length)
   pushUint16BE(header, PPQ)
 

@@ -81,18 +81,19 @@ export function float32ToInt16(samples: Float32Array | readonly number[]): Int16
 }
 
 /**
- * Build a standard 44-byte RIFF/WAVE header for uncompressed 16-bit little-endian PCM.
+ * Build a standard 44-byte RIFF/WAVE header for 16/24-bit PCM or 32-bit IEEE Float.
  */
 export function createWavHeader(
   dataByteLength: number,
   sampleRate: number,
   channels = 1,
+  bitDepth: 16 | 24 | 32 = 16,
 ): Uint8Array<ArrayBuffer> {
   const safeDataBytes = Math.max(0, Math.floor(Number.isFinite(dataByteLength) ? dataByteLength : 0))
   const safeChannels = Math.max(1, Math.floor(Number.isFinite(channels) ? channels : 1))
   const safeSampleRate = Math.max(1, Math.floor(Number.isFinite(sampleRate) ? sampleRate : 48000))
-  const bitsPerSample = 16
-  const blockAlign = safeChannels * (bitsPerSample / 8)
+  const formatTag = bitDepth === 32 ? 3 : 1 // 1 = PCM, 3 = IEEE Float
+  const blockAlign = safeChannels * (bitDepth / 8)
   const byteRate = safeSampleRate * blockAlign
 
   const buffer = new ArrayBuffer(WAV_HEADER_BYTES)
@@ -102,13 +103,13 @@ export function createWavHeader(
   view.setUint32(4, 36 + safeDataBytes, true)
   writeAscii(view, 8, 'WAVE')
   writeAscii(view, 12, 'fmt ')
-  view.setUint32(16, 16, true) // PCM chunk size
-  view.setUint16(20, 1, true) // PCM format tag
+  view.setUint32(16, 16, true) // fmt chunk size
+  view.setUint16(20, formatTag, true)
   view.setUint16(22, safeChannels, true)
   view.setUint32(24, safeSampleRate, true)
   view.setUint32(28, byteRate, true)
   view.setUint16(32, blockAlign, true)
-  view.setUint16(34, bitsPerSample, true)
+  view.setUint16(34, bitDepth, true)
   writeAscii(view, 36, 'data')
   view.setUint32(40, safeDataBytes, true)
 

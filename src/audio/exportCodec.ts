@@ -1,6 +1,9 @@
 import { clampBpm } from '../domain/timebase.ts'
 import { createWavHeader, float32ToInt16 } from './wavCodec.ts'
 
+export type WavBitDepth = 16 | 24 | 32
+export type Mp3BitrateKbps = 128 | 192 | 256 | 320
+
 const MP3_FRAME_SAMPLES = 1152
 const MP3_BLOCKS_PER_SLICE = 8
 const MP3_CHUNK_SAMPLES = MP3_FRAME_SAMPLES * MP3_BLOCKS_PER_SLICE
@@ -35,6 +38,68 @@ function padInt16ToLength(src: Int16Array<ArrayBuffer>, length: number): Int16Ar
   return padded
 }
 
+function floatToInt24(raw: number): number {
+  if (!Number.isFinite(raw)) {
+    return 0
+  }
+  const clamped = raw < -1 ? -1 : raw > 1 ? 1 : raw
+  return clamped < 0 ? Math.round(clamped * 0x800000) : Math.round(clamped * 0x7fffff)
+}
+
+/**
+ * Encode stereo Float32 channels into a 16-bit PCM, 24-bit PCM, or 32-bit IEEE Float
+ * little-endian interleaved RIFF/WAVE Blob.
+ */
+export function encodeStereoWav(
+  left: Float32Array,
+  right: Float32Array,
+  sampleRate: number,
+  bitDepth: WavBitDepth = 16,
+): Blob {
+  const safeSampleRate = Math.max(1, Math.floor(Number.isFinite(sampleRate) ? sampleRate : 44100))
+  const frameCount = Math.max(left.length, right.length)
+
+  if (bitDepth === 24) {
+    const data = new Uint8Array(new ArrayBuffer(frameCount * 6))
+    for (let i = 0; i < frameCount; i++) {
+      const l = floatToInt24(i < left.length ? left[i] : 0)
+      const r = floatToInt24(i < right.length ? right[i] : 0)
+      const base = i * 6
+      data[base] = l & 0xff
+      data[base + 1] = (l >> 8) & 0xff
+      data[base + 2] = (l >> 16) & 0xff
+      data[base + 3] = r & 0xff
+      data[base + 4] = (r >> 8) & 0xff
+      data[base + 5] = (r >> 16) & 0xff
+    }
+    const header = createWavHeader(data.byteLength, safeSampleRate, 2, 24)
+    return new Blob([header, data], { type: 'audio/wav' })
+  }
+
+  if (bitDepth === 32) {
+    const interleaved = new Float32Array(new ArrayBuffer(frameCount * 8))
+    for (let i = 0; i < frameCount; i++) {
+      const l = i < left.length ? left[i] : 0
+      const r = i < right.length ? right[i] : 0
+      interleaved[i * 2] = Number.isFinite(l) ? l : 0
+      interleaved[i * 2 + 1] = Number.isFinite(r) ? r : 0
+    }
+    const header = createWavHeader(interleaved.byteLength, safeSampleRate, 2, 32)
+    return new Blob([header, interleaved], { type: 'audio/wav' })
+  }
+
+  const leftPcm = float32ToInt16(left)
+  const rightPcm = float32ToInt16(right)
+  const interleaved = new Int16Array(new ArrayBuffer(frameCount * 4))
+  for (let i = 0; i < frameCount; i++) {
+    interleaved[i * 2] = i < leftPcm.length ? leftPcm[i] : 0
+    interleaved[i * 2 + 1] = i < rightPcm.length ? rightPcm[i] : 0
+  }
+
+  const header = createWavHeader(interleaved.byteLength, safeSampleRate, 2, 16)
+  return new Blob([header, interleaved], { type: 'audio/wav' })
+}
+
 /**
  * Encode stereo Float32 PCM channels into a 16-bit little-endian interleaved RIFF/WAVE Blob.
  */
@@ -43,19 +108,7 @@ export function encodeStereoWav16(
   right: Float32Array,
   sampleRate: number,
 ): Blob {
-  const safeSampleRate = Math.max(1, Math.floor(Number.isFinite(sampleRate) ? sampleRate : 44100))
-  const frameCount = Math.max(left.length, right.length)
-  const leftPcm = float32ToInt16(left)
-  const rightPcm = float32ToInt16(right)
-
-  const interleaved = new Int16Array(new ArrayBuffer(frameCount * 4))
-  for (let i = 0; i < frameCount; i++) {
-    interleaved[i * 2] = i < leftPcm.length ? leftPcm[i] : 0
-    interleaved[i * 2 + 1] = i < rightPcm.length ? rightPcm[i] : 0
-  }
-
-  const header = createWavHeader(interleaved.byteLength, safeSampleRate, 2)
-  return new Blob([header, interleaved], { type: 'audio/wav' })
+  return encodeStereoWav(left, right, sampleRate, 16)
 }
 
 /**
@@ -66,7 +119,7 @@ export async function encodeStereoMp3(
   left: Float32Array,
   right: Float32Array,
   sampleRate: number,
-  kbps: 192 | 320,
+  kbps: Mp3BitrateKbps,
   onProgress?: (ratio: number) => void,
   signal?: AbortSignal,
 ): Promise<Blob> {

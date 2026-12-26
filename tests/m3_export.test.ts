@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { buildExportFilename, encodeStereoWav16 } from '../src/audio/exportCodec.ts'
+import {
+  buildExportFilename,
+  encodeStereoMp3,
+  encodeStereoWav,
+  encodeStereoWav16,
+} from '../src/audio/exportCodec.ts'
 import { exportProjectToMidi } from '../src/audio/midiExport.ts'
 import { PPQ, type Project, type Track } from '../src/types/studio.ts'
 
@@ -240,6 +245,101 @@ describe('exportProjectToMidi', () => {
       ],
     )
   })
+
+  it('merges meta, melodic, and drum tracks into a single MTrk for SMF Format 0', () => {
+    const midiTrack: Track = {
+      id: 't-midi-0',
+      name: 'Keys',
+      kind: 'midi',
+      color: '#38bdf8',
+      volume: 0.8,
+      pan: 0,
+      muted: false,
+      solo: false,
+      armed: false,
+      fx: { fxEnabled: false, autoPitchEnabled: false },
+      clips: [
+        {
+          id: 'c-f0',
+          kind: 'midi',
+          name: 'Chord',
+          startTick: 0,
+          durationTicks: 2 * PPQ,
+          assetId: null,
+          notes: [
+            { id: 'n1', startTick: 0, durationTicks: PPQ, pitch: 64, velocity: 0.8 },
+            { id: 'n2', startTick: PPQ, durationTicks: PPQ, pitch: 64, velocity: 0.8 },
+          ],
+        },
+      ],
+    }
+    const emptySteps = Array.from({ length: 16 }, () => false)
+    const kickSteps = [...emptySteps]
+    kickSteps[0] = true
+    const drumTrack: Track = {
+      id: 't-drum-0',
+      name: 'Drums',
+      kind: 'drum',
+      color: '#f59e0b',
+      volume: 0.9,
+      pan: 0,
+      muted: false,
+      solo: false,
+      armed: false,
+      fx: { fxEnabled: false, autoPitchEnabled: false },
+      clips: [
+        {
+          id: 'd-f0',
+          kind: 'pattern',
+          name: 'Beat',
+          startTick: 0,
+          durationTicks: PPQ,
+          assetId: null,
+          pattern: {
+            stepsPerBar: 16,
+            rows: [{ id: 'kick', label: 'Kick', steps: kickSteps }],
+          },
+        },
+      ],
+    }
+
+    const project = makeProject([midiTrack, drumTrack], 128)
+    const smf0 = exportProjectToMidi(project, { format: 0 })
+    const view0 = new DataView(smf0.buffer, smf0.byteOffset, smf0.byteLength)
+
+    assert.equal(readAscii(smf0, 0, 4), 'MThd')
+    assert.equal(view0.getUint16(8, false), 0) // Format 0
+    assert.equal(view0.getUint16(10, false), 1) // ntrks = 1
+    assert.equal(view0.getUint16(12, false), PPQ)
+
+    const chunks0 = parseMtrkChunks(smf0)
+    assert.equal(chunks0.length, 1)
+
+    // Tempo meta must be present before channel events
+    const trkBytes = Array.from(chunks0[0])
+    const tempoIdx = trkBytes.findIndex(
+      (_, i) => trkBytes[i] === 0xff && trkBytes[i + 1] === 0x51,
+    )
+    assert.ok(tempoIdx >= 0)
+
+    const events = parseChannelEvents(chunks0[0])
+    // 2 melodic notes (4 events) + 1 drum kick (2 events) = 6 events
+    assert.equal(events.length, 6)
+    // Channels preserved: melodic Ch 1 (0x90/0x80) and drum Ch 10 (0x99/0x89)
+    assert.ok(events.some((e) => e.status === 0x90 && e.data1 === 64))
+    assert.ok(events.some((e) => e.status === 0x99 && e.data1 === 36))
+    // Tie at tick PPQ: Note Off (0x80) precedes Note On (0x90)
+    const atPpq = events.filter((e) => e.tick === PPQ)
+    assert.equal(atPpq.length, 2)
+    assert.equal(atPpq[0].status, 0x80)
+    assert.equal(atPpq[1].status, 0x90)
+
+    // Explicit format: 1 keeps separate track chunks
+    const smf1 = exportProjectToMidi(project, { format: 1 })
+    const view1 = new DataView(smf1.buffer, smf1.byteOffset, smf1.byteLength)
+    assert.equal(view1.getUint16(8, false), 1)
+    assert.equal(view1.getUint16(10, false), 3) // meta + midi + drum
+  })
 })
 
 describe('encodeStereoWav16', () => {
@@ -272,6 +372,108 @@ describe('encodeStereoWav16', () => {
     assert.equal(view.getInt16(50, true), -32768)
     assert.equal(view.getInt16(52, true), -32768)
     assert.equal(view.getInt16(54, true), 32767)
+  })
+})
+
+function readInt24LE(bytes: Uint8Array, offset: number): number {
+  const raw = bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16)
+  return raw & 0x800000 ? raw | ~0xffffff : raw
+}
+
+describe('encodeStereoWav', () => {
+  it('encodes 16-bit PCM identically via encodeStereoWav(..., 16)', async () => {
+    const left = new Float32Array([0, 0.5, -1])
+    const right = new Float32Array([1, -0.5, 0])
+    const blob = encodeStereoWav(left, right, 48000, 16)
+    const bytes = new Uint8Array(await blob.arrayBuffer())
+    const view = new DataView(bytes.buffer)
+
+    assert.equal(view.getUint16(20, true), 1) // PCM
+    assert.equal(view.getUint16(32, true), 4) // blockAlign
+    assert.equal(view.getUint16(34, true), 16) // bitsPerSample
+    assert.equal(bytes.byteLength, 44 + 3 * 4)
+  })
+
+  it('encodes 24-bit signed little-endian PCM with clipping clamp', async () => {
+    const left = new Float32Array([0, 1.5, -1.5, Number.NaN])
+    const right = new Float32Array([-0.5, -1, 1, 0.5])
+    const blob = encodeStereoWav(left, right, 48000, 24)
+    const bytes = new Uint8Array(await blob.arrayBuffer())
+    const view = new DataView(bytes.buffer)
+
+    assert.equal(blob.type, 'audio/wav')
+    assert.equal(readAscii(bytes, 0, 4), 'RIFF')
+    assert.equal(readAscii(bytes, 8, 4), 'WAVE')
+    assert.equal(view.getUint16(20, true), 1) // PCM
+    assert.equal(view.getUint16(22, true), 2) // stereo
+    assert.equal(view.getUint32(24, true), 48000)
+    assert.equal(view.getUint32(28, true), 48000 * 6) // byteRate
+    assert.equal(view.getUint16(32, true), 6) // blockAlign
+    assert.equal(view.getUint16(34, true), 24) // bitsPerSample
+    assert.equal(view.getUint32(40, true), 4 * 6)
+    assert.equal(bytes.byteLength, 44 + 4 * 6)
+
+    // Frame 0: L=0, R=-0.5
+    assert.equal(readInt24LE(bytes, 44), 0)
+    assert.equal(readInt24LE(bytes, 47), -4194304)
+    // Frame 1: L=clamped +1 -> 8388607, R=-1 -> -8388608
+    assert.equal(readInt24LE(bytes, 50), 8388607)
+    assert.equal(readInt24LE(bytes, 53), -8388608)
+    // Frame 2: L=clamped -1 -> -8388608, R=+1 -> 8388607
+    assert.equal(readInt24LE(bytes, 56), -8388608)
+    assert.equal(readInt24LE(bytes, 59), 8388607)
+    // Frame 3: L=NaN -> 0
+    assert.equal(readInt24LE(bytes, 62), 0)
+  })
+
+  it('encodes 32-bit IEEE Float stereo interleaved WAV', async () => {
+    const left = new Float32Array([0.25, -0.75, 1.0])
+    const right = new Float32Array([-0.25, 0.5, -1.0])
+    const blob = encodeStereoWav(left, right, 44100, 32)
+    const bytes = new Uint8Array(await blob.arrayBuffer())
+    const view = new DataView(bytes.buffer)
+
+    assert.equal(blob.type, 'audio/wav')
+    assert.equal(view.getUint16(20, true), 3) // IEEE Float
+    assert.equal(view.getUint16(22, true), 2) // stereo
+    assert.equal(view.getUint32(24, true), 44100)
+    assert.equal(view.getUint32(28, true), 44100 * 8) // byteRate
+    assert.equal(view.getUint16(32, true), 8) // blockAlign
+    assert.equal(view.getUint16(34, true), 32) // bitsPerSample
+    assert.equal(view.getUint32(40, true), 3 * 8)
+    assert.equal(bytes.byteLength, 44 + 3 * 8)
+
+    assert.equal(view.getFloat32(44, true), 0.25)
+    assert.equal(view.getFloat32(48, true), -0.25)
+    assert.equal(view.getFloat32(52, true), -0.75)
+    assert.equal(view.getFloat32(56, true), 0.5)
+    assert.equal(view.getFloat32(60, true), 1.0)
+    assert.equal(view.getFloat32(64, true), -1.0)
+  })
+})
+
+describe('encodeStereoMp3', () => {
+  it('encodes stereo audio at 128 kbps and 320 kbps with expected relative sizes', async () => {
+    const sampleRate = 44100
+    const frameCount = Math.round(sampleRate * 0.25)
+    const left = new Float32Array(frameCount)
+    const right = new Float32Array(frameCount)
+    for (let i = 0; i < frameCount; i++) {
+      left[i] = Math.sin((2 * Math.PI * 440 * i) / sampleRate) * 0.6
+      right[i] = Math.sin((2 * Math.PI * 554.37 * i) / sampleRate) * 0.6
+    }
+
+    const blob128 = await encodeStereoMp3(left, right, sampleRate, 128)
+    const blob320 = await encodeStereoMp3(left, right, sampleRate, 320)
+
+    assert.equal(blob128.type, 'audio/mpeg')
+    assert.equal(blob320.type, 'audio/mpeg')
+    assert.ok(blob128.size > 0)
+    assert.ok(blob320.size > 0)
+    assert.ok(
+      blob128.size < blob320.size,
+      `Expected 128 kbps (${blob128.size}) < 320 kbps (${blob320.size})`,
+    )
   })
 })
 

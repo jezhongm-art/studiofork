@@ -3,9 +3,11 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   buildExportFilename,
   encodeStereoMp3,
-  encodeStereoWav16,
+  encodeStereoWav,
+  type Mp3BitrateKbps,
+  type WavBitDepth,
 } from '../../audio/exportCodec.ts'
-import { exportProjectToMidi } from '../../audio/midiExport.ts'
+import { exportProjectToMidi, type MidiFileFormat } from '../../audio/midiExport.ts'
 import { renderProjectMixdown, type MixdownPhase } from '../../audio/offlineMixdown.ts'
 import {
   analyzeMixdownAudio,
@@ -28,10 +30,22 @@ interface ExportShareModalProps {
   readonly onClose: () => void
 }
 
-const FORMAT_OPTIONS: readonly { readonly id: ExportFormat; readonly note: string }[] = [
-  { id: 'WAV', note: '非圧縮 16-bit ステレオ PCM' },
-  { id: 'MP3', note: '320 kbps 共有用' },
-  { id: 'MIDI', note: 'SMF Format 1・ノート/テンポ' },
+const WAV_BIT_DEPTH_OPTIONS: readonly { readonly value: WavBitDepth; readonly label: string }[] = [
+  { value: 16, label: '16-bit PCM' },
+  { value: 24, label: '24-bit PCM' },
+  { value: 32, label: '32-bit Float' },
+]
+
+const MP3_BITRATE_OPTIONS: readonly { readonly value: Mp3BitrateKbps; readonly label: string }[] = [
+  { value: 128, label: '128 kbps' },
+  { value: 192, label: '192 kbps' },
+  { value: 256, label: '256 kbps' },
+  { value: 320, label: '320 kbps' },
+]
+
+const MIDI_FORMAT_OPTIONS: readonly { readonly value: MidiFileFormat; readonly label: string }[] = [
+  { value: 1, label: 'Format 1' },
+  { value: 0, label: 'Format 0' },
 ]
 
 const SCOPE_OPTIONS: readonly { readonly id: ExportScope; readonly label: string; readonly note: string }[] = [
@@ -107,6 +121,9 @@ function ExportShareModalContent({
   const savedSharing = sharingByProjectId[project.id]
 
   const [format, setFormat] = useState<ExportFormat>('WAV')
+  const [wavBitDepth, setWavBitDepth] = useState<WavBitDepth>(16)
+  const [mp3Bitrate, setMp3Bitrate] = useState<Mp3BitrateKbps>(320)
+  const [midiFormat, setMidiFormat] = useState<MidiFileFormat>(1)
   const [scope, setScope] = useState<ExportScope>('master')
   const [selectedTrackId, setSelectedTrackId] = useState<string>(
     () => project.tracks[0]?.id ?? '',
@@ -250,7 +267,7 @@ function ExportShareModalContent({
           setStatusMessage(`${labelPrefix}${phaseLabel('encoding', format)}`)
         }
         if (format === 'WAV') {
-          const blob = encodeStereoWav16(mixdown.left, mixdown.right, mixdown.sampleRate)
+          const blob = encodeStereoWav(mixdown.left, mixdown.right, mixdown.sampleRate, wavBitDepth)
           const filename = buildExportFilename(project.title, project.bpm, 'wav', suffix)
           triggerDownload(blob, filename)
           onEncodeRatio?.(1)
@@ -261,7 +278,7 @@ function ExportShareModalContent({
           mixdown.left,
           mixdown.right,
           mixdown.sampleRate,
-          320,
+          mp3Bitrate,
           (ratio) => {
             onEncodeRatio?.(ratio)
           },
@@ -276,6 +293,17 @@ function ExportShareModalContent({
         return filename
       }
 
+      const qualitySummary =
+        format === 'WAV'
+          ? wavBitDepth === 32
+            ? '32-bit Float'
+            : `${wavBitDepth}-bit PCM`
+          : format === 'MP3'
+            ? `${mp3Bitrate} kbps`
+            : midiFormat === 0
+              ? 'SMF Format 0'
+              : 'SMF Format 1'
+
       if (format === 'MIDI') {
         if (scope === 'stems') {
           const targets = stemTargets
@@ -288,7 +316,10 @@ function ExportShareModalContent({
               setStatusMessage(`${i + 1} / ${targets.length} トラック書き出し中（${track.name}）…`)
               setProgress(i / targets.length)
             }
-            const midiBytes = exportProjectToMidi(project, { onlyTrackId: track.id })
+            const midiBytes = exportProjectToMidi(project, {
+              onlyTrackId: track.id,
+              format: midiFormat,
+            })
             const blob = new Blob([midiBytes], { type: 'audio/midi' })
             const filename = buildExportFilename(project.title, project.bpm, 'mid', track.name)
             triggerDownload(blob, filename)
@@ -300,17 +331,19 @@ function ExportShareModalContent({
             }
           }
           if (mountedRef.current) {
-            setStatusMessage(`${targets.length} トラックの MIDI 個別書き出しが完了しました。`)
+            setStatusMessage(
+              `${targets.length} トラックの MIDI（${qualitySummary}）個別書き出しが完了しました。`,
+            )
           }
           return
         }
 
         const onlyTrack = scope === 'single' ? resolvedTrack : null
         setStatusMessage('MIDI データを生成しています…')
-        const midiBytes = exportProjectToMidi(
-          project,
-          onlyTrack ? { onlyTrackId: onlyTrack.id } : undefined,
-        )
+        const midiBytes = exportProjectToMidi(project, {
+          onlyTrackId: onlyTrack?.id,
+          format: midiFormat,
+        })
         const blob = new Blob([midiBytes], { type: 'audio/midi' })
         const filename = buildExportFilename(
           project.title,
@@ -320,7 +353,7 @@ function ExportShareModalContent({
         )
         triggerDownload(blob, filename)
         if (mountedRef.current) {
-          setStatusMessage(`${filename} のダウンロードを開始しました。`)
+          setStatusMessage(`${filename}（${qualitySummary}）のダウンロードを開始しました。`)
         }
         return
       }
@@ -383,7 +416,9 @@ function ExportShareModalContent({
         }
         if (mountedRef.current) {
           setProgress(1)
-          setStatusMessage(`${targets.length} トラックの個別書き出しが完了しました。`)
+          setStatusMessage(
+            `${targets.length} トラックの ${format}（${qualitySummary}）個別書き出しが完了しました。`,
+          )
         }
         return
       }
@@ -402,7 +437,7 @@ function ExportShareModalContent({
       )
       if (filename && mountedRef.current) {
         setProgress(1)
-        setStatusMessage(`${filename} のダウンロードを開始しました。`)
+        setStatusMessage(`${filename}（${qualitySummary}）のダウンロードを開始しました。`)
       }
     } catch (error) {
       if (isAbortError(error)) {
@@ -445,7 +480,7 @@ function ExportShareModalContent({
             return (
               <label
                 key={item.id}
-                className={`${styles.formatOption} ${
+                className={`${styles.scopeOption} ${
                   selected ? styles.formatOptionSelected : ''
                 }`}
                 data-testid={`export-scope-${item.id}`}
@@ -458,8 +493,8 @@ function ExportShareModalContent({
                   onChange={() => setScope(item.id)}
                   className={styles.srOnly}
                 />
-                <span className={styles.formatLabel}>{item.label}</span>
-                <span className={styles.formatNote}>{item.note}</span>
+                <span className={styles.scopeLabel}>{item.label}</span>
+                <span className={styles.scopeNote}>{item.note}</span>
               </label>
             )
           })}
@@ -503,26 +538,99 @@ function ExportShareModalContent({
       <fieldset className={styles.fieldset} disabled={isExporting}>
         <legend className={styles.legend}>ファイル形式</legend>
         <div className={styles.formatGrid}>
-          {FORMAT_OPTIONS.map((item) => {
+          {(
+            [
+              {
+                id: 'WAV' as const,
+                note:
+                  wavBitDepth === 32
+                    ? '非圧縮 32-bit Float'
+                    : `非圧縮 ${wavBitDepth}-bit PCM`,
+                selectLabel: 'WAV 量子化ビット数',
+                selectTestId: 'export-quality-wav',
+                selectValue: wavBitDepth,
+                options: WAV_BIT_DEPTH_OPTIONS,
+                onSelectChange: (value: string) => setWavBitDepth(Number(value) as WavBitDepth),
+              },
+              {
+                id: 'MP3' as const,
+                note: `軽量圧縮 (${mp3Bitrate} kbps)`,
+                selectLabel: 'MP3 ビットレート',
+                selectTestId: 'export-quality-mp3',
+                selectValue: mp3Bitrate,
+                options: MP3_BITRATE_OPTIONS,
+                onSelectChange: (value: string) => setMp3Bitrate(Number(value) as Mp3BitrateKbps),
+              },
+              {
+                id: 'MIDI' as const,
+                note:
+                  midiFormat === 1
+                    ? 'ノート・テンポ (トラック別)'
+                    : 'ノート・テンポ (1トラック統合)',
+                selectLabel: 'MIDI SMF 形式',
+                selectTestId: 'export-quality-midi',
+                selectValue: midiFormat,
+                options: MIDI_FORMAT_OPTIONS,
+                onSelectChange: (value: string) => setMidiFormat(Number(value) as MidiFileFormat),
+              },
+            ]
+          ).map((item) => {
             const selected = format === item.id
             return (
-              <label
+              <div
                 key={item.id}
                 className={`${styles.formatOption} ${
                   selected ? styles.formatOptionSelected : ''
                 }`}
+                data-testid={`export-format-${item.id.toLowerCase()}`}
+                onClick={() => {
+                  if (!isExporting) {
+                    setFormat(item.id)
+                  }
+                }}
               >
-                <input
-                  type="radio"
-                  name="exportFormat"
-                  value={item.id}
-                  checked={selected}
-                  onChange={() => setFormat(item.id)}
-                  className={styles.srOnly}
-                />
-                <span className={styles.formatLabel}>{item.id}</span>
-                <span className={styles.formatNote}>{item.note}</span>
-              </label>
+                <label className={styles.formatMain}>
+                  <input
+                    type="radio"
+                    name="exportFormat"
+                    value={item.id}
+                    checked={selected}
+                    onChange={() => setFormat(item.id)}
+                    className={styles.srOnly}
+                  />
+                  <span
+                    className={`${styles.formatRadio} ${
+                      selected ? styles.formatRadioSelected : ''
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span className={styles.formatLabel}>{item.id}</span>
+                  <span className={styles.formatNote}>{item.note}</span>
+                </label>
+
+                <select
+                  className={styles.qualitySelect}
+                  value={item.selectValue}
+                  disabled={isExporting}
+                  aria-label={item.selectLabel}
+                  data-testid={item.selectTestId}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setFormat(item.id)
+                  }}
+                  onChange={(e) => {
+                    e.stopPropagation()
+                    setFormat(item.id)
+                    item.onSelectChange(e.target.value)
+                  }}
+                >
+                  {item.options.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
             )
           })}
         </div>
