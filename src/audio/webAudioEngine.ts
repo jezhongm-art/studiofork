@@ -32,6 +32,11 @@ import {
   updateFxChainParams,
   type FxChainHandle,
 } from './fxGraphBuilder.ts'
+import {
+  createMonoInputMixer,
+  createZeroLatencySoftClipCurve,
+  type MonoInputMixerHandle,
+} from './monoInputMixer.ts'
 import { createNamAudioNode, type NamNodeHandle } from './namRuntime.ts'
 import {
   clampBpm,
@@ -48,6 +53,7 @@ import {
   type AudioEnginePort,
   type AudioEngineStatus,
   type AudioTransportPort,
+  type InputChannelMode,
   type LoopRange,
   type NamTrackStatus,
   type Project,
@@ -172,13 +178,22 @@ export function createWebAudioEngine({
   let ctx: AudioContext | null = null
   let masterGain: GainNode | null = null
   let masterDryGain: GainNode | null = null
+  let masterPreLimiter: GainNode | null = null
+  let normalLimiterPathGain: GainNode | null = null
+  let lowLatencyPathGain: GainNode | null = null
+  let softClipLimiter: WaveShaperNode | null = null
   let masterChain: MasterChainNodes | null = null
   let lastMasteringRef: ProjectMasteringSettings | undefined = undefined
+  let lastMasteringBypassed = false
   let limiter: DynamicsCompressorNode | null = null
   let auditionGain: GainNode | null = null
   const trackBuses = new Map<string, TrackBus>()
   let monitorStream: MediaStream | null = null
   let monitorSourceNode: MediaStreamAudioSourceNode | null = null
+  let monitorMixer: MonoInputMixerHandle | null = null
+  let monitorChannelMode: InputChannelMode = 'auto-mono'
+  let lowLatencyMonitorMode = true
+  let lastLowLatencyActive = false
   let monitorTrackIds: string[] = []
   const connectedMonitorTrackIds = new Set<string>()
   const playbackVoicePool = createPolyVoicePool(14)
@@ -312,16 +327,22 @@ export function createWebAudioEngine({
     }
   }
 
+  function isLowLatencyMonitorActive(): boolean {
+    return lowLatencyMonitorMode && monitorStream !== null && monitorTrackIds.length > 0
+  }
+
   function createFxBranch(
     audioCtx: AudioContext,
     fx: TrackFxSummary,
     targetOutput: AudioNode,
     namNodeHandle: NamNodeHandle | null = null,
     customCabinetIrBuffer: AudioBuffer | null = null,
+    lowLatency = false,
   ): FxChainHandle {
     return buildTrackFxChain(audioCtx, fx, bpm, targetOutput, {
       namNodeHandle,
       customCabinetIrBuffer,
+      lowLatency,
     })
   }
 
@@ -517,6 +538,7 @@ export function createWebAudioEngine({
       bus.fxOutput,
       namHandleForBranch,
       cachedCustomIr,
+      isLowLatencyMonitorActive() && connectedMonitorTrackIds.has(trackId),
     )
     if (newBranch.namAssetId) {
       setTrackNamStatus(trackId, 'active')
@@ -817,6 +839,10 @@ export function createWebAudioEngine({
       let bus = trackBuses.get(track.id)
       if (!bus && masterGain) {
         const fxInput = audioCtx.createGain()
+        // Explicit 2-ch speaker upmix ensures mono monitor signals hit StereoPannerNode at unity (no -3dB mono pan-law drop)
+        fxInput.channelCount = 2
+        fxInput.channelCountMode = 'explicit'
+        fxInput.channelInterpretation = 'speakers'
         const fxOutput = audioCtx.createGain()
         const autoGain = audioCtx.createGain()
         const gain = audioCtx.createGain()
@@ -842,7 +868,14 @@ export function createWebAudioEngine({
           initAmp && initAmp.cabSimEnabled && initAmp.cabinetModel === 'custom_ir' && initAmp.customIrId
             ? getCachedCustomIrBuffer(audioCtx, initAmp.customIrId)
             : null
-        const activeBranch = createFxBranch(audioCtx, track.fx, fxOutput, null, initCustomIr)
+        const activeBranch = createFxBranch(
+          audioCtx,
+          track.fx,
+          fxOutput,
+          null,
+          initCustomIr,
+          isLowLatencyMonitorActive() && monitorTrackIds.includes(track.id),
+        )
         fxInput.connect(activeBranch.branchGain)
         fxOutput.connect(autoGain)
         autoGain.connect(gain)
@@ -914,7 +947,7 @@ export function createWebAudioEngine({
       if (!activeIds.has(trackId)) {
         if (connectedMonitorTrackIds.has(trackId)) {
           try {
-            monitorSourceNode?.disconnect(bus.fxInput)
+            monitorMixer?.monoBus.disconnect(bus.fxInput)
           } catch {
             // ignore
           }
@@ -934,6 +967,10 @@ export function createWebAudioEngine({
   }
 
   function disconnectMonitorNode(): void {
+    if (monitorMixer) {
+      monitorMixer.disconnect()
+      monitorMixer = null
+    }
     if (monitorSourceNode) {
       try {
         monitorSourceNode.disconnect()
@@ -945,18 +982,54 @@ export function createWebAudioEngine({
     connectedMonitorTrackIds.clear()
   }
 
+  function syncLowLatencyMonitorState(audioCtx: AudioContext): void {
+    const active = isLowLatencyMonitorActive()
+    const now = audioCtx.currentTime
+    if (normalLimiterPathGain && lowLatencyPathGain && active !== lastLowLatencyActive) {
+      lastLowLatencyActive = active
+      const fromGain = active ? normalLimiterPathGain.gain : lowLatencyPathGain.gain
+      const toGain = active ? lowLatencyPathGain.gain : normalLimiterPathGain.gain
+      // 10ms time-separated micro-dip avoids brief comb filtering across limiter 6ms lookahead
+      fromGain.cancelScheduledValues(now)
+      fromGain.setValueAtTime(Math.max(0, fromGain.value), now)
+      fromGain.linearRampToValueAtTime(0, now + FX_COMP_DIP_HALF_SEC)
+      toGain.cancelScheduledValues(now)
+      toGain.setValueAtTime(0, now)
+      toGain.setValueAtTime(0, now + FX_COMP_DIP_HALF_SEC)
+      toGain.linearRampToValueAtTime(1, now + FX_COMP_DIP_HALF_SEC * 2)
+    }
+    for (const [trackId, bus] of trackBuses.entries()) {
+      const shaper = bus.activeBranch.ampShaper
+      if (shaper) {
+        const wantOversample: OverSampleType =
+          active && connectedMonitorTrackIds.has(trackId) ? 'none' : '2x'
+        if (shaper.oversample !== wantOversample) {
+          shaper.oversample = wantOversample
+        }
+      }
+    }
+    syncMasterChain(audioCtx, project.mastering)
+  }
+
   function syncMonitorRouting(audioCtx: AudioContext): void {
     if (!monitorStream || monitorTrackIds.length === 0) {
       disconnectMonitorNode()
+      syncLowLatencyMonitorState(audioCtx)
       return
     }
-    if (!monitorSourceNode) {
+    if (!monitorSourceNode || !monitorMixer) {
+      disconnectMonitorNode()
       try {
         monitorSourceNode = audioCtx.createMediaStreamSource(monitorStream)
+        monitorMixer = createMonoInputMixer(audioCtx, monitorSourceNode, monitorChannelMode)
       } catch (error) {
+        disconnectMonitorNode()
         console.warn('[audio]', { event: 'monitor-source-error', error: String(error) })
+        syncLowLatencyMonitorState(audioCtx)
         return
       }
+    } else {
+      monitorMixer.setMode(monitorChannelMode)
     }
     const desiredSet = new Set(monitorTrackIds)
     for (const prevId of [...connectedMonitorTrackIds]) {
@@ -964,7 +1037,7 @@ export function createWebAudioEngine({
         const bus = trackBuses.get(prevId)
         if (bus) {
           try {
-            monitorSourceNode.disconnect(bus.fxInput)
+            monitorMixer.monoBus.disconnect(bus.fxInput)
           } catch {
             // ignore
           }
@@ -981,27 +1054,34 @@ export function createWebAudioEngine({
         continue
       }
       try {
-        monitorSourceNode.connect(bus.fxInput)
+        monitorMixer.monoBus.connect(bus.fxInput)
         connectedMonitorTrackIds.add(trackId)
       } catch (error) {
         console.warn('[audio]', { event: 'monitor-connect-error', trackId, error: String(error) })
       }
     }
+    syncLowLatencyMonitorState(audioCtx)
   }
 
   function syncMasterChain(
     audioCtx: AudioContext,
     mastering: ProjectMasteringSettings | undefined,
   ): void {
-    if (!masterGain || !masterDryGain || !limiter) {
+    if (!masterGain || !masterDryGain || !masterPreLimiter || !limiter) {
       return
     }
-    if (lastMasteringRef === mastering && (masterChain !== null || !mastering?.enabled)) {
+    const bypassForLowLatency = isLowLatencyMonitorActive()
+    if (
+      lastMasteringRef === mastering &&
+      lastMasteringBypassed === bypassForLowLatency &&
+      (masterChain !== null || !mastering?.enabled || bypassForLowLatency)
+    ) {
       return
     }
     lastMasteringRef = mastering
+    lastMasteringBypassed = bypassForLowLatency
     const now = audioCtx.currentTime
-    const enabled = mastering?.enabled === true
+    const enabled = !bypassForLowLatency && mastering?.enabled === true
 
     if (!enabled) {
       masterDryGain.gain.setTargetAtTime(1, now, PARAM_TIME_CONSTANT_SEC)
@@ -1047,7 +1127,7 @@ export function createWebAudioEngine({
       comp.connect(shaper)
       shaper.connect(makeupGain)
       makeupGain.connect(wetGain)
-      wetGain.connect(limiter)
+      wetGain.connect(masterPreLimiter)
 
       masterChain = {
         eqLow,
@@ -1105,15 +1185,27 @@ export function createWebAudioEngine({
     try {
       let created: AudioContext
       try {
-        created = new AudioCtx({ latencyHint: 'interactive' })
+        created = new AudioCtx({ latencyHint: 0 })
       } catch {
-        created = new AudioCtx()
+        try {
+          created = new AudioCtx({ latencyHint: 'interactive' })
+        } catch {
+          created = new AudioCtx()
+        }
       }
       const nextMaster = created.createGain()
       nextMaster.gain.value = 0.9
 
       const nextMasterDry = created.createGain()
       nextMasterDry.gain.setValueAtTime(1, created.currentTime)
+
+      const nextMasterPreLimiter = created.createGain()
+      nextMasterPreLimiter.gain.setValueAtTime(1, created.currentTime)
+
+      const initialLowLatency = isLowLatencyMonitorActive()
+      lastLowLatencyActive = initialLowLatency
+      const nextNormalPath = created.createGain()
+      nextNormalPath.gain.setValueAtTime(initialLowLatency ? 0 : 1, created.currentTime)
 
       const nextLimiter = created.createDynamicsCompressor()
       nextLimiter.threshold.setValueAtTime(-1, created.currentTime)
@@ -1122,19 +1214,36 @@ export function createWebAudioEngine({
       nextLimiter.attack.setValueAtTime(0.003, created.currentTime)
       nextLimiter.release.setValueAtTime(0.1, created.currentTime)
 
+      const nextLowLatencyPath = created.createGain()
+      nextLowLatencyPath.gain.setValueAtTime(initialLowLatency ? 1 : 0, created.currentTime)
+
+      const nextSoftClip = created.createWaveShaper()
+      nextSoftClip.curve = createZeroLatencySoftClipCurve()
+      nextSoftClip.oversample = 'none'
+
       const nextAudition = created.createGain()
       nextAudition.gain.value = 0.85
 
       nextAudition.connect(nextMaster)
       nextMaster.connect(nextMasterDry)
-      nextMasterDry.connect(nextLimiter)
+      nextMasterDry.connect(nextMasterPreLimiter)
+      nextMasterPreLimiter.connect(nextNormalPath)
+      nextNormalPath.connect(nextLimiter)
       nextLimiter.connect(created.destination)
+      nextMasterPreLimiter.connect(nextLowLatencyPath)
+      nextLowLatencyPath.connect(nextSoftClip)
+      nextSoftClip.connect(created.destination)
 
       ctx = created
       masterGain = nextMaster
       masterDryGain = nextMasterDry
+      masterPreLimiter = nextMasterPreLimiter
+      normalLimiterPathGain = nextNormalPath
+      lowLatencyPathGain = nextLowLatencyPath
+      softClipLimiter = nextSoftClip
       masterChain = null
       lastMasteringRef = undefined
+      lastMasteringBypassed = false
       limiter = nextLimiter
       auditionGain = nextAudition
 
@@ -1917,6 +2026,10 @@ export function createWebAudioEngine({
           }
           masterDryGain?.disconnect()
           masterGain?.disconnect()
+          masterPreLimiter?.disconnect()
+          normalLimiterPathGain?.disconnect()
+          lowLatencyPathGain?.disconnect()
+          softClipLimiter?.disconnect()
           limiter?.disconnect()
           auditionGain?.disconnect()
         } catch {
@@ -1928,8 +2041,14 @@ export function createWebAudioEngine({
         ctx = null
         masterGain = null
         masterDryGain = null
+        masterPreLimiter = null
+        normalLimiterPathGain = null
+        lowLatencyPathGain = null
+        softClipLimiter = null
         masterChain = null
         lastMasteringRef = undefined
+        lastMasteringBypassed = false
+        lastLowLatencyActive = false
         limiter = null
         auditionGain = null
       }
@@ -1988,7 +2107,14 @@ export function createWebAudioEngine({
       return Math.round((base + out) * 1000 * 10) / 10
     },
 
-    setMonitorInput(trackIds: readonly string[], stream: MediaStream | null): void {
+    setMonitorInput(
+      trackIds: readonly string[],
+      stream: MediaStream | null,
+      channelMode?: InputChannelMode,
+    ): void {
+      if (channelMode !== undefined) {
+        monitorChannelMode = channelMode
+      }
       if (monitorStream !== stream) {
         disconnectMonitorNode()
       }
@@ -1996,6 +2122,9 @@ export function createWebAudioEngine({
       monitorTrackIds = [...trackIds]
       if (!stream || monitorTrackIds.length === 0) {
         disconnectMonitorNode()
+        if (ctx) {
+          syncLowLatencyMonitorState(ctx)
+        }
         return
       }
       const audioCtx = ensureAudioContext()
@@ -2003,6 +2132,23 @@ export function createWebAudioEngine({
         return
       }
       syncMonitorRouting(audioCtx)
+    },
+
+    setMonitorChannelMode(mode: InputChannelMode): void {
+      monitorChannelMode = mode
+      if (monitorMixer) {
+        monitorMixer.setMode(mode)
+      }
+    },
+
+    setLowLatencyMonitorMode(enabled: boolean): void {
+      if (lowLatencyMonitorMode === enabled) {
+        return
+      }
+      lowLatencyMonitorMode = enabled
+      if (ctx) {
+        syncLowLatencyMonitorState(ctx)
+      }
     },
 
     resumeAudio(): Promise<AudioEngineStatus> {

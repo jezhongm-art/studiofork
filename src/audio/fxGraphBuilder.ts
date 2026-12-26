@@ -214,6 +214,7 @@ export interface BuildTrackFxChainOptions {
   readonly startTime?: number
   readonly customCabinetIrBuffer?: AudioBuffer | null
   readonly namNodeHandle?: NamNodeHandle | null
+  readonly lowLatency?: boolean
 }
 
 export interface FxChainHandle {
@@ -511,7 +512,7 @@ export function buildTrackFxChain(
       ampShaper.curve = effectiveAmpModel
         ? createAmpModelCurve(a.drive, effectiveAmpModel)
         : createGuitarAmpCurve(a.drive, a.mode)
-      ampShaper.oversample = '2x'
+      ampShaper.oversample = options.lowLatency ? 'none' : '2x'
 
       head.connect(ampHpf)
       ampHpf.connect(ampMidContour)

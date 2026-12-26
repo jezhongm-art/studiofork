@@ -9,6 +9,7 @@ import type {
   DockTab,
   DrawerTab,
   FxCategory,
+  InputChannelMode,
   MobileOverlay,
   NamTrackStatus,
   Project,
@@ -49,6 +50,20 @@ export interface StudioSessionContextValue {
   readonly subscribeMicLevel: (listener: (level: number) => void) => () => void
   readonly manualLatencyOffsetMs: number
   readonly setManualLatencyOffsetMs: (offsetMs: number) => void
+  readonly inputChannelMode: InputChannelMode
+  readonly setInputChannelMode: (mode: InputChannelMode) => void
+  readonly inputDeviceId: string
+  readonly setInputDeviceId: (deviceId: string) => void
+  readonly lowLatencyMonitorMode: boolean
+  readonly setLowLatencyMonitorMode: (enabled: boolean) => void
+  readonly importAudioFiles: (
+    files: readonly File[],
+    options?: {
+      readonly targetTrackId?: string | null
+      readonly startTick?: Tick
+      readonly preferredTrackName?: string
+    },
+  ) => Promise<{ readonly importedCount: number; readonly failedCount: number }>
   readonly getEstimatedRoundTripLatencyMs: () => number
   readonly playCalibrationClick: (isAccent: boolean) => void
   readonly toggleTrackMonitor: (trackId: string) => void

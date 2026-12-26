@@ -225,7 +225,11 @@ export type ProjectAction =
   | {
       readonly type: 'COMMIT_RECORDING'
       readonly projectId: string
-      readonly entries: readonly { readonly trackId: string; readonly clip: Clip }[]
+      readonly entries: readonly {
+        readonly trackId: string
+        readonly clip: Clip
+        readonly newTrackIfMissing?: Track
+      }[]
       readonly now: number
     }
   | {
@@ -798,14 +802,20 @@ export function projectReducer(
         return state
       }
       const clipsByTrack = new Map<string, Clip[]>()
+      const newTracksById = new Map<string, Track>()
       for (const entry of action.entries) {
         const list = clipsByTrack.get(entry.trackId) ?? []
         list.push(entry.clip)
         clipsByTrack.set(entry.trackId, list)
+        if (entry.newTrackIfMissing && !newTracksById.has(entry.trackId)) {
+          newTracksById.set(entry.trackId, entry.newTrackIfMissing)
+        }
       }
       return updateProject(state, action.projectId, action.now, (project) => {
         let changed = false
+        const existingIds = new Set<string>()
         const tracks = project.tracks.map((track) => {
+          existingIds.add(track.id)
           const added = clipsByTrack.get(track.id)
           if (!added || added.length === 0) {
             return track
@@ -816,7 +826,28 @@ export function projectReducer(
             clips: [...track.clips, ...added],
           }
         })
-        return changed ? { ...project, tracks } : project
+        const appendedTracks: Track[] = []
+        for (const [trackId, newTrack] of newTracksById.entries()) {
+          if (existingIds.has(trackId)) {
+            continue
+          }
+          const added = clipsByTrack.get(trackId)
+          if (!added || added.length === 0) {
+            continue
+          }
+          changed = true
+          appendedTracks.push({
+            ...newTrack,
+            clips: [...newTrack.clips, ...added],
+          })
+        }
+        if (!changed) {
+          return project
+        }
+        return {
+          ...project,
+          tracks: appendedTracks.length > 0 ? [...tracks, ...appendedTracks] : tracks,
+        }
       })
     }
 

@@ -434,11 +434,19 @@ export interface AssetPeaksResult {
   readonly peaks: readonly number[] | null
 }
 
+export type InputChannelMode = 'auto-mono' | 'ch1' | 'ch2'
+
 export interface AudioEnginePort {
   syncProject(project: Project): void
   getAudioContext(): AudioContext | null
   getEstimatedRoundTripLatencyMs(): number
-  setMonitorInput(trackIds: readonly string[], stream: MediaStream | null): void
+  setMonitorInput(
+    trackIds: readonly string[],
+    stream: MediaStream | null,
+    channelMode?: InputChannelMode,
+  ): void
+  setMonitorChannelMode(mode: InputChannelMode): void
+  setLowLatencyMonitorMode(enabled: boolean): void
   resumeAudio(): Promise<AudioEngineStatus>
   triggerKeyNoteOn(
     noteId: string,
@@ -482,6 +490,8 @@ export interface MicRecordingResult {
 
 export interface PrepareMicOptions {
   readonly sharedStream?: MediaStream | null
+  readonly inputChannelMode?: InputChannelMode
+  readonly inputDeviceId?: string
 }
 
 export interface MicRecorderPort {

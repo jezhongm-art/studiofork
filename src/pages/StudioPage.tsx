@@ -88,6 +88,7 @@ function StudioWorkspace() {
     ui,
     togglePlay,
     cancelCountIn,
+    importAudioFiles,
     selectTrack,
     selectClip,
     deleteSelectedNote,
@@ -945,6 +946,12 @@ function StudioWorkspace() {
         allowAddTracks={true}
         onClose={closeModal}
         onCreateTrack={handleCreateTrack}
+        onImportAudioFiles={async (files, preferredTrackName) => {
+          await importAudioFiles(files, {
+            startTick: transport.getCurrentTick(),
+            preferredTrackName,
+          })
+        }}
         onSongstarterResult={handleSongstarterResult}
       />
 

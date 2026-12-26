@@ -635,7 +635,11 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
   const commitRecordingAndFlush = useCallback(
     async (
       projectId: string,
-      entries: readonly { readonly trackId: string; readonly clip: Clip }[],
+      entries: readonly {
+        readonly trackId: string
+        readonly clip: Clip
+        readonly newTrackIfMissing?: Track
+      }[],
     ): Promise<{
       readonly ok: boolean
       readonly errorCode?: 'quota' | 'security' | 'readonly' | 'unknown'

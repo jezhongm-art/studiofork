@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type DragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent,
   type PointerEvent,
@@ -235,6 +236,8 @@ export function TimelineGrid({
     toggleAutomationOverlay,
     setActiveAutomationLane,
     toggleTrackMonitor,
+    importAudioFiles,
+    setNotice,
     setMobileOverlay,
     openModal,
   } = useStudioSession()
@@ -250,6 +253,12 @@ export function TimelineGrid({
   const [editingTrackId, setEditingTrackId] = useState<string | null>(null)
   const [editingTrackName, setEditingTrackName] = useState('')
   const renameCancelledRef = useRef(false)
+  const [fileDropState, setFileDropState] = useState<{
+    readonly targetTrackId: string | null
+    readonly tick: number
+    readonly isMultiFile: boolean
+  } | null>(null)
+  const fileDragDepthRef = useRef(0)
 
   const scrollContainerRef = useRef<HTMLElement>(null)
   const cornerCellRef = useRef<HTMLDivElement>(null)
@@ -876,12 +885,123 @@ export function TimelineGrid({
     ticksToPx(project.loop.endTick - project.loop.startTick, ui.pxPerBeat),
   )
 
+  const isFileDragEvent = (event: DragEvent<HTMLElement>): boolean => {
+    const types = event.dataTransfer?.types
+    if (!types) {
+      return false
+    }
+    return Array.from(types).includes('Files')
+  }
+
+  const handleTimelineDragEnter = (event: DragEvent<HTMLElement>) => {
+    if (!isFileDragEvent(event)) {
+      return
+    }
+    event.preventDefault()
+    fileDragDepthRef.current += 1
+  }
+
+  const handleTimelineDragOver = (event: DragEvent<HTMLElement>) => {
+    if (!isFileDragEvent(event)) {
+      return
+    }
+    event.preventDefault()
+    if (isReadOnly || isInputLocked) {
+      event.dataTransfer.dropEffect = 'none'
+      if (fileDropState !== null) {
+        setFileDropState(null)
+      }
+      return
+    }
+    event.dataTransfer.dropEffect = 'copy'
+    const dropTick = getTickFromClientX(event.clientX, false)
+    const itemCount = event.dataTransfer.items?.length ?? 0
+    const isMultiFile = itemCount > 1
+    const targetEl = event.target instanceof HTMLElement ? event.target : null
+    const laneEl = targetEl?.closest<HTMLElement>('[data-drop-track-id]')
+    const targetTrackId =
+      !isMultiFile && laneEl?.dataset.dropTrackKind === 'audio'
+        ? (laneEl.dataset.dropTrackId ?? null)
+        : null
+
+    setFileDropState((prev) =>
+      prev &&
+      prev.targetTrackId === targetTrackId &&
+      prev.tick === dropTick &&
+      prev.isMultiFile === isMultiFile
+        ? prev
+        : { targetTrackId, tick: dropTick, isMultiFile },
+    )
+  }
+
+  const handleTimelineDragLeave = (event: DragEvent<HTMLElement>) => {
+    if (!isFileDragEvent(event)) {
+      return
+    }
+    fileDragDepthRef.current = Math.max(0, fileDragDepthRef.current - 1)
+    if (fileDragDepthRef.current === 0) {
+      setFileDropState(null)
+    }
+  }
+
+  const handleTimelineDrop = (event: DragEvent<HTMLElement>) => {
+    if (!isFileDragEvent(event)) {
+      return
+    }
+    event.preventDefault()
+    fileDragDepthRef.current = 0
+    setFileDropState(null)
+
+    if (isReadOnly) {
+      setNotice('読み取り専用モードのため音声ファイルをドロップできません。')
+      return
+    }
+    if (isInputLocked) {
+      setNotice('録音中は音声ファイルをドロップできません。')
+      return
+    }
+
+    const files = Array.from(event.dataTransfer?.files ?? [])
+    if (files.length === 0) {
+      return
+    }
+    const dropTick = getTickFromClientX(event.clientX, false)
+    const targetEl = event.target instanceof HTMLElement ? event.target : null
+    const laneEl = targetEl?.closest<HTMLElement>('[data-drop-track-id]')
+    const targetTrackId =
+      files.length === 1 && laneEl?.dataset.dropTrackKind === 'audio'
+        ? (laneEl.dataset.dropTrackId ?? null)
+        : null
+
+    void importAudioFiles(files, { targetTrackId, startTick: dropTick })
+  }
+
   return (
     <section
       ref={scrollContainerRef}
-      className={styles.scrollContainer}
+      className={`${styles.scrollContainer} ${
+        fileDropState && fileDropState.targetTrackId === null
+          ? styles.scrollContainerFileDrop
+          : ''
+      }`}
       aria-label="マルチトラックタイムライン"
+      data-testid="timeline-drop-zone"
+      onDragEnter={handleTimelineDragEnter}
+      onDragOver={handleTimelineDragOver}
+      onDragLeave={handleTimelineDragLeave}
+      onDrop={handleTimelineDrop}
     >
+      {fileDropState && (
+        <div className={styles.fileDropBannerAnchor} aria-live="polite">
+          <div className={styles.fileDropBanner} role="status">
+            {fileDropState.targetTrackId
+              ? 'この Audio トラックへ音声ファイルを配置'
+              : fileDropState.isMultiFile
+                ? '複数の音声ファイルを新規 Audio トラックへ配置'
+                : '新規 Audio トラックを作成して音声ファイルを配置'}
+          </div>
+        </div>
+      )}
       <div
         className={styles.grid}
         style={{
@@ -1249,11 +1369,15 @@ export function TimelineGrid({
               </div>
 
               <div
+                data-drop-track-id={track.id}
+                data-drop-track-kind={track.kind}
                 className={`${styles.trackLane} ${
                   rowIndex % 2 === 1 ? styles.trackLaneAlt : ''
                 } ${selected ? styles.trackLaneSelected : ''} ${
                   !audible ? styles.trackLaneMuted : ''
-                } ${isEditingAuto ? styles.trackLaneAutoEditing : ''}`}
+                } ${isEditingAuto ? styles.trackLaneAutoEditing : ''} ${
+                  fileDropState?.targetTrackId === track.id ? styles.trackLaneFileDrop : ''
+                }`}
                 style={{ gridRow }}
                 onClick={() => selectTrack(track.id)}
               >
@@ -1387,6 +1511,15 @@ export function TimelineGrid({
               className={styles.snapGuide}
               data-testid="timeline-snap-guide"
             />
+            {fileDropState && (
+              <div
+                className={styles.fileDropGuide}
+                style={{
+                  transform: `translate3d(${ticksToPx(fileDropState.tick, ui.pxPerBeat)}px, 0, 0)`,
+                }}
+                data-testid="file-drop-guide"
+              />
+            )}
             <div
               ref={playheadRef}
               className={styles.playhead}

@@ -1,4 +1,4 @@
-import { Gauge, Play, RotateCcw, Square } from 'lucide-react'
+import { Gauge, Mic, Play, RefreshCw, RotateCcw, Square, Zap } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   clampManualLatencyOffsetMs,
@@ -7,6 +7,7 @@ import {
 } from '../../audio/wavCodec.ts'
 import { computeTapCalibrationOffsetMs } from '../../storage/audioCalibrationStore.ts'
 import { useStudioSession } from '../../state/studioSessionContext.ts'
+import type { InputChannelMode } from '../../types/studio.ts'
 import { ModalFrame } from './ModalFrame.tsx'
 import styles from './LatencyCalibrationModal.module.css'
 
@@ -15,13 +16,71 @@ interface LatencyCalibrationModalProps {
   readonly onClose: () => void
 }
 
+interface AudioInputOption {
+  readonly deviceId: string
+  readonly label: string
+}
+
 const CALIBRATION_BEATS = 4
 const CALIBRATION_BEAT_MS = 500 // 120 BPM
+
+const INPUT_CHANNEL_OPTIONS: readonly {
+  readonly mode: InputChannelMode
+  readonly label: string
+}[] = [
+  { mode: 'auto-mono', label: '両耳モノラル (L+R)' },
+  { mode: 'ch1', label: 'Ch 1 (左のみ)' },
+  { mode: 'ch2', label: 'Ch 2 (右のみ)' },
+]
+
+const LATENCY_PRESETS: readonly {
+  readonly ms: number
+  readonly label: string
+}[] = [
+  { ms: 0, label: '0ms' },
+  { ms: 15, label: 'USB IF (+15ms)' },
+  { ms: 35, label: 'PC 内蔵 (+35ms)' },
+  { ms: 180, label: 'Bluetooth (+180ms)' },
+]
+
+async function listAudioInputDevices(): Promise<readonly AudioInputOption[]> {
+  const mediaDevices = globalThis.navigator?.mediaDevices
+  if (!mediaDevices || typeof mediaDevices.enumerateDevices !== 'function') {
+    return []
+  }
+  try {
+    const devices = await mediaDevices.enumerateDevices()
+    const audioInputs: AudioInputOption[] = []
+    const seen = new Set<string>()
+    let unnamedIdx = 1
+    for (const device of devices) {
+      if (device.kind !== 'audioinput') {
+        continue
+      }
+      const id = device.deviceId?.trim() ?? ''
+      if (!id || id === 'default' || seen.has(id)) {
+        continue
+      }
+      seen.add(id)
+      const label = device.label?.trim() || `入力デバイス ${unnamedIdx++}`
+      audioInputs.push({ deviceId: id, label })
+    }
+    return audioInputs
+  } catch {
+    return []
+  }
+}
 
 export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationModalProps) {
   const {
     manualLatencyOffsetMs,
     setManualLatencyOffsetMs,
+    inputChannelMode,
+    setInputChannelMode,
+    inputDeviceId,
+    setInputDeviceId,
+    lowLatencyMonitorMode,
+    setLowLatencyMonitorMode,
     getEstimatedRoundTripLatencyMs,
     playCalibrationClick,
     resumeAudio,
@@ -30,6 +89,8 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
   const [estimatedMs, setEstimatedMs] = useState<number>(() =>
     getEstimatedRoundTripLatencyMs(),
   )
+  const [inputDevices, setInputDevices] = useState<readonly AudioInputOption[]>([])
+  const [devicesLoading, setDevicesLoading] = useState(false)
   const [draftValue, setDraftValue] = useState<string | null>(null)
   const [testRunning, setTestRunning] = useState(false)
   const [currentBeat, setCurrentBeat] = useState<number>(0)
@@ -48,12 +109,27 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
     testActiveRef.current = false
   }, [])
 
+  const refreshInputDevices = useCallback(async () => {
+    setDevicesLoading(true)
+    try {
+      const list = await listAudioInputDevices()
+      setInputDevices(list)
+    } finally {
+      setDevicesLoading(false)
+    }
+  }, [])
+
   useEffect(() => {
     if (!open) {
       clearTestTimers()
       return
     }
     let active = true
+    void listAudioInputDevices().then((list) => {
+      if (active) {
+        setInputDevices(list)
+      }
+    })
     void resumeAudio().then(() => {
       if (active) {
         setEstimatedMs(getEstimatedRoundTripLatencyMs())
@@ -175,6 +251,9 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
       ? Math.round(tapDeltas.reduce((sum, v) => sum + v, 0) / tapDeltas.length)
       : null
 
+  const hasSavedDeviceInList =
+    inputDeviceId === '' || inputDevices.some((item) => item.deviceId === inputDeviceId)
+
   const commitDraft = (raw: string) => {
     setDraftValue(null)
     const parsed = Number(raw)
@@ -185,7 +264,7 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
   }
 
   return (
-    <ModalFrame open={open} title="録音レイテンシ補正・キャリブレーション" onClose={onClose}>
+    <ModalFrame open={open} title="入力・レイテンシ設定" onClose={onClose}>
       <div className={styles.container}>
         <div className={styles.statsRow}>
           <div className={styles.statCard}>
@@ -199,6 +278,101 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
             <span className={`${styles.statValue} tabular-nums`}>
               {totalEstimatedMs >= 0 ? `+${totalEstimatedMs.toFixed(1)}` : totalEstimatedMs.toFixed(1)} ms
             </span>
+          </div>
+        </div>
+
+        <div className={styles.section}>
+          <div className={styles.sectionHeader}>
+            <label htmlFor="audio-input-device-select" className={styles.sectionLabel}>
+              <Mic size={14} aria-hidden="true" />
+              <span>オーディオ入力デバイス ＆ チャンネル</span>
+            </label>
+            <button
+              type="button"
+              className={styles.resetBtn}
+              onClick={() => void refreshInputDevices()}
+              disabled={devicesLoading}
+              aria-label="入力デバイス一覧を更新"
+              data-testid="refresh-audio-devices-btn"
+            >
+              <RefreshCw size={13} aria-hidden="true" />
+              <span>{devicesLoading ? '更新中…' : '更新'}</span>
+            </button>
+          </div>
+
+          <select
+            id="audio-input-device-select"
+            value={inputDeviceId}
+            onChange={(e) => setInputDeviceId(e.target.value)}
+            className={styles.deviceSelect}
+            aria-label="オーディオ入力デバイス"
+            data-testid="audio-input-device-select"
+          >
+            <option value="">OS 既定の入力デバイス</option>
+            {!hasSavedDeviceInList && (
+              <option value={inputDeviceId}>保存済みデバイス（未接続）</option>
+            )}
+            {inputDevices.map((device) => (
+              <option key={device.deviceId} value={device.deviceId}>
+                {device.label}
+              </option>
+            ))}
+          </select>
+
+          <div
+            className={styles.channelGroup}
+            role="radiogroup"
+            aria-label="入力チャンネルモード"
+          >
+            {INPUT_CHANNEL_OPTIONS.map((opt) => {
+              const selected = inputChannelMode === opt.mode
+              return (
+                <button
+                  key={opt.mode}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  className={`${styles.channelBtn} ${selected ? styles.channelBtnActive : ''}`}
+                  onClick={() => setInputChannelMode(opt.mode)}
+                  data-testid={`input-channel-mode-${opt.mode}`}
+                >
+                  {opt.label}
+                </button>
+              )
+            })}
+          </div>
+          <p className={styles.hint}>
+            ギター／マイクを 1 本だけ接続したオーディオ IF でも、両耳（L/R 均等）からモニター・録音されます。
+          </p>
+        </div>
+
+        <div className={styles.section}>
+          <div className={styles.switchRow}>
+            <div className={styles.switchText}>
+              <span className={styles.sectionLabel}>
+                <Zap size={14} aria-hidden="true" />
+                <span>超低遅延モニターモード</span>
+              </span>
+              <span className={styles.hint}>
+                モニター中はマスター 6ms ルックアヘッド＆オーバーサンプリングを回避して遅延を最小化します。
+              </span>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={lowLatencyMonitorMode}
+              aria-label="超低遅延モニターモード（6ms ルックアヘッド回避）"
+              className={`${styles.switchBtn} ${
+                lowLatencyMonitorMode ? styles.switchBtnOn : ''
+              }`}
+              onClick={() => setLowLatencyMonitorMode(!lowLatencyMonitorMode)}
+              data-testid="low-latency-monitor-toggle"
+            >
+              <span className={styles.switchThumb} aria-hidden="true" />
+              <span className={styles.switchStateText}>
+                {lowLatencyMonitorMode ? 'ON' : 'OFF'}
+              </span>
+            </button>
           </div>
         </div>
 
@@ -220,6 +394,27 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
               <RotateCcw size={14} aria-hidden="true" />
               <span>0ms</span>
             </button>
+          </div>
+
+          <div className={styles.presetRow} role="group" aria-label="録音ズレ補正プリセット">
+            {LATENCY_PRESETS.map((preset) => {
+              const active = manualLatencyOffsetMs === preset.ms
+              return (
+                <button
+                  key={preset.ms}
+                  type="button"
+                  className={`${styles.presetBtn} ${active ? styles.presetBtnActive : ''}`}
+                  onClick={() => {
+                    setDraftValue(null)
+                    setManualLatencyOffsetMs(preset.ms)
+                  }}
+                  aria-pressed={active}
+                  data-testid={`latency-preset-${preset.ms}`}
+                >
+                  {preset.label}
+                </button>
+              )
+            })}
           </div>
 
           <div className={styles.controlRow}>
@@ -341,6 +536,10 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
             </div>
           )}
         </div>
+
+        <p className={styles.monitorTip} data-testid="latency-wired-tip">
+          有線ヘッドホン推奨（Bluetooth は構造上 100ms 以上遅延します）。オーディオ IF 本体の Direct Monitor を使う場合はトラックの 🎧 モニターを OFF にしてください。
+        </p>
       </div>
     </ModalFrame>
   )

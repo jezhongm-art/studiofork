@@ -114,7 +114,11 @@ export interface ProjectsContextValue {
   ) => void
   readonly commitRecordingAndFlush: (
     projectId: string,
-    entries: readonly { readonly trackId: string; readonly clip: Clip }[],
+    entries: readonly {
+      readonly trackId: string
+      readonly clip: Clip
+      readonly newTrackIfMissing?: Track
+    }[],
   ) => Promise<{
     readonly ok: boolean
     readonly errorCode?: 'quota' | 'security' | 'readonly' | 'unknown'

@@ -5,6 +5,11 @@ import type {
   PrepareMicOptions,
   StopRecordingOptions,
 } from '../types/studio.ts'
+import {
+  buildAudioCaptureConstraints,
+  createMonoInputMixer,
+  type MonoInputMixerHandle,
+} from './monoInputMixer.ts'
 import { DEFAULT_PEAK_BINS } from './peaks.ts'
 import {
   computeLatencyCompensation,
@@ -117,6 +122,7 @@ export function createMicRecorder({
   let stream: MediaStream | null = null
   let ownsStream = false
   let sourceNode: MediaStreamAudioSourceNode | null = null
+  let monoMixer: MonoInputMixerHandle | null = null
   let workletNode: AudioWorkletNode | null = null
   let silentGainNode: GainNode | null = null
   let activeCtx: AudioContext | null = null
@@ -150,6 +156,10 @@ export function createMicRecorder({
         // ignore
       }
       workletNode = null
+    }
+    if (monoMixer) {
+      monoMixer.disconnect()
+      monoMixer = null
     }
     if (sourceNode) {
       try {
@@ -270,13 +280,9 @@ export function createMicRecorder({
         acquiredOwnership = false
       } else {
         try {
-          // Raw recording constraints: no browser voice processing DSP
+          // Raw recording constraints: no browser voice processing DSP, minimum latency, optional device
           acquiredStream = await globalThis.navigator.mediaDevices.getUserMedia({
-            audio: {
-              echoCancellation: false,
-              noiseSuppression: false,
-              autoGainControl: false,
-            },
+            audio: buildAudioCaptureConstraints(options?.inputDeviceId),
           })
           acquiredOwnership = true
         } catch (error) {
@@ -322,6 +328,11 @@ export function createMicRecorder({
 
       try {
         const nextSource = ctx.createMediaStreamSource(acquiredStream)
+        const nextMonoMixer = createMonoInputMixer(
+          ctx,
+          nextSource,
+          options?.inputChannelMode ?? 'auto-mono',
+        )
         const nextWorklet = new AudioWorkletNode(ctx, WORKLET_PROCESSOR_NAME, {
           numberOfInputs: 1,
           numberOfOutputs: 1,
@@ -332,7 +343,7 @@ export function createMicRecorder({
         nextSilentGain.gain.value = 0
 
         nextWorklet.port.onmessage = (event) => handleWorkletMessage(myGen, event)
-        nextSource.connect(nextWorklet)
+        nextMonoMixer.monoBus.connect(nextWorklet)
         nextWorklet.connect(nextSilentGain)
         nextSilentGain.connect(ctx.destination)
 
@@ -340,6 +351,7 @@ export function createMicRecorder({
         ownsStream = acquiredOwnership
         activeCtx = ctx
         sourceNode = nextSource
+        monoMixer = nextMonoMixer
         workletNode = nextWorklet
         silentGainNode = nextSilentGain
         sampleRate = ctx.sampleRate || 48000

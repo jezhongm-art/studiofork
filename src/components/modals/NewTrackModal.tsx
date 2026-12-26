@@ -1,5 +1,6 @@
-import { AudioWaveform, Drum, Loader2, Music2, Plus, Sparkles, Wand2 } from 'lucide-react'
-import { useId, useState, type FormEvent } from 'react'
+import { AudioWaveform, Drum, Loader2, Music2, Plus, Sparkles, Upload, Wand2 } from 'lucide-react'
+import { useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
+import { AUDIO_FILE_INPUT_ACCEPT } from '../../audio/audioFileImport.ts'
 import { requestSongstarter, type SongstarterResult } from '../../cloud/cloudClient.ts'
 import { SONGSTARTER_GENRES, SONGSTARTER_MOODS } from '../../domain/aiSongstarter.ts'
 import { clampBpm, MAX_BPM, MIN_BPM } from '../../domain/timebase.ts'
@@ -18,6 +19,10 @@ interface NewTrackModalProps {
   readonly defaultFolderName?: string
   readonly onClose: () => void
   readonly onCreateTrack: (kind: TrackKind, name: string, folderName?: string) => void
+  readonly onImportAudioFiles?: (
+    files: readonly File[],
+    preferredTrackName?: string,
+  ) => Promise<void> | void
   readonly onSongstarterResult?: (
     result: SongstarterResult,
     mode: SongstarterApplyMode,
@@ -42,6 +47,7 @@ function NewTrackModalContent({
   defaultFolderName,
   onClose,
   onCreateTrack,
+  onImportAudioFiles,
   onSongstarterResult,
 }: {
   readonly initialTab: NewTrackModalTab
@@ -50,6 +56,10 @@ function NewTrackModalContent({
   readonly defaultFolderName?: string
   readonly onClose: () => void
   readonly onCreateTrack: (kind: TrackKind, name: string, folderName?: string) => void
+  readonly onImportAudioFiles?: (
+    files: readonly File[],
+    preferredTrackName?: string,
+  ) => Promise<void> | void
   readonly onSongstarterResult?: (
     result: SongstarterResult,
     mode: SongstarterApplyMode,
@@ -61,6 +71,8 @@ function NewTrackModalContent({
   const [trackKind, setTrackKind] = useState<TrackKind>('audio')
   const [trackName, setTrackName] = useState('')
   const [selectedFolder, setSelectedFolder] = useState<string>(defaultFolderName ?? '')
+  const [isImportingAudio, setIsImportingAudio] = useState(false)
+  const audioFileInputRef = useRef<HTMLInputElement>(null)
 
   const [prompt, setPrompt] = useState('')
   const [genre, setGenre] = useState<string>(SONGSTARTER_GENRES[0])
@@ -78,6 +90,21 @@ function NewTrackModalContent({
     event.preventDefault()
     onCreateTrack(trackKind, trackName.trim(), selectedFolder || undefined)
     onClose()
+  }
+
+  const handleAudioFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files ?? [])
+    event.target.value = ''
+    if (files.length === 0 || !onImportAudioFiles || isImportingAudio) {
+      return
+    }
+    setIsImportingAudio(true)
+    try {
+      await onImportAudioFiles(files, trackName.trim() || undefined)
+      onClose()
+    } finally {
+      setIsImportingAudio(false)
+    }
   }
 
   const runSongstarter = async (mode: SongstarterApplyMode) => {
@@ -206,6 +233,41 @@ function NewTrackModalContent({
                 ))}
               </select>
             </label>
+          )}
+
+          {allowAddTracks && trackKind === 'audio' && onImportAudioFiles && (
+            <div className={styles.importBox}>
+              <input
+                ref={audioFileInputRef}
+                type="file"
+                accept={AUDIO_FILE_INPUT_ACCEPT}
+                multiple
+                className={styles.srOnly}
+                onChange={(e) => void handleAudioFileChange(e)}
+                data-testid="new-track-import-audio-input"
+              />
+              <button
+                type="button"
+                className={styles.importBtn}
+                disabled={isImportingAudio}
+                onClick={() => audioFileInputRef.current?.click()}
+                data-testid="new-track-import-audio-btn"
+              >
+                {isImportingAudio ? (
+                  <Loader2 size={15} aria-hidden="true" />
+                ) : (
+                  <Upload size={15} aria-hidden="true" />
+                )}
+                <span>
+                  {isImportingAudio
+                    ? '音声ファイルを読み込み中…'
+                    : 'WAV / 音声ファイルを読み込んで追加'}
+                </span>
+              </button>
+              <p className={styles.note}>
+                WAV / MP3 / M4A / OGG 対応（最大 20MB・180秒 / タイムラインへ直接ドロップも可）
+              </p>
+            </div>
           )}
 
           <div className={styles.actions}>
@@ -367,6 +429,7 @@ export function NewTrackModal({
   defaultFolderName,
   onClose,
   onCreateTrack,
+  onImportAudioFiles,
   onSongstarterResult,
 }: NewTrackModalProps) {
   return (
@@ -379,6 +442,7 @@ export function NewTrackModal({
           defaultFolderName={defaultFolderName}
           onClose={onClose}
           onCreateTrack={onCreateTrack}
+          onImportAudioFiles={onImportAudioFiles}
           onSongstarterResult={onSongstarterResult}
         />
       )}

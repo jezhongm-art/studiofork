@@ -162,6 +162,10 @@ function buildTrackChain(
     namNodeHandle,
     customCabinetIrBuffer,
   })
+  // Match live webAudioEngine fxInput: explicit 2-ch speaker upmix avoids -3dB StereoPanner mono pan-law mismatch
+  fxChain.branchGain.channelCount = 2
+  fxChain.branchGain.channelCountMode = 'explicit'
+  fxChain.branchGain.channelInterpretation = 'speakers'
   autoGain.connect(gain)
   gain.connect(panner)
   panner.connect(masterGain)
