@@ -317,11 +317,14 @@ export interface ProjectMasteringSettings {
   readonly analysis?: MasteringAnalysis
 }
 
+export type ProjectSyncMode = 'cloud' | 'local'
+
 export interface Project {
   readonly id: string
   readonly title: string
   readonly bandId?: string
   readonly folderName?: string
+  readonly syncMode?: ProjectSyncMode
   readonly bpm: number // 40 .. 240
   readonly timeSignature: TimeSignature
   readonly loop: LoopRange
@@ -461,6 +464,7 @@ export interface StopRecordingOptions {
   readonly bpm: number
   readonly assetId?: string
   readonly manualOffsetMs?: number
+  readonly autoTrimSilence?: boolean
 }
 
 export interface MicRecordingResult {
@@ -472,6 +476,7 @@ export interface MicRecordingResult {
   readonly sampleRate: number
   readonly byteLength: number
   readonly trimmedSamples: number
+  readonly trimmedLeadingSec?: number
   readonly limitReached: boolean
 }
 

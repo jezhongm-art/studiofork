@@ -7,6 +7,7 @@ import type {
   Project,
   ProjectMasteringSettings,
   ProjectStoreLoadResult,
+  ProjectSyncMode,
   Tick,
   TimeSignature,
   Track,
@@ -303,6 +304,12 @@ export type ProjectAction =
       readonly projectId: string
       readonly folderName: string | undefined
       readonly bandId?: string | undefined
+      readonly now: number
+    }
+  | {
+      readonly type: 'SET_PROJECT_SYNC_MODE'
+      readonly projectId: string
+      readonly syncMode: ProjectSyncMode
       readonly now: number
     }
   | {
@@ -986,6 +993,20 @@ export function projectReducer(
           ...rest,
           ...(nextBandId ? { bandId: nextBandId } : {}),
           ...(nextFolder ? { folderName: nextFolder } : {}),
+        }
+      })
+    }
+
+    case 'SET_PROJECT_SYNC_MODE': {
+      const nextMode: ProjectSyncMode = action.syncMode === 'local' ? 'local' : 'cloud'
+      return updateProject(state, action.projectId, action.now, (project) => {
+        const currentMode: ProjectSyncMode = project.syncMode === 'local' ? 'local' : 'cloud'
+        if (currentMode === nextMode && project.syncMode === nextMode) {
+          return project
+        }
+        return {
+          ...project,
+          syncMode: nextMode,
         }
       })
     }

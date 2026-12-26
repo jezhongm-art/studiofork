@@ -113,6 +113,146 @@ export async function encodeStereoMp3(
   return new Blob(chunks, { type: 'audio/mpeg' })
 }
 
+function readFourCc(view: DataView, offset: number): string {
+  return String.fromCharCode(
+    view.getUint8(offset),
+    view.getUint8(offset + 1),
+    view.getUint8(offset + 2),
+    view.getUint8(offset + 3),
+  )
+}
+
+function isLikelyMp3Bytes(bytes: Uint8Array): boolean {
+  if (bytes.byteLength >= 3 && bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) {
+    return true // ID3 header
+  }
+  if (bytes.byteLength >= 2 && bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0) {
+    return true // MPEG audio frame sync
+  }
+  return false
+}
+
+/**
+ * Compress a 16-bit PCM RIFF/WAVE Blob directly into mono MP3 (96 or 128 kbps)
+ * without AudioContext using dynamically imported @breezystack/lamejs.
+ * Existing MP3 Blobs are returned untouched.
+ */
+export async function encodeMonoMp3FromWavBlob(
+  wavBlob: Blob,
+  kbps: 96 | 128,
+): Promise<{ readonly blob: Blob; readonly byteLength: number }> {
+  const lowerType = wavBlob.type.toLowerCase()
+  if (lowerType.includes('mpeg') || lowerType.includes('mp3')) {
+    return { blob: wavBlob, byteLength: wavBlob.size }
+  }
+
+  const buffer = await wavBlob.arrayBuffer()
+  const bytes = new Uint8Array(buffer)
+  if (bytes.byteLength < 12) {
+    if (isLikelyMp3Bytes(bytes)) {
+      return { blob: wavBlob, byteLength: wavBlob.size }
+    }
+    throw new Error('Invalid WAV blob: too short')
+  }
+
+  const view = new DataView(buffer)
+  if (readFourCc(view, 0) !== 'RIFF' || readFourCc(view, 8) !== 'WAVE') {
+    if (isLikelyMp3Bytes(bytes)) {
+      const mp3Blob =
+        lowerType === 'audio/mpeg' ? wavBlob : new Blob([buffer], { type: 'audio/mpeg' })
+      return { blob: mp3Blob, byteLength: mp3Blob.size }
+    }
+    throw new Error('Unsupported audio format: expected RIFF/WAVE')
+  }
+
+  let audioFormat = 0
+  let numChannels = 0
+  let sampleRate = 0
+  let bitsPerSample = 0
+  let dataOffset = -1
+  let dataByteLength = 0
+
+  let cursor = 12
+  while (cursor + 8 <= view.byteLength) {
+    const chunkId = readFourCc(view, cursor)
+    const chunkSize = view.getUint32(cursor + 4, true)
+    const chunkDataStart = cursor + 8
+    if (chunkId === 'fmt ' && chunkDataStart + 16 <= view.byteLength) {
+      audioFormat = view.getUint16(chunkDataStart, true)
+      numChannels = view.getUint16(chunkDataStart + 2, true)
+      sampleRate = view.getUint32(chunkDataStart + 4, true)
+      bitsPerSample = view.getUint16(chunkDataStart + 14, true)
+    } else if (chunkId === 'data') {
+      dataOffset = chunkDataStart
+      dataByteLength = Math.min(chunkSize, Math.max(0, view.byteLength - chunkDataStart))
+      break
+    }
+    const nextCursor = chunkDataStart + chunkSize + (chunkSize % 2)
+    if (nextCursor <= cursor) {
+      break
+    }
+    cursor = nextCursor
+  }
+
+  if (
+    audioFormat !== 1 ||
+    bitsPerSample !== 16 ||
+    numChannels < 1 ||
+    sampleRate < 8000 ||
+    dataOffset < 12 ||
+    dataByteLength < 2
+  ) {
+    throw new Error('Unsupported WAV header: expected 16-bit PCM')
+  }
+
+  const bytesPerFrame = numChannels * 2
+  const frameCount = Math.floor(dataByteLength / bytesPerFrame)
+  if (frameCount <= 0) {
+    throw new Error('WAV contains no PCM frames')
+  }
+
+  const monoPcm = new Int16Array(new ArrayBuffer(frameCount * 2))
+  if (numChannels === 1) {
+    for (let i = 0; i < frameCount; i++) {
+      monoPcm[i] = view.getInt16(dataOffset + i * 2, true)
+    }
+  } else {
+    for (let i = 0; i < frameCount; i++) {
+      let sum = 0
+      const frameBase = dataOffset + i * bytesPerFrame
+      for (let ch = 0; ch < numChannels; ch++) {
+        sum += view.getInt16(frameBase + ch * 2, true)
+      }
+      monoPcm[i] = Math.round(sum / numChannels)
+    }
+  }
+
+  const { Mp3Encoder } = await import('@breezystack/lamejs')
+  const encoder = new Mp3Encoder(1, sampleRate, kbps)
+  const chunks: Uint8Array<ArrayBuffer>[] = []
+
+  for (let offset = 0; offset < frameCount; offset += MP3_CHUNK_SAMPLES) {
+    const end = Math.min(frameCount, offset + MP3_CHUNK_SAMPLES)
+    const mp3Buf = encoder.encodeBuffer(monoPcm.subarray(offset, end))
+    if (mp3Buf.length > 0) {
+      chunks.push(copyToOwnedUint8Array(mp3Buf))
+    }
+    if (end < frameCount) {
+      await new Promise<void>((resolve) => {
+        globalThis.setTimeout(resolve, 0)
+      })
+    }
+  }
+
+  const tail = encoder.flush()
+  if (tail.length > 0) {
+    chunks.push(copyToOwnedUint8Array(tail))
+  }
+
+  const blob = new Blob(chunks, { type: 'audio/mpeg' })
+  return { blob, byteLength: blob.size }
+}
+
 function sanitizeFilenameSegment(raw: string, maxLen: number): string {
   let cleaned = ''
   for (let i = 0; i < raw.length; i++) {

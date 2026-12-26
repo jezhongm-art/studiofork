@@ -9,6 +9,7 @@ import type {
   Project,
   ProjectMasteringSettings,
   ProjectStoreLoadResult,
+  ProjectSyncMode,
   Tick,
   TimeSignature,
   Track,
@@ -44,6 +45,12 @@ export interface ProjectsContextValue {
     bandId: string | undefined,
     folderName: string | undefined,
   ) => void
+  readonly setProjectSyncMode: (projectId: string, mode: ProjectSyncMode) => void
+  readonly importArchivedProject: (project: Project) => void
+  readonly flushNow: () => Promise<{
+    readonly ok: boolean
+    readonly errorCode?: 'quota' | 'security' | 'readonly' | 'unknown'
+  }>
   readonly renameProject: (projectId: string, title: string) => void
   readonly addTrack: (projectId: string, kind: TrackKind, name?: string) => Track | null
   readonly deleteTrack: (projectId: string, trackId: string) => void

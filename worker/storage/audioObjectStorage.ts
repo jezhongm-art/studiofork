@@ -1,12 +1,32 @@
+import {
+  CLOUD_GC_GRACE_MS,
+  computeUserStorageLimitBytes,
+  extractReferencedRecAssetIdsFromPayloadJson,
+  isD1ShardBackend,
+  MAX_SINGLE_DB_BYTES,
+  MAX_USER_STORAGE_CAP_BYTES,
+  R2_STORAGE_LIMIT_HINT_BYTES,
+  selectBestD1Shard,
+  type D1ShardBackend,
+  type StorageBackend,
+} from '../../src/domain/storageQuota.ts'
 import type { Env } from '../env.ts'
+
+export {
+  CLOUD_GC_GRACE_MS,
+  computeUserStorageLimitBytes,
+  isD1ShardBackend,
+  MAX_SINGLE_DB_BYTES,
+  selectBestD1Shard,
+  type D1ShardBackend,
+  type StorageBackend,
+}
 
 export const MAX_CHUNK_BYTES = 524_288 as const // 512 KiB
 export const MAX_CHUNKS_PER_ASSET = 40 as const
 export const MAX_ASSET_BYTES = MAX_CHUNK_BYTES * MAX_CHUNKS_PER_ASSET // 20 MiB
-export const MAX_USER_STORAGE_BYTES = 100 * 1024 * 1024 // 100 MiB
-export const MAX_TOTAL_DB_BYTES = 380 * 1024 * 1024 // 380 MiB (safe ceiling for 500 MB D1 Free)
-
-export type StorageBackend = 'd1' | 'r2'
+export const MAX_USER_STORAGE_BYTES = computeUserStorageLimitBytes(1) // 200 MiB (scales with shards)
+export const MAX_TOTAL_DB_BYTES = MAX_SINGLE_DB_BYTES // 380 MiB per D1 shard
 
 export interface AudioAssetRow {
   readonly asset_id: string
@@ -27,8 +47,120 @@ export interface StorageOpError {
   readonly error: string
 }
 
+export interface BoundD1Shard {
+  readonly backend: D1ShardBackend
+  readonly db: D1Database
+}
+
+export interface StorageShardUsage {
+  readonly backend: StorageBackend
+  readonly usedBytes: number
+  readonly limitBytes: number
+}
+
+export interface ProjectStorageUsage {
+  readonly projectId: string
+  readonly title: string
+  readonly assetCount: number
+  readonly bytes: number
+}
+
+export interface ExternalProviderInfo {
+  readonly id: 'google-drive-byos'
+  readonly status: 'planned'
+  readonly label: string
+}
+
+export interface CloudStorageUsageReport {
+  readonly activeShards: readonly StorageShardUsage[]
+  readonly totalUsedBytes: number
+  readonly totalLimitBytes: number
+  readonly userUsedBytes: number
+  readonly userLimitBytes: number
+  readonly projectUsage: readonly ProjectStorageUsage[]
+  readonly orphanCount: number
+  readonly orphanBytes: number
+  readonly externalProviders: readonly ExternalProviderInfo[]
+}
+
+export interface CloudStorageGcReport {
+  readonly ok: true
+  readonly deletedAssets: number
+  readonly freedBytes: number
+}
+
+export interface RunCloudStorageGcOptions {
+  readonly forceImmediate?: boolean
+  readonly graceMs?: number
+  readonly candidateAssetIds?: ReadonlySet<string>
+  readonly now?: number
+}
+
+const EXTERNAL_PROVIDERS: readonly ExternalProviderInfo[] = [
+  {
+    id: 'google-drive-byos',
+    status: 'planned',
+    label: 'Google Drive (15 GB / 将来拡張)',
+  },
+] as const
+
+export function getBoundD1Shards(env: Env): readonly BoundD1Shard[] {
+  const shards: BoundD1Shard[] = [{ backend: 'd1', db: env.DB }]
+  const optionalPairs: readonly (readonly [D1ShardBackend, D1Database | undefined])[] = [
+    ['d1:shard_1', env.DB_AUDIO_1],
+    ['d1:shard_2', env.DB_AUDIO_2],
+    ['d1:shard_3', env.DB_AUDIO_3],
+    ['d1:shard_4', env.DB_AUDIO_4],
+    ['d1:shard_5', env.DB_AUDIO_5],
+    ['d1:shard_6', env.DB_AUDIO_6],
+    ['d1:shard_7', env.DB_AUDIO_7],
+    ['d1:shard_8', env.DB_AUDIO_8],
+    ['d1:shard_9', env.DB_AUDIO_9],
+  ]
+  for (const [backend, db] of optionalPairs) {
+    if (db) {
+      shards.push({ backend, db })
+    }
+  }
+  return shards
+}
+
+export function resolveD1ShardDb(env: Env, backend: string): D1Database | null {
+  switch (backend) {
+    case 'd1':
+      return env.DB
+    case 'd1:shard_1':
+      return env.DB_AUDIO_1 ?? null
+    case 'd1:shard_2':
+      return env.DB_AUDIO_2 ?? null
+    case 'd1:shard_3':
+      return env.DB_AUDIO_3 ?? null
+    case 'd1:shard_4':
+      return env.DB_AUDIO_4 ?? null
+    case 'd1:shard_5':
+      return env.DB_AUDIO_5 ?? null
+    case 'd1:shard_6':
+      return env.DB_AUDIO_6 ?? null
+    case 'd1:shard_7':
+      return env.DB_AUDIO_7 ?? null
+    case 'd1:shard_8':
+      return env.DB_AUDIO_8 ?? null
+    case 'd1:shard_9':
+      return env.DB_AUDIO_9 ?? null
+    default:
+      return null
+  }
+}
+
 export function getStorageBackend(env: Env): StorageBackend {
   return env.AUDIO_BUCKET ? 'r2' : 'd1'
+}
+
+function getEffectiveUserLimitBytes(env: Env): number {
+  if (env.AUDIO_BUCKET) {
+    return MAX_USER_STORAGE_CAP_BYTES
+  }
+  return computeUserStorageLimitBytes(getBoundD1Shards(env).length)
 }
 
 function r2ChunkKey(assetId: string, chunkIndex: number): string {
@@ -51,6 +183,26 @@ function toUint8Array(data: unknown): Uint8Array {
   return new Uint8Array(0)
 }
 
+async function getUsageByBackendMap(
+  env: Env,
+  excludeAssetId?: string,
+): Promise<Map<string, number>> {
+  const query = excludeAssetId
+    ? env.DB.prepare(
+        'SELECT storage_backend, COALESCE(SUM(byte_length), 0) AS total FROM audio_assets WHERE asset_id != ? GROUP BY storage_backend',
+      ).bind(excludeAssetId)
+    : env.DB.prepare(
+        'SELECT storage_backend, COALESCE(SUM(byte_length), 0) AS total FROM audio_assets GROUP BY storage_backend',
+      )
+
+  const { results } = await query.all<{ storage_backend: string; total: number }>()
+  const usage = new Map<string, number>()
+  for (const row of results ?? []) {
+    usage.set(row.storage_backend, Number(row.total ?? 0))
+  }
+  return usage
+}
+
 async function checkQuotaForAddition(
   env: Env,
   userId: string,
@@ -66,6 +218,7 @@ async function checkQuotaForAddition(
     }
   }
 
+  const userLimitBytes = getEffectiveUserLimitBytes(env)
   const userSumRow = await env.DB.prepare(
     'SELECT COALESCE(SUM(byte_length), 0) AS total FROM audio_assets WHERE owner_id = ? AND asset_id != ?',
   )
@@ -73,27 +226,28 @@ async function checkQuotaForAddition(
     .first<{ total: number }>()
 
   const currentUserBytes = Number(userSumRow?.total ?? 0)
-  if (currentUserBytes + incomingBytes > MAX_USER_STORAGE_BYTES) {
+  if (currentUserBytes + incomingBytes > userLimitBytes) {
+    const limitMiB = Math.round(userLimitBytes / (1024 * 1024))
     return {
       ok: false,
       status: 507,
-      error: 'ユーザーあたりのクラウド音声容量上限（100 MiB）を超えています。',
+      error: `ユーザーあたりのクラウド音声容量上限（${limitMiB} MiB）を超えています。`,
     }
   }
 
-  if (backend === 'd1') {
-    const totalSumRow = await env.DB.prepare(
-      "SELECT COALESCE(SUM(byte_length), 0) AS total FROM audio_assets WHERE storage_backend = 'd1' AND asset_id != ?",
+  if (isD1ShardBackend(backend)) {
+    const shardSumRow = await env.DB.prepare(
+      'SELECT COALESCE(SUM(byte_length), 0) AS total FROM audio_assets WHERE storage_backend = ? AND asset_id != ?',
     )
-      .bind(excludeAssetId)
+      .bind(backend, excludeAssetId)
       .first<{ total: number }>()
 
-    const currentDbBytes = Number(totalSumRow?.total ?? 0)
-    if (currentDbBytes + incomingBytes > MAX_TOTAL_DB_BYTES) {
+    const currentShardBytes = Number(shardSumRow?.total ?? 0)
+    if (currentShardBytes + incomingBytes > MAX_SINGLE_DB_BYTES) {
       return {
         ok: false,
         status: 507,
-        error: 'クラウドストレージ全体容量上限（380 MiB）に達しています。',
+        error: 'クラウドストレージ全体容量上限（380 MiB / シャード）に達しています。',
       }
     }
   }
@@ -119,15 +273,48 @@ export async function putAssetChunk(
     }
   }
 
-  const backend = getStorageBackend(env)
   const existing = await env.DB.prepare(
-    'SELECT owner_id, byte_length FROM audio_assets WHERE asset_id = ?',
+    'SELECT owner_id, byte_length, storage_backend FROM audio_assets WHERE asset_id = ?',
   )
     .bind(assetId)
-    .first<{ owner_id: string; byte_length: number }>()
+    .first<{ owner_id: string; byte_length: number; storage_backend: string }>()
 
   if (existing && existing.owner_id !== userId) {
     return { ok: false, status: 403, error: 'このアセットへの書き込み権限がありません。' }
+  }
+
+  let backend: StorageBackend
+  if (existing) {
+    if (existing.storage_backend === 'r2') {
+      if (!env.AUDIO_BUCKET) {
+        return { ok: false, status: 503, error: 'R2 ストレージが利用できません。' }
+      }
+      backend = 'r2'
+    } else if (isD1ShardBackend(existing.storage_backend)) {
+      if (!resolveD1ShardDb(env, existing.storage_backend)) {
+        return { ok: false, status: 503, error: '対象ストレージシャードが利用できません。' }
+      }
+      backend = existing.storage_backend
+    } else {
+      return { ok: false, status: 501, error: 'このストレージバックエンドは書き込み未対応です。' }
+    }
+  } else if (env.AUDIO_BUCKET) {
+    backend = 'r2'
+  } else {
+    const boundShards = getBoundD1Shards(env)
+    const usageByBackend = await getUsageByBackendMap(env, assetId)
+    const selected = selectBestD1Shard(
+      boundShards.map((shard) => ({
+        backend: shard.backend,
+        usedBytes: usageByBackend.get(shard.backend) ?? 0,
+      })),
+      data.byteLength,
+      MAX_SINGLE_DB_BYTES,
+    )
+    if (!selected.ok) {
+      return selected
+    }
+    backend = selected.backend
   }
 
   const quotaErr = await checkQuotaForAddition(
@@ -150,22 +337,32 @@ export async function putAssetChunk(
       .bind(assetId, userId, backend, Date.now())
       .run()
 
-    const verifyOwner = await env.DB.prepare(
-      'SELECT owner_id FROM audio_assets WHERE asset_id = ?',
+    const verifyRow = await env.DB.prepare(
+      'SELECT owner_id, storage_backend FROM audio_assets WHERE asset_id = ?',
     )
       .bind(assetId)
-      .first<{ owner_id: string }>()
-    if (!verifyOwner || verifyOwner.owner_id !== userId) {
+      .first<{ owner_id: string; storage_backend: string }>()
+    if (!verifyRow || verifyRow.owner_id !== userId) {
       return { ok: false, status: 403, error: 'このアセットへの書き込み権限がありません。' }
+    }
+    if (verifyRow.storage_backend === 'r2' && env.AUDIO_BUCKET) {
+      backend = 'r2'
+    } else if (isD1ShardBackend(verifyRow.storage_backend)) {
+      backend = verifyRow.storage_backend
     }
   }
 
   if (backend === 'r2' && env.AUDIO_BUCKET) {
     await env.AUDIO_BUCKET.put(r2ChunkKey(assetId, chunkIndex), data)
   } else {
-    await env.DB.prepare(
-      'INSERT OR REPLACE INTO audio_asset_chunks (asset_id, chunk_index, data) VALUES (?, ?, ?)',
-    )
+    const shardDb = resolveD1ShardDb(env, backend)
+    if (!shardDb) {
+      return { ok: false, status: 503, error: '対象ストレージシャードが利用できません。' }
+    }
+    await shardDb
+      .prepare(
+        'INSERT OR REPLACE INTO audio_asset_chunks (asset_id, chunk_index, data) VALUES (?, ?, ?)',
+      )
       .bind(assetId, chunkIndex, data)
       .run()
   }
@@ -220,8 +417,20 @@ export async function completeAssetUpload(
     return { ok: false, status: 403, error: 'このアセットを確定する権限がありません。' }
   }
 
-  const backend: StorageBackend =
-    existing.storage_backend === 'r2' && env.AUDIO_BUCKET ? 'r2' : 'd1'
+  let backend: StorageBackend
+  if (existing.storage_backend === 'r2') {
+    if (!env.AUDIO_BUCKET) {
+      return { ok: false, status: 503, error: 'R2 ストレージが利用できません。' }
+    }
+    backend = 'r2'
+  } else if (isD1ShardBackend(existing.storage_backend)) {
+    if (!resolveD1ShardDb(env, existing.storage_backend)) {
+      return { ok: false, status: 503, error: '対象ストレージシャードが利用できません。' }
+    }
+    backend = existing.storage_backend
+  } else {
+    return { ok: false, status: 501, error: 'このストレージバックエンドは確定未対応です。' }
+  }
 
   const quotaErr = await checkQuotaForAddition(env, userId, assetId, params.byteLength, backend)
   if (quotaErr) {
@@ -241,9 +450,14 @@ export async function completeAssetUpload(
       actualBytes += head.size
     }
   } else {
-    const stats = await env.DB.prepare(
-      'SELECT COUNT(*) AS cnt, COALESCE(SUM(LENGTH(data)), 0) AS total_bytes FROM audio_asset_chunks WHERE asset_id = ? AND chunk_index >= 0 AND chunk_index < ?',
-    )
+    const shardDb = resolveD1ShardDb(env, backend)
+    if (!shardDb) {
+      return { ok: false, status: 503, error: '対象ストレージシャードが利用できません。' }
+    }
+    const stats = await shardDb
+      .prepare(
+        'SELECT COUNT(*) AS cnt, COALESCE(SUM(LENGTH(data)), 0) AS total_bytes FROM audio_asset_chunks WHERE asset_id = ? AND chunk_index >= 0 AND chunk_index < ?',
+      )
       .bind(assetId, params.chunkCount)
       .first<{ cnt: number; total_bytes: number }>()
     actualCount = Number(stats?.cnt ?? 0)
@@ -289,6 +503,7 @@ export function createAssetReadStream(
 ): ReadableStream<Uint8Array> {
   let nextIndex = 0
   const useR2 = asset.storage_backend === 'r2' && Boolean(env.AUDIO_BUCKET)
+  const shardDb = useR2 ? null : resolveD1ShardDb(env, asset.storage_backend)
 
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
@@ -310,17 +525,241 @@ export function createAssetReadStream(
         return
       }
 
-      const row = await env.DB.prepare(
-        'SELECT data FROM audio_asset_chunks WHERE asset_id = ? AND chunk_index = ?',
-      )
+      if (!shardDb) {
+        controller.error(new Error(`Unavailable shard DB for backend ${asset.storage_backend}`))
+        return
+      }
+
+      const row = await shardDb
+        .prepare('SELECT data FROM audio_asset_chunks WHERE asset_id = ? AND chunk_index = ?')
         .bind(asset.asset_id, chunkIndex)
         .first<{ data: unknown }>()
 
       if (!row || row.data === null || row.data === undefined) {
-        controller.error(new Error(`Missing D1 chunk ${chunkIndex}`))
+        controller.error(new Error(`Missing D1 chunk ${chunkIndex} on ${asset.storage_backend}`))
         return
       }
       controller.enqueue(toUint8Array(row.data))
     },
   })
+}
+
+export async function deleteAssetAndChunks(
+  env: Env,
+  asset: Pick<AudioAssetRow, 'asset_id' | 'chunk_count' | 'storage_backend'>,
+): Promise<void> {
+  // Delete chunk payloads first so any transient shard failure leaves metadata intact for future GC retry
+  if (asset.storage_backend === 'r2' && env.AUDIO_BUCKET) {
+    if (asset.chunk_count > 0) {
+      const keys: string[] = []
+      for (let i = 0; i < asset.chunk_count; i += 1) {
+        keys.push(r2ChunkKey(asset.asset_id, i))
+      }
+      await env.AUDIO_BUCKET.delete(keys)
+    } else {
+      const listed = await env.AUDIO_BUCKET.list({ prefix: `chunks/${asset.asset_id}/` })
+      if (listed.objects.length > 0) {
+        await env.AUDIO_BUCKET.delete(listed.objects.map((o) => o.key))
+      }
+    }
+  } else if (isD1ShardBackend(asset.storage_backend)) {
+    const shardDb = resolveD1ShardDb(env, asset.storage_backend)
+    if (shardDb) {
+      await shardDb
+        .prepare('DELETE FROM audio_asset_chunks WHERE asset_id = ?')
+        .bind(asset.asset_id)
+        .run()
+    }
+  }
+
+  await env.DB.prepare('DELETE FROM audio_assets WHERE asset_id = ?')
+    .bind(asset.asset_id)
+    .run()
+}
+
+export async function getCloudStorageUsage(
+  env: Env,
+  userId: string,
+  now: number = Date.now(),
+): Promise<CloudStorageUsageReport> {
+  const usageByBackend = await getUsageByBackendMap(env)
+  const boundShards = getBoundD1Shards(env)
+
+  const activeShards: StorageShardUsage[] = env.AUDIO_BUCKET
+    ? [
+        {
+          backend: 'r2',
+          usedBytes: usageByBackend.get('r2') ?? 0,
+          limitBytes: R2_STORAGE_LIMIT_HINT_BYTES,
+        },
+        ...boundShards
+          .filter((shard) => (usageByBackend.get(shard.backend) ?? 0) > 0)
+          .map((shard) => ({
+            backend: shard.backend,
+            usedBytes: usageByBackend.get(shard.backend) ?? 0,
+            limitBytes: MAX_SINGLE_DB_BYTES,
+          })),
+      ]
+    : boundShards.map((shard) => ({
+        backend: shard.backend,
+        usedBytes: usageByBackend.get(shard.backend) ?? 0,
+        limitBytes: MAX_SINGLE_DB_BYTES,
+      }))
+
+  const totalUsedBytes = activeShards.reduce((sum, shard) => sum + shard.usedBytes, 0)
+  const totalLimitBytes = activeShards.reduce((sum, shard) => sum + shard.limitBytes, 0)
+  const userLimitBytes = getEffectiveUserLimitBytes(env)
+
+  const [{ results: allProjects }, { results: userAssets }] = await Promise.all([
+    env.DB.prepare(
+      'SELECT id, owner_id, title, payload_json FROM projects WHERE deleted_at IS NULL ORDER BY updated_at DESC',
+    ).all<{ id: string; owner_id: string; title: string; payload_json: string }>(),
+    env.DB.prepare(
+      'SELECT asset_id, byte_length, chunk_count, storage_backend, created_at FROM audio_assets WHERE owner_id = ?',
+    )
+      .bind(userId)
+      .all<Pick<AudioAssetRow, 'asset_id' | 'byte_length' | 'chunk_count' | 'storage_backend' | 'created_at'>>(),
+  ])
+
+  const globalReferencedIds = new Set<string>()
+  const ownedProjectRefs: {
+    readonly projectId: string
+    readonly title: string
+    readonly refIds: Set<string>
+  }[] = []
+
+  for (const proj of allProjects ?? []) {
+    const refIds = extractReferencedRecAssetIdsFromPayloadJson(proj.payload_json)
+    for (const id of refIds) {
+      globalReferencedIds.add(id)
+    }
+    if (proj.owner_id === userId) {
+      ownedProjectRefs.push({
+        projectId: proj.id,
+        title: proj.title,
+        refIds,
+      })
+    }
+  }
+
+  const assetByteMap = new Map<string, number>()
+  let userUsedBytes = 0
+  let orphanCount = 0
+  let orphanBytes = 0
+
+  for (const asset of userAssets ?? []) {
+    const bytes = Number(asset.byte_length ?? 0)
+    assetByteMap.set(asset.asset_id, bytes)
+    userUsedBytes += bytes
+    if (!globalReferencedIds.has(asset.asset_id) && now - asset.created_at >= CLOUD_GC_GRACE_MS) {
+      orphanCount += 1
+      orphanBytes += bytes
+    }
+  }
+
+  // Look up bytes for any referenced assets owned by collaborators in the user's projects
+  const missingRefIds = new Set<string>()
+  for (const proj of ownedProjectRefs) {
+    for (const id of proj.refIds) {
+      if (!assetByteMap.has(id)) {
+        missingRefIds.add(id)
+      }
+    }
+  }
+  if (missingRefIds.size > 0) {
+    const missingArr = Array.from(missingRefIds)
+    const BATCH_SIZE = 50
+    for (let i = 0; i < missingArr.length; i += BATCH_SIZE) {
+      const batch = missingArr.slice(i, i + BATCH_SIZE)
+      const placeholders = batch.map(() => '?').join(', ')
+      const { results: extraAssets } = await env.DB.prepare(
+        `SELECT asset_id, byte_length FROM audio_assets WHERE asset_id IN (${placeholders})`,
+      )
+        .bind(...batch)
+        .all<{ asset_id: string; byte_length: number }>()
+      for (const extra of extraAssets ?? []) {
+        assetByteMap.set(extra.asset_id, Number(extra.byte_length ?? 0))
+      }
+    }
+  }
+
+  const projectUsage: ProjectStorageUsage[] = ownedProjectRefs.map((proj) => {
+    let bytes = 0
+    for (const id of proj.refIds) {
+      bytes += assetByteMap.get(id) ?? 0
+    }
+    return {
+      projectId: proj.projectId,
+      title: proj.title,
+      assetCount: proj.refIds.size,
+      bytes,
+    }
+  })
+
+  return {
+    activeShards,
+    totalUsedBytes,
+    totalLimitBytes,
+    userUsedBytes,
+    userLimitBytes,
+    projectUsage,
+    orphanCount,
+    orphanBytes,
+    externalProviders: EXTERNAL_PROVIDERS,
+  }
+}
+
+export async function runCloudStorageGc(
+  env: Env,
+  userId: string,
+  options?: RunCloudStorageGcOptions,
+): Promise<CloudStorageGcReport> {
+  const now = options?.now ?? Date.now()
+  const effectiveGraceMs = options?.forceImmediate
+    ? 0
+    : options?.graceMs !== undefined && Number.isFinite(options.graceMs)
+      ? Math.max(0, options.graceMs)
+      : CLOUD_GC_GRACE_MS
+
+  const [{ results: allProjects }, { results: userAssets }] = await Promise.all([
+    env.DB.prepare('SELECT payload_json FROM projects WHERE deleted_at IS NULL').all<{
+      payload_json: string
+    }>(),
+    env.DB.prepare(
+      'SELECT asset_id, byte_length, chunk_count, storage_backend, created_at FROM audio_assets WHERE owner_id = ?',
+    )
+      .bind(userId)
+      .all<Pick<AudioAssetRow, 'asset_id' | 'byte_length' | 'chunk_count' | 'storage_backend' | 'created_at'>>(),
+  ])
+
+  const referencedIds = new Set<string>()
+  for (const proj of allProjects ?? []) {
+    for (const id of extractReferencedRecAssetIdsFromPayloadJson(proj.payload_json)) {
+      referencedIds.add(id)
+    }
+  }
+
+  let deletedAssets = 0
+  let freedBytes = 0
+
+  for (const asset of userAssets ?? []) {
+    if (options?.candidateAssetIds && !options.candidateAssetIds.has(asset.asset_id)) {
+      continue
+    }
+    if (referencedIds.has(asset.asset_id)) {
+      continue
+    }
+    if (effectiveGraceMs > 0 && now - asset.created_at < effectiveGraceMs) {
+      continue
+    }
+    await deleteAssetAndChunks(env, asset)
+    deletedAssets += 1
+    freedBytes += Number(asset.byte_length ?? 0)
+  }
+
+  return {
+    ok: true,
+    deletedAssets,
+    freedBytes,
+  }
 }

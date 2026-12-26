@@ -9,6 +9,9 @@ export const MIN_MANUAL_LATENCY_OFFSET_MS = -200 as const
 export const MAX_MANUAL_LATENCY_OFFSET_MS = 300 as const
 export const MAX_RECORDING_DURATION_SEC = 180 as const
 export const MAX_RECORDING_BYTES = (20 * 1024 * 1024) as number
+export const DEFAULT_SILENCE_THRESHOLD_DB = -48 as const
+export const DEFAULT_SILENCE_PAD_SEC = 0.12 as const
+export const DEFAULT_SILENCE_MIN_KEEP_SEC = 0.25 as const
 
 export function clampManualLatencyOffsetMs(offsetMs: number): number {
   if (!Number.isFinite(offsetMs)) {
@@ -22,6 +25,21 @@ export function clampManualLatencyOffsetMs(offsetMs: number): number {
 export interface TrimmedInt16Chunks {
   readonly chunks: Int16Array<ArrayBuffer>[]
   readonly totalSamples: number
+}
+
+export interface TrimSilenceOptions {
+  readonly thresholdDb?: number
+  readonly padSec?: number
+  readonly minKeepSec?: number
+}
+
+export interface TrimSilenceResult {
+  readonly chunks: Int16Array<ArrayBuffer>[]
+  readonly totalSamples: number
+  readonly trimmedLeadingSamples: number
+  readonly trimmedTrailingSamples: number
+  readonly trimmedLeadingSec: number
+  readonly wasTrimmed: boolean
 }
 
 export interface LatencyCompensationResult {
@@ -130,6 +148,146 @@ export function trimInt16Chunks(
   }
 
   return { chunks: out, totalSamples }
+}
+
+/**
+ * Trim leading and trailing silence from Int16 PCM chunks while preserving a safety pad
+ * and minimum duration. If the entire recording is below threshold, returns the original
+ * chunks untouched so silent takes are never destructively collapsed.
+ */
+export function trimSilenceFromInt16Chunks(
+  chunks: readonly Int16Array<ArrayBuffer>[],
+  sampleRate: number,
+  options?: TrimSilenceOptions,
+): TrimSilenceResult {
+  const nonEmptyChunks: Int16Array<ArrayBuffer>[] = []
+  let totalSamples = 0
+  for (const chunk of chunks) {
+    if (chunk.length > 0) {
+      nonEmptyChunks.push(chunk)
+      totalSamples += chunk.length
+    }
+  }
+
+  if (totalSamples <= 0) {
+    return {
+      chunks: [],
+      totalSamples: 0,
+      trimmedLeadingSamples: 0,
+      trimmedTrailingSamples: 0,
+      trimmedLeadingSec: 0,
+      wasTrimmed: false,
+    }
+  }
+
+  const safeSampleRate = Math.max(1, Math.floor(Number.isFinite(sampleRate) ? sampleRate : 48000))
+  const thresholdDb =
+    options?.thresholdDb !== undefined && Number.isFinite(options.thresholdDb)
+      ? options.thresholdDb
+      : DEFAULT_SILENCE_THRESHOLD_DB
+  const padSec =
+    options?.padSec !== undefined && Number.isFinite(options.padSec)
+      ? Math.max(0, options.padSec)
+      : DEFAULT_SILENCE_PAD_SEC
+  const minKeepSec =
+    options?.minKeepSec !== undefined && Number.isFinite(options.minKeepSec)
+      ? Math.max(0, options.minKeepSec)
+      : DEFAULT_SILENCE_MIN_KEEP_SEC
+
+  const thresholdAmp = Math.pow(10, thresholdDb / 20)
+  const padSamples = Math.round(padSec * safeSampleRate)
+  const minKeepSamples = Math.round(minKeepSec * safeSampleRate)
+
+  let firstActiveIdx = -1
+  let lastActiveIdx = -1
+  let globalIdx = 0
+
+  for (const chunk of nonEmptyChunks) {
+    for (let i = 0; i < chunk.length; i++) {
+      const raw = chunk[i]
+      const absNorm = raw < 0 ? -raw / 32768 : raw / 32767
+      if (absNorm >= thresholdAmp) {
+        if (firstActiveIdx === -1) {
+          firstActiveIdx = globalIdx
+        }
+        lastActiveIdx = globalIdx
+      }
+      globalIdx += 1
+    }
+  }
+
+  // All-silence recording: safely preserve original data without collapsing
+  if (firstActiveIdx === -1) {
+    return {
+      chunks: nonEmptyChunks,
+      totalSamples,
+      trimmedLeadingSamples: 0,
+      trimmedTrailingSamples: 0,
+      trimmedLeadingSec: 0,
+      wasTrimmed: false,
+    }
+  }
+
+  let startIdx = Math.max(0, firstActiveIdx - padSamples)
+  let endIdx = Math.min(totalSamples, lastActiveIdx + 1 + padSamples)
+
+  if (endIdx - startIdx < minKeepSamples) {
+    if (totalSamples <= minKeepSamples) {
+      startIdx = 0
+      endIdx = totalSamples
+    } else {
+      const deficit = minKeepSamples - (endIdx - startIdx)
+      const addLeft = Math.min(startIdx, Math.floor(deficit / 2))
+      startIdx -= addLeft
+      const remainingDeficit = deficit - addLeft
+      const addRight = Math.min(totalSamples - endIdx, remainingDeficit)
+      endIdx += addRight
+      const stillNeeded = remainingDeficit - addRight
+      if (stillNeeded > 0) {
+        startIdx = Math.max(0, startIdx - stillNeeded)
+      }
+    }
+  }
+
+  if (startIdx === 0 && endIdx === totalSamples) {
+    return {
+      chunks: nonEmptyChunks,
+      totalSamples,
+      trimmedLeadingSamples: 0,
+      trimmedTrailingSamples: 0,
+      trimmedLeadingSec: 0,
+      wasTrimmed: false,
+    }
+  }
+
+  const out: Int16Array<ArrayBuffer>[] = []
+  let chunkStart = 0
+  for (const chunk of nonEmptyChunks) {
+    const chunkEnd = chunkStart + chunk.length
+    if (chunkEnd > startIdx && chunkStart < endIdx) {
+      const sliceStart = Math.max(0, startIdx - chunkStart)
+      const sliceEnd = Math.min(chunk.length, endIdx - chunkStart)
+      if (sliceStart === 0 && sliceEnd === chunk.length) {
+        out.push(chunk)
+      } else {
+        out.push(chunk.slice(sliceStart, sliceEnd))
+      }
+    }
+    chunkStart = chunkEnd
+    if (chunkStart >= endIdx) {
+      break
+    }
+  }
+
+  const trimmedTotal = endIdx - startIdx
+  return {
+    chunks: out,
+    totalSamples: trimmedTotal,
+    trimmedLeadingSamples: startIdx,
+    trimmedTrailingSamples: totalSamples - endIdx,
+    trimmedLeadingSec: startIdx / safeSampleRate,
+    wasTrimmed: startIdx > 0 || endIdx < totalSamples,
+  }
 }
 
 /**

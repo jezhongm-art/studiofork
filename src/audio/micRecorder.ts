@@ -1,3 +1,4 @@
+import { clampTick, secondsToTicks } from '../domain/timebase.ts'
 import type {
   MicRecorderPort,
   MicRecordingResult,
@@ -12,6 +13,7 @@ import {
   createWavHeader,
   float32ToInt16,
   trimInt16Chunks,
+  trimSilenceFromInt16Chunks,
 } from './wavCodec.ts'
 
 const WORKLET_URL = '/worklets/recorder-processor.js'
@@ -448,16 +450,38 @@ export function createMicRecorder({
         return null
       }
 
+      let finalChunks = trimmed.chunks
+      let finalSamples = trimmed.totalSamples
+      let adjustedStartTick = comp.adjustedStartTick
+      let trimmedLeadingSec = 0
+
+      if (options?.autoTrimSilence) {
+        const silenceTrim = trimSilenceFromInt16Chunks(finalChunks, currentSampleRate)
+        if (silenceTrim.totalSamples > 0 && silenceTrim.wasTrimmed) {
+          finalChunks = silenceTrim.chunks
+          finalSamples = silenceTrim.totalSamples
+          trimmedLeadingSec = silenceTrim.trimmedLeadingSec
+          // Advance startTick by the trimmed leading silence so beat alignment stays 0ms drift
+          adjustedStartTick = clampTick(
+            comp.adjustedStartTick + secondsToTicks(trimmedLeadingSec, bpm),
+          )
+        }
+      }
+
       const peaks = computePeaksFromInt16Chunks(
-        trimmed.chunks,
-        trimmed.totalSamples,
+        finalChunks,
+        finalSamples,
         DEFAULT_PEAK_BINS,
       )
-      const dataByteLength = trimmed.totalSamples * 2
+      const dataByteLength = finalSamples * 2
       const header = createWavHeader(dataByteLength, currentSampleRate, 1)
-      const wavBlob = new Blob([header, ...trimmed.chunks], { type: 'audio/wav' })
+      const wavBlob = new Blob([header, ...finalChunks], { type: 'audio/wav' })
       const byteLength = wavBlob.size
-      const durationSec = trimmed.totalSamples / currentSampleRate
+      const durationSec = finalSamples / currentSampleRate
+      const durationTicks =
+        finalSamples === trimmed.totalSamples
+          ? comp.durationTicks
+          : secondsToTicks(durationSec, bpm)
 
       console.info('[recorder]', {
         event: 'stopped-ok',
@@ -465,7 +489,8 @@ export function createMicRecorder({
         durationSec: Math.round(durationSec * 1000) / 1000,
         byteLength,
         trimmedSamples: comp.trimSamples,
-        startTick: comp.adjustedStartTick,
+        trimmedLeadingSec: Math.round(trimmedLeadingSec * 1000) / 1000,
+        startTick: adjustedStartTick,
         limitReached: wasLimitReached,
       })
 
@@ -473,11 +498,12 @@ export function createMicRecorder({
         wavBlob,
         peaks,
         durationSec,
-        durationTicks: comp.durationTicks,
-        startTick: comp.adjustedStartTick,
+        durationTicks,
+        startTick: adjustedStartTick,
         sampleRate: currentSampleRate,
         byteLength,
         trimmedSamples: comp.trimSamples,
+        trimmedLeadingSec,
         limitReached: wasLimitReached,
       }
     },

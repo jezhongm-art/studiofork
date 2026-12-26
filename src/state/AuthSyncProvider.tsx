@@ -140,6 +140,8 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
     isReadOnly,
     mergeCloudProjects: applyMergedProjects,
     deleteProject: deleteLocalProject,
+    setProjectSyncMode,
+    flushNow,
   } = useProjects()
 
   const [user, setUser] = useState<CloudUser | null>(null)
@@ -484,13 +486,13 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
     }
   }, [syncNow])
 
-  // Debounced 1.5s auto-push of edited non-seed projects while logged in
+  // Debounced 1.5s auto-push of edited non-seed cloud-mode projects while logged in
   useEffect(() => {
     if (!user || !hydrated || isReadOnly) {
       return
     }
     const dirtyProjects = Object.values(projects).filter((project) => {
-      if (project.isSeedDemo) {
+      if (project.isSeedDemo || project.syncMode === 'local') {
         return false
       }
       if (conflictRef.current[project.id]) {
@@ -519,7 +521,14 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
           let hasConflict = false
           for (const project of dirtyProjects) {
             const latest = projectsRef.current[project.id]
-            if (!latest || latest.isSeedDemo || conflictRef.current[latest.id]) continue
+            if (
+              !latest ||
+              latest.isSeedDemo ||
+              latest.syncMode === 'local' ||
+              conflictRef.current[latest.id]
+            ) {
+              continue
+            }
             const res = await pushProjectWithLock(latest)
             if (res.status === 'conflict') {
               hasConflict = true
@@ -813,6 +822,194 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
     [cleanupProjectSyncState, deleteLocalProject, isReadOnly],
   )
 
+  const offloadProjectToLocal = useCallback(
+    async (
+      projectId: string,
+    ): Promise<{
+      readonly ok: boolean
+      readonly error?: string
+      readonly downloadedAssets?: number
+    }> => {
+      const target = projectsRef.current[projectId]
+      if (!target) {
+        return { ok: false, error: 'プロジェクトが見つかりません。' }
+      }
+      if (isReadOnly) {
+        return { ok: false, error: '読み取り専用モードのため退避できません。' }
+      }
+      if (target.isSeedDemo) {
+        return { ok: false, error: '初期デモはクラウド容量を消費しないため退避不要です。' }
+      }
+
+      const currentUser = userRef.current
+      if (currentUser && roleRef.current[projectId] === 'editor') {
+        return {
+          ok: false,
+          error: 'この曲のオーナーのみローカル退避を実行できます。',
+        }
+      }
+      if (currentUser && !isBrowserOnline()) {
+        return {
+          ok: false,
+          error: 'オフライン中はクラウドから音声を保全・解放できません。オンライン復帰後に実行してください。',
+        }
+      }
+
+      const assetStore = getAssetStore()
+      const referenced = collectReferencedAssetIds({ [target.id]: target })
+      const recAssetIds = [...referenced].filter((id) => id.startsWith(REC_ASSET_PREFIX))
+      let downloadedAssets = 0
+
+      // Zero data-loss guarantee: verify/download every recording into local IndexedDB before touching cloud
+      for (const assetId of recAssetIds) {
+        const localRecord = await assetStore.getRecordingRecord?.(assetId)
+        if (localRecord) {
+          continue
+        }
+        if (!currentUser) {
+          return {
+            ok: false,
+            error: 'この曲の一部の録音データが端末に見つかりません。ログインして同期後に再試行してください。',
+          }
+        }
+        let downloaded: Awaited<ReturnType<typeof downloadRecordingAsset>>
+        try {
+          downloaded = await downloadRecordingAsset(assetId)
+        } catch (error) {
+          return {
+            ok: false,
+            error:
+              error instanceof Error
+                ? `クラウド音声の取得に失敗したため安全に中断しました（${error.message}）`
+                : 'クラウド音声の取得に失敗したため安全に中断しました。',
+          }
+        }
+        if (!downloaded) {
+          return {
+            ok: false,
+            error: 'クラウド上の録音データ取得に失敗したため、データ保護のため退避を中断しました。',
+          }
+        }
+        if (!assetStore.putRecording) {
+          return {
+            ok: false,
+            error: 'このブラウザではローカル IndexedDB へ録音を保存できないため退避を中断しました。',
+          }
+        }
+        assetStore.markPendingAsset?.(assetId)
+        try {
+          await assetStore.putRecording(downloaded)
+          downloadedAssets += 1
+        } catch (error) {
+          return {
+            ok: false,
+            error:
+              error instanceof Error
+                ? `端末への録音保存に失敗したため退避を中断しました（${error.message}）`
+                : '端末への録音保存に失敗したため退避を中断しました。',
+          }
+        } finally {
+          assetStore.unmarkPendingAsset?.(assetId)
+        }
+      }
+
+      setProjectSyncMode(projectId, 'local')
+      const flushed = await flushNow()
+      if (!flushed.ok) {
+        return {
+          ok: false,
+          error: 'ローカル設定の保存に失敗したため、クラウド解放を中断しました。',
+        }
+      }
+
+      if (currentUser) {
+        try {
+          await deleteCloudProject(projectId, { gc: true })
+          removePendingDelete(currentUser.id, projectId)
+          cleanupProjectSyncState(projectId)
+          // Clear cached upload markers so re-enabling cloud sync later re-uploads GC'd audio safely
+          for (const assetId of recAssetIds) {
+            uploadedAssetIdsRef.current.delete(assetId)
+          }
+        } catch (error) {
+          if (error instanceof CloudApiError && error.status === 401) {
+            setUser(null)
+            setSyncStatus('local')
+          }
+          return {
+            ok: false,
+            error:
+              error instanceof Error
+                ? `端末への退避は完了しましたが、クラウド側の解放に失敗しました（${error.message}）`
+                : '端末への退避は完了しましたが、クラウド側の解放に失敗しました。',
+          }
+        }
+      }
+
+      return { ok: true, downloadedAssets }
+    },
+    [cleanupProjectSyncState, flushNow, isReadOnly, setProjectSyncMode],
+  )
+
+  const enableProjectCloudSync = useCallback(
+    async (projectId: string): Promise<{ readonly ok: boolean; readonly error?: string }> => {
+      const target = projectsRef.current[projectId]
+      if (!target) {
+        return { ok: false, error: 'プロジェクトが見つかりません。' }
+      }
+      if (isReadOnly) {
+        return { ok: false, error: '読み取り専用モードのため変更できません。' }
+      }
+
+      const now = Date.now()
+      setProjectSyncMode(projectId, 'cloud')
+      const flushed = await flushNow()
+      if (!flushed.ok) {
+        return { ok: false, error: '設定の保存に失敗しました。' }
+      }
+
+      const currentUser = userRef.current
+      if (!currentUser || !isBrowserOnline() || target.isSeedDemo) {
+        return { ok: true }
+      }
+
+      const projectToPush: Project = {
+        ...target,
+        syncMode: 'cloud',
+        updatedAt: Math.max(now, target.updatedAt + 1),
+      }
+
+      setSyncStatus('syncing')
+      setSyncError(null)
+      try {
+        const res = await pushProjectWithLock(projectToPush)
+        if (res.status === 'conflict') {
+          setSyncStatus('error')
+          setSyncError('他のメンバーと編集が競合しました。コラボパネルから解決してください。')
+          return {
+            ok: false,
+            error: '他のメンバーの更新と競合しました。コラボパネルから解決してください。',
+          }
+        }
+        setSyncStatus('synced')
+        return { ok: true }
+      } catch (error) {
+        if (error instanceof CloudApiError && error.status === 401) {
+          setUser(null)
+          setSyncStatus('local')
+          setSyncError(null)
+          return { ok: false, error: 'セッションの有効期限が切れました。再ログインしてください。' }
+        }
+        const message =
+          error instanceof Error ? error.message : 'クラウドへのアップロードに失敗しました。'
+        setSyncStatus('error')
+        setSyncError(message)
+        return { ok: false, error: message }
+      }
+    },
+    [flushNow, isReadOnly, pushProjectWithLock, setProjectSyncMode],
+  )
+
   const openAuthModal = useCallback(() => setAuthModalOpen(true), [])
   const closeAuthModal = useCallback(() => setAuthModalOpen(false), [])
   const setPublicViewingActive = useCallback((active: boolean) => {
@@ -845,6 +1042,8 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
       updateProjectSharing,
       resolveProjectConflict,
       deleteProjectEverywhere,
+      offloadProjectToLocal,
+      enableProjectCloudSync,
       updateProjectCollabMeta,
       setPublicViewingActive,
     }),
@@ -873,6 +1072,8 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
       updateProjectSharing,
       resolveProjectConflict,
       deleteProjectEverywhere,
+      offloadProjectToLocal,
+      enableProjectCloudSync,
       updateProjectCollabMeta,
       setPublicViewingActive,
     ],

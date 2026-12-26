@@ -119,6 +119,9 @@ export function mergeCloudProjects(
     if (!localProject) {
       merged[id] = remoteProject
       remoteChanged = true
+    } else if (localProject.syncMode === 'local') {
+      // Keep local-only projects off the cloud push queue and preserve local-only mode
+      continue
     } else if (remoteProject.updatedAt > localProject.updatedAt) {
       merged[id] = remoteProject
       remoteChanged = true
@@ -128,7 +131,7 @@ export function mergeCloudProjects(
   }
 
   for (const [id, localProject] of Object.entries(local)) {
-    if (!remoteMap.has(id) && !localProject.isSeedDemo) {
+    if (!remoteMap.has(id) && !localProject.isSeedDemo && localProject.syncMode !== 'local') {
       toPush.push(localProject)
     }
   }

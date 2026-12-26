@@ -44,6 +44,16 @@ export interface AuthSyncContextValue {
   readonly deleteProjectEverywhere: (
     projectId: string,
   ) => Promise<{ readonly ok: boolean; readonly error?: string }>
+  readonly offloadProjectToLocal: (
+    projectId: string,
+  ) => Promise<{
+    readonly ok: boolean
+    readonly error?: string
+    readonly downloadedAssets?: number
+  }>
+  readonly enableProjectCloudSync: (
+    projectId: string,
+  ) => Promise<{ readonly ok: boolean; readonly error?: string }>
   readonly updateProjectCollabMeta: (
     projectId: string,
     meta: {

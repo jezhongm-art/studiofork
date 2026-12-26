@@ -9,7 +9,7 @@
     "build": "tsc -b && vite build",
     "typecheck": "tsc -b",
     "lint": "oxlint --deny-warnings",
-    "test:domain": "node --test tests/domain.test.ts tests/audio.test.ts tests/m2.test.ts tests/m3_export.test.ts tests/m3_cloud.test.ts tests/m4_ai.test.ts tests/m4_splitter.test.ts tests/m5_collab.test.ts tests/m6_fx_expanded.test.ts tests/m6_nam_ir.test.ts tests/m7_recording_amp.test.ts tests/m7_editing_export.test.ts tests/m7_home_folders.test.ts tests/m8_bands.test.ts",
+    "test:domain": "node --test tests/domain.test.ts tests/audio.test.ts tests/m2.test.ts tests/m3_export.test.ts tests/m3_cloud.test.ts tests/m4_ai.test.ts tests/m4_splitter.test.ts tests/m5_collab.test.ts tests/m6_fx_expanded.test.ts tests/m6_nam_ir.test.ts tests/m7_recording_amp.test.ts tests/m7_editing_export.test.ts tests/m7_home_folders.test.ts tests/m8_bands.test.ts tests/m8_storage_opt.test.ts",
     "preview": "vite preview",
     "db:migrate:local": "wrangler d1 migrations apply studiofork-db --local",
     "db:migrate:remote": "wrangler d1 migrations apply studiofork-db --remote",

@@ -1,9 +1,14 @@
 import {
+  Archive,
   ChevronRight,
   Cloud,
+  CloudDownload,
   CloudOff,
+  CloudUpload,
+  Database,
   Folder,
   FolderOpen,
+  FolderUp,
   GitFork,
   HardDrive,
   Loader2,
@@ -18,7 +23,16 @@ import {
   Trash2,
   Users,
 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type MouseEvent,
+} from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
   preloadPreviewEngine,
@@ -42,6 +56,8 @@ import styles from './ProjectsPage.module.css'
 const FILTER_ALL = '__all__'
 const FILTER_UNCATEGORIZED = '__uncategorized__'
 const FILTER_DEMOS = '__demos__'
+
+const StorageManagerModal = lazy(() => import('../components/modals/StorageManagerModal.tsx'))
 
 function syncStatusText(status: SyncStatus): string {
   switch (status) {
@@ -132,6 +148,9 @@ export function ProjectsPage() {
     createProjectFromSongstarter,
     forkExistingProject,
     setProjectBand,
+    importArchivedProject,
+    deleteProject,
+    flushNow,
     resetSeedDemos,
   } = useProjects()
   const {
@@ -145,12 +164,19 @@ export function ProjectsPage() {
     syncNow,
     logout,
     deleteProjectEverywhere,
+    offloadProjectToLocal,
+    enableProjectCloudSync,
   } = useAuthSync()
   const { savedFolders } = useBandFolders()
   const preview = useHomePreviewPlayer()
 
   const [createModalTab, setCreateModalTab] = useState<'track' | 'ai' | null>(null)
-  const [openChoiceProject, setOpenChoiceProject] = useState<Project | null>(null)
+  const [openChoiceProjectId, setOpenChoiceProjectId] = useState<string | null>(null)
+  const [storageModalOpen, setStorageModalOpen] = useState(false)
+  const [importingArchive, setImportingArchive] = useState(false)
+  const [choiceBusyAction, setChoiceBusyAction] = useState<
+    'offload' | 'enableCloud' | 'archive' | null
+  >(null)
   const [resetDialogOpen, setResetDialogOpen] = useState(false)
   const [statusMessage, setStatusMessage] = useState<{
     readonly kind: 'ok' | 'error'
@@ -162,6 +188,9 @@ export function ProjectsPage() {
   } | null>(null)
   const [deletingProjectId, setDeletingProjectId] = useState<string | null>(null)
   const autoReseededRef = useRef(false)
+  const archiveInputRef = useRef<HTMLInputElement | null>(null)
+
+  const openChoiceProject = openChoiceProjectId ? (projects[openChoiceProjectId] ?? null) : null
 
   const projectList = useMemo(
     () => Object.values(projects).sort((a, b) => b.updatedAt - a.updatedAt),
@@ -348,7 +377,7 @@ export function ProjectsPage() {
 
   const handleOpenAsIs = (project: Project) => {
     preview.stopPreview()
-    setOpenChoiceProject(null)
+    setOpenChoiceProjectId(null)
     navigate(`/studio/${project.id}`)
   }
 
@@ -356,9 +385,100 @@ export function ProjectsPage() {
     if (isReadOnly) return
     preview.stopPreview()
     const forked = forkExistingProject(project.id)
-    setOpenChoiceProject(null)
+    setOpenChoiceProjectId(null)
     if (forked) {
       navigate(`/studio/${forked.id}`)
+    }
+  }
+
+  const handleImportArchiveFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file || isReadOnly || importingArchive) return
+
+    preview.stopPreview()
+    setImportingArchive(true)
+    setStatusMessage(null)
+    try {
+      const { importProjectArchiveFile } = await import('../storage/projectArchiveIO.ts')
+      const result = await importProjectArchiveFile(file, {
+        importArchivedProject,
+        deleteProject,
+        flushNow,
+      })
+      setStatusMessage({
+        kind: 'ok',
+        text: `アーカイブから「${result.project.title}」をローカル専用として復元しました（録音 ${result.assetCount} 件）。`,
+      })
+    } catch (error) {
+      setStatusMessage({
+        kind: 'error',
+        text: error instanceof Error ? error.message : 'アーカイブの読み込みに失敗しました。',
+      })
+    } finally {
+      setImportingArchive(false)
+    }
+  }
+
+  const handleChoiceOffload = async (project: Project) => {
+    if (choiceBusyAction || isReadOnly) return
+    setChoiceBusyAction('offload')
+    const res = await offloadProjectToLocal(project.id)
+    setChoiceBusyAction(null)
+    if (!res.ok) {
+      setStatusMessage({
+        kind: 'error',
+        text: res.error ?? 'ローカル退避に失敗しました。',
+      })
+      return
+    }
+    const dlNote =
+      res.downloadedAssets && res.downloadedAssets > 0
+        ? `（録音 ${res.downloadedAssets} 件を端末へ保全済）`
+        : ''
+    setStatusMessage({
+      kind: 'ok',
+      text: `「${project.title}」をローカル専用へ退避し、クラウド容量を解放しました${dlNote}。`,
+    })
+  }
+
+  const handleChoiceEnableCloud = async (project: Project) => {
+    if (choiceBusyAction || isReadOnly) return
+    setChoiceBusyAction('enableCloud')
+    const res = await enableProjectCloudSync(project.id)
+    setChoiceBusyAction(null)
+    if (!res.ok) {
+      setStatusMessage({
+        kind: 'error',
+        text: res.error ?? 'クラウド同期の有効化に失敗しました。',
+      })
+      return
+    }
+    setStatusMessage({
+      kind: 'ok',
+      text: user
+        ? `「${project.title}」のクラウド同期を ON にしました。`
+        : `「${project.title}」をクラウド同期対象に戻しました（ログイン後に自動同期されます）。`,
+    })
+  }
+
+  const handleChoiceExportArchive = async (project: Project) => {
+    if (choiceBusyAction) return
+    setChoiceBusyAction('archive')
+    try {
+      const { exportProjectArchiveFile } = await import('../storage/projectArchiveIO.ts')
+      const exported = await exportProjectArchiveFile(project)
+      setStatusMessage({
+        kind: 'ok',
+        text: `「${exported.filename}」（録音 ${exported.assetCount} 件）をローカルに保存しました。`,
+      })
+    } catch (error) {
+      setStatusMessage({
+        kind: 'error',
+        text: error instanceof Error ? error.message : '.studiofork の保存に失敗しました。',
+      })
+    } finally {
+      setChoiceBusyAction(null)
     }
   }
 
@@ -402,6 +522,9 @@ export function ProjectsPage() {
   const openChoiceBandName = openChoiceProject
     ? resolveProjectBandName(openChoiceProject)
     : undefined
+  const openChoiceIsNonOwner = Boolean(
+    openChoiceProject && user && roleByProjectId[openChoiceProject.id] === 'editor',
+  )
 
   return (
     <main className={styles.page}>
@@ -460,6 +583,40 @@ export function ProjectsPage() {
         </div>
 
         <div className={styles.headerActions}>
+          <input
+            ref={archiveInputRef}
+            type="file"
+            accept=".studiofork,application/octet-stream"
+            className={styles.hiddenFileInput}
+            onChange={(e) => void handleImportArchiveFile(e)}
+            data-testid="import-archive-input"
+          />
+
+          <button
+            type="button"
+            className={styles.secondaryBtn}
+            onClick={() => setStorageModalOpen(true)}
+            data-testid="open-storage-manager-btn"
+          >
+            <Database size={15} aria-hidden="true" />
+            <span>容量管理</span>
+          </button>
+
+          <button
+            type="button"
+            className={styles.secondaryBtn}
+            onClick={() => archiveInputRef.current?.click()}
+            disabled={isReadOnly || importingArchive}
+            data-testid="import-archive-btn"
+          >
+            {importingArchive ? (
+              <Loader2 size={15} aria-hidden="true" className={styles.spinIcon} />
+            ) : (
+              <FolderUp size={15} aria-hidden="true" />
+            )}
+            <span>アーカイブ読込</span>
+          </button>
+
           <button
             type="button"
             className={styles.secondaryBtn}
@@ -691,7 +848,7 @@ export function ProjectsPage() {
                       <button
                         type="button"
                         className={styles.rowMainBtn}
-                        onClick={() => setOpenChoiceProject(project)}
+                        onClick={() => setOpenChoiceProjectId(project.id)}
                         data-testid={`open-choice-btn-${project.id}`}
                       >
                         <div className={styles.rowTitleLine}>
@@ -704,6 +861,15 @@ export function ProjectsPage() {
                                 <Folder size={11} aria-hidden="true" />
                               )}
                               <span>{bandName}</span>
+                            </span>
+                          )}
+                          {project.syncMode === 'local' && (
+                            <span
+                              className={styles.localOnlyBadge}
+                              data-testid={`local-only-badge-${project.id}`}
+                            >
+                              <HardDrive size={11} aria-hidden="true" />
+                              <span>ローカル専用</span>
                             </span>
                           )}
                           {project.isSeedDemo && (
@@ -786,7 +952,7 @@ export function ProjectsPage() {
                           size={16}
                           aria-hidden="true"
                           className={styles.chevron}
-                          onClick={() => setOpenChoiceProject(project)}
+                          onClick={() => setOpenChoiceProjectId(project.id)}
                         />
                       </div>
                     </div>
@@ -811,7 +977,9 @@ export function ProjectsPage() {
       <ModalFrame
         open={openChoiceProject !== null}
         title="開く方法を選択"
-        onClose={() => setOpenChoiceProject(null)}
+        onClose={() => {
+          if (!choiceBusyAction) setOpenChoiceProjectId(null)
+        }}
       >
         {openChoiceProject && (
           <div className={styles.openChoiceBody} data-testid="open-choice-modal">
@@ -822,6 +990,7 @@ export function ProjectsPage() {
                 {openChoiceProject.timeSignature.denominator} ·{' '}
                 {openChoiceProject.tracks.length} トラック · 所属:{' '}
                 {openChoiceBandName ?? '未分類'}
+                {openChoiceProject.syncMode === 'local' ? ' · ローカル専用' : ''}
               </p>
             </div>
 
@@ -829,6 +998,7 @@ export function ProjectsPage() {
               <button
                 type="button"
                 className={styles.primaryBtn}
+                disabled={choiceBusyAction !== null}
                 onClick={() => handleOpenAsIs(openChoiceProject)}
                 data-testid="open-as-is-btn"
               >
@@ -839,18 +1009,78 @@ export function ProjectsPage() {
               <button
                 type="button"
                 className={styles.forkChoiceBtn}
-                disabled={isReadOnly}
+                disabled={isReadOnly || choiceBusyAction !== null}
                 onClick={() => handleForkAndOpen(openChoiceProject)}
                 data-testid="fork-and-open-btn"
               >
                 <GitFork size={16} aria-hidden="true" />
                 <span>複製して開く（Fork）</span>
               </button>
+            </div>
+
+            <div className={styles.openChoiceAux}>
+              {!openChoiceProject.isSeedDemo &&
+                (openChoiceProject.syncMode === 'local' ? (
+                  <button
+                    type="button"
+                    className={styles.secondaryBtn}
+                    disabled={isReadOnly || choiceBusyAction !== null}
+                    onClick={() => void handleChoiceEnableCloud(openChoiceProject)}
+                    data-testid="choice-enable-cloud-btn"
+                  >
+                    {choiceBusyAction === 'enableCloud' ? (
+                      <Loader2 size={15} aria-hidden="true" className={styles.spinIcon} />
+                    ) : (
+                      <CloudUpload size={15} aria-hidden="true" />
+                    )}
+                    <span>クラウド同期を ON</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className={styles.secondaryBtn}
+                    disabled={isReadOnly || openChoiceIsNonOwner || choiceBusyAction !== null}
+                    title={
+                      openChoiceIsNonOwner
+                        ? '共同制作メンバーの曲はオーナーのみローカル退避できます'
+                        : '全録音を端末に保全してからクラウドから解放します'
+                    }
+                    onClick={() => void handleChoiceOffload(openChoiceProject)}
+                    data-testid="choice-offload-local-btn"
+                  >
+                    {choiceBusyAction === 'offload' ? (
+                      <Loader2 size={15} aria-hidden="true" className={styles.spinIcon} />
+                    ) : (
+                      <CloudDownload size={15} aria-hidden="true" />
+                    )}
+                    <span>
+                      {openChoiceIsNonOwner
+                        ? 'ローカル退避（オーナーのみ）'
+                        : 'ローカルへ退避（クラウド解放）'}
+                    </span>
+                  </button>
+                ))}
 
               <button
                 type="button"
                 className={styles.secondaryBtn}
-                onClick={() => setOpenChoiceProject(null)}
+                disabled={choiceBusyAction !== null}
+                onClick={() => void handleChoiceExportArchive(openChoiceProject)}
+                data-testid="choice-export-archive-btn"
+              >
+                {choiceBusyAction === 'archive' ? (
+                  <Loader2 size={15} aria-hidden="true" className={styles.spinIcon} />
+                ) : (
+                  <Archive size={15} aria-hidden="true" />
+                )}
+                <span>.studiofork ファイルでローカル保存</span>
+              </button>
+
+              <button
+                type="button"
+                className={styles.secondaryBtn}
+                disabled={choiceBusyAction !== null}
+                onClick={() => setOpenChoiceProjectId(null)}
               >
                 キャンセル
               </button>
@@ -858,6 +1088,15 @@ export function ProjectsPage() {
           </div>
         )}
       </ModalFrame>
+
+      {storageModalOpen && (
+        <Suspense fallback={null}>
+          <StorageManagerModal
+            open={storageModalOpen}
+            onClose={() => setStorageModalOpen(false)}
+          />
+        </Suspense>
+      )}
 
       {/* New Project / AI Songstarter Modal */}
       <NewTrackModal

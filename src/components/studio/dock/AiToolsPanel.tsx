@@ -25,6 +25,7 @@ import {
 } from '../../../domain/stemSplitterDsp.ts'
 import { clampBpm, MAX_BPM, MIN_BPM, secondsToTicks } from '../../../domain/timebase.ts'
 import { createId } from '../../../domain/uuid.ts'
+import { useAuthSync } from '../../../state/authSyncContext.ts'
 import { useProjects } from '../../../state/projectsContext.ts'
 import { useStudioSession } from '../../../state/studioSessionContext.ts'
 import { REC_ASSET_PREFIX } from '../../../storage/assetGc.ts'
@@ -76,6 +77,7 @@ export function AiToolsPanel() {
     setProjectMastering,
   } = useProjects()
   const { project, selectTrack, setNotice } = useStudioSession()
+  const { user } = useAuthSync()
 
   const [aiTool, setAiTool] = useState<AiToolKind>('songstarter')
   const aiTabsId = useId()
@@ -396,9 +398,13 @@ export function AiToolsPanel() {
         selectTrack(generatedTracks[0].id)
       }
       const modeLabel = splitMode === '4stems' ? '4 ステム' : '2 ステム'
-      const doneMsg = `Splitter（${modeLabel}）で ${generatedTracks.length} トラックをタイムラインへ追加しました。`
-      setSplitterFeedback(doneMsg)
-      setNotice(doneMsg)
+      const baseDoneMsg = `Splitter（${modeLabel}）で ${generatedTracks.length} トラックをタイムラインへ追加しました。`
+      const cloudSaveHint =
+        user && project.syncMode !== 'local'
+          ? ' クラウド容量を節約したい場合はマイプロジェクトの容量管理から『ローカル専用』へ切替できます。'
+          : ''
+      setSplitterFeedback(`${baseDoneMsg}${cloudSaveHint}`)
+      setNotice(baseDoneMsg)
     } catch (error) {
       await rollbackSavedAssets()
       if (error instanceof StemSplitCancelledError) {

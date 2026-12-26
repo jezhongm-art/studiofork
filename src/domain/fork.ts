@@ -109,11 +109,14 @@ function cloneTrack(track: Track): Track {
 export function forkProject(source: Project, now: number): Project {
   const bandId = sanitizeBandId(source.bandId)
   const folderName = sanitizeFolderName(source.folderName)
+  const syncMode =
+    source.syncMode === 'local' ? 'local' : source.syncMode === 'cloud' ? 'cloud' : undefined
   return {
     id: createId(),
     title: `${source.title} (Fork)`,
     ...(bandId ? { bandId } : {}),
     ...(folderName ? { folderName } : {}),
+    ...(syncMode ? { syncMode } : {}),
     bpm: source.bpm,
     timeSignature: {
       numerator: source.timeSignature.numerator,

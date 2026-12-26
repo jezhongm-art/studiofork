@@ -5,6 +5,7 @@ import {
 } from '../src/domain/aiSongstarterCore.ts'
 import { sanitizeBandId } from '../src/domain/band.ts'
 import { detectVersionConflict } from '../src/domain/collab.ts'
+import { extractReferencedRecAssetIdsFromPayloadJson } from '../src/domain/storageQuota.ts'
 import {
   buildClearSessionCookie,
   buildSessionCookie,
@@ -44,8 +45,10 @@ import type { Env } from './env.ts'
 import {
   completeAssetUpload,
   createAssetReadStream,
+  getCloudStorageUsage,
   getStorageBackend,
   putAssetChunk,
+  runCloudStorageGc,
   type AudioAssetRow,
 } from './storage/audioObjectStorage.ts'
 
@@ -627,8 +630,19 @@ async function handlePutProject(
 async function handleDeleteProject(
   projectId: string,
   user: AuthedUser,
+  request: Request,
   env: Env,
 ): Promise<Response> {
+  const existing = await env.DB.prepare(
+    'SELECT payload_json FROM projects WHERE id = ? AND owner_id = ? AND deleted_at IS NULL',
+  )
+    .bind(projectId, user.id)
+    .first<{ payload_json: string }>()
+
+  if (!existing) {
+    return jsonResponse({ error: 'プロジェクトが見つかりません。' }, 404)
+  }
+
   const now = Date.now()
   const result = await env.DB.prepare(
     'UPDATE projects SET deleted_at = ?, updated_at = ? WHERE id = ? AND owner_id = ? AND deleted_at IS NULL',
@@ -639,7 +653,69 @@ async function handleDeleteProject(
   if (!result.meta || result.meta.changes === 0) {
     return jsonResponse({ error: 'プロジェクトが見つかりません。' }, 404)
   }
+
+  const url = new URL(request.url)
+  const gcParam = url.searchParams.get('gc')
+  if (gcParam === '1' || gcParam === 'true') {
+    const candidateAssetIds = extractReferencedRecAssetIdsFromPayloadJson(existing.payload_json)
+    if (candidateAssetIds.size > 0) {
+      const gcResult = await runCloudStorageGc(env, user.id, {
+        forceImmediate: true,
+        candidateAssetIds,
+      })
+      return jsonResponse({
+        ok: true,
+        id: projectId,
+        reclaimedAssets: gcResult.deletedAssets,
+        freedBytes: gcResult.freedBytes,
+      })
+    }
+    return jsonResponse({ ok: true, id: projectId, reclaimedAssets: 0, freedBytes: 0 })
+  }
+
   return jsonResponse({ ok: true, id: projectId })
+}
+
+async function handleGetStorageUsage(user: AuthedUser, env: Env): Promise<Response> {
+  const report = await getCloudStorageUsage(env, user.id)
+  return jsonResponse(report)
+}
+
+async function handleRunStorageGc(
+  user: AuthedUser,
+  request: Request,
+  env: Env,
+): Promise<Response> {
+  const raw = await request.text()
+  let forceImmediate = false
+  let graceMs: number | undefined
+
+  if (raw.trim().length > 0) {
+    if (new TextEncoder().encode(raw).byteLength > 8 * 1024) {
+      return jsonResponse({ error: 'リクエストサイズが上限を超えています。' }, 413)
+    }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(raw) as unknown
+    } catch {
+      return jsonResponse({ error: 'Invalid JSON body' }, 400)
+    }
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const rec = parsed as Record<string, unknown>
+      if (rec.forceImmediate === true) {
+        forceImmediate = true
+      }
+      if (typeof rec.graceMs === 'number' && Number.isFinite(rec.graceMs) && rec.graceMs >= 0) {
+        graceMs = rec.graceMs
+      }
+    }
+  }
+
+  const report = await runCloudStorageGc(env, user.id, {
+    forceImmediate,
+    ...(graceMs !== undefined ? { graceMs } : {}),
+  })
+  return jsonResponse(report)
 }
 
 async function handleGetPublicProject(projectId: string, env: Env): Promise<Response> {
@@ -1137,6 +1213,18 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     return handleCreateComment(decodeURIComponent(projectCommentsMatch[1]), user, request, env)
   }
 
+  // Storage usage & orphan audio GC (auth required; POST GC is also CSRF-checked above)
+  if (method === 'GET' && path === '/api/storage/usage') {
+    const user = await getAuthenticatedUser(request, env)
+    if (!user) return jsonResponse({ error: 'ログインが必要です。' }, 401)
+    return handleGetStorageUsage(user, env)
+  }
+  if (method === 'POST' && path === '/api/storage/gc') {
+    const user = await getAuthenticatedUser(request, env)
+    if (!user) return jsonResponse({ error: 'ログインが必要です。' }, 401)
+    return handleRunStorageGc(user, request, env)
+  }
+
   // Projects (auth required)
   if (method === 'GET' && path === '/api/projects') {
     const user = await getAuthenticatedUser(request, env)
@@ -1153,7 +1241,7 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       return handlePutProject(projectId, user, request, env)
     }
     if (method === 'DELETE') {
-      return handleDeleteProject(projectId, user, env)
+      return handleDeleteProject(projectId, user, request, env)
     }
   }
 

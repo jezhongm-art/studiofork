@@ -6,6 +6,7 @@ import {
   CloudUpload,
   Copy,
   Crown,
+  Database,
   Folder,
   HardDrive,
   Link2,
@@ -20,7 +21,7 @@ import {
   UserMinus,
   Users,
 } from 'lucide-react'
-import { useMemo, useState, type FormEvent } from 'react'
+import { lazy, Suspense, useMemo, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import {
   createBand,
@@ -44,6 +45,8 @@ import { useAuthSync, type SyncStatus } from '../state/authSyncContext.ts'
 import { useProjects } from '../state/projectsContext.ts'
 import { useBandFolders } from '../state/useBandFolders.ts'
 import styles from './HomePage.module.css'
+
+const StorageManagerModal = lazy(() => import('../components/modals/StorageManagerModal.tsx'))
 
 type BandListItem =
   | {
@@ -109,6 +112,7 @@ export function HomePage() {
   } = useAuthSync()
 
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
+  const [storageModalOpen, setStorageModalOpen] = useState(false)
   const [statusBanner, setStatusBanner] = useState<{
     readonly kind: 'ok' | 'error'
     readonly text: string
@@ -504,6 +508,15 @@ export function HomePage() {
         </div>
 
         <div className={styles.headerActions}>
+          <button
+            type="button"
+            className={styles.secondaryBtn}
+            onClick={() => setStorageModalOpen(true)}
+            data-testid="home-storage-manager-btn"
+          >
+            <Database size={15} aria-hidden="true" />
+            <span>容量管理</span>
+          </button>
           {user && (
             <button
               type="button"
@@ -1177,6 +1190,15 @@ export function HomePage() {
           </div>
         )}
       </ModalFrame>
+
+      {storageModalOpen && (
+        <Suspense fallback={null}>
+          <StorageManagerModal
+            open={storageModalOpen}
+            onClose={() => setStorageModalOpen(false)}
+          />
+        </Suspense>
+      )}
     </main>
   )
 }

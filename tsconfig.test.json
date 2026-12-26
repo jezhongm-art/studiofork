@@ -33,6 +33,8 @@
     "src/domain/stemSplitterDsp.ts",
     "src/storage/projectStore.ts",
     "src/storage/bandFolderStore.ts",
+    "src/storage/cloudStoragePrefsStore.ts",
+    "src/storage/externalStoragePort.ts",
     "src/storage/assetGc.ts",
     "src/audio/scheduler.ts",
     "src/audio/peaks.ts",

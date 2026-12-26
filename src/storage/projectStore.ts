@@ -229,20 +229,25 @@ export function sanitizeProject(raw: unknown): Project | null {
   const mastering = sanitizeProjectMastering(raw.mastering)
   const bandId = sanitizeBandId(raw.bandId)
   const folderName = sanitizeFolderName(raw.folderName)
+  const syncMode =
+    raw.syncMode === 'local' ? 'local' : raw.syncMode === 'cloud' ? 'cloud' : undefined
   const {
     mastering: _rawMastering,
     bandId: _rawBandId,
     folderName: _rawFolderName,
+    syncMode: _rawSyncMode,
     ...projectRest
   } = raw as unknown as Project
   void _rawMastering
   void _rawBandId
   void _rawFolderName
+  void _rawSyncMode
 
   return {
     ...projectRest,
     ...(bandId ? { bandId } : {}),
     ...(folderName ? { folderName } : {}),
+    ...(syncMode ? { syncMode } : {}),
     bpm: clampBpm(raw.bpm),
     timeSignature: sanitizeTimeSignature(raw.timeSignature),
     tracks,

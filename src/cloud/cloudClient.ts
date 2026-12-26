@@ -1,3 +1,4 @@
+import { encodeMonoMp3FromWavBlob } from '../audio/exportCodec.ts'
 import {
   generateSongstarterBlueprint,
   sanitizeSongstarterBlueprint,
@@ -22,6 +23,11 @@ import type {
   ProjectRole,
   PublicFeedItem,
 } from '../domain/collab.ts'
+import type { StorageBackend } from '../domain/storageQuota.ts'
+import {
+  loadCloudStoragePrefs,
+  type UploadAudioQuality,
+} from '../storage/cloudStoragePrefsStore.ts'
 import type { Project, RecordingAssetRecord } from '../types/studio.ts'
 
 export interface CloudUser {
@@ -39,6 +45,43 @@ export interface CloudAssetMeta {
   readonly storageBackend: string
   readonly peaks: readonly number[]
   readonly createdAt: number
+}
+
+export interface CloudStorageShardUsage {
+  readonly backend: StorageBackend
+  readonly usedBytes: number
+  readonly limitBytes: number
+}
+
+export interface CloudProjectStorageUsage {
+  readonly projectId: string
+  readonly title: string
+  readonly assetCount: number
+  readonly bytes: number
+}
+
+export interface CloudExternalProviderInfo {
+  readonly id: 'google-drive-byos'
+  readonly status: 'planned'
+  readonly label: string
+}
+
+export interface CloudStorageUsage {
+  readonly activeShards: readonly CloudStorageShardUsage[]
+  readonly totalUsedBytes: number
+  readonly totalLimitBytes: number
+  readonly userUsedBytes: number
+  readonly userLimitBytes: number
+  readonly projectUsage: readonly CloudProjectStorageUsage[]
+  readonly orphanCount: number
+  readonly orphanBytes: number
+  readonly externalProviders: readonly CloudExternalProviderInfo[]
+}
+
+export interface CloudStorageGcResult {
+  readonly ok: boolean
+  readonly deletedAssets: number
+  readonly freedBytes: number
 }
 
 export interface PutProjectResponse {
@@ -389,17 +432,38 @@ export async function cloudForkPublicProject(projectId: string): Promise<{
   })
 }
 
-export async function deleteCloudProject(projectId: string): Promise<void> {
+export async function deleteCloudProject(
+  projectId: string,
+  options?: { readonly gc?: boolean; readonly reclaimAssets?: boolean },
+): Promise<void> {
+  const shouldGc = Boolean(options?.gc ?? options?.reclaimAssets)
+  const query = shouldGc ? '?gc=1' : ''
   try {
-    await apiJson<{ ok: boolean }>(`/api/projects/${encodeURIComponent(projectId)}`, {
-      method: 'DELETE',
-    })
+    await apiJson<{ ok: boolean }>(
+      `/api/projects/${encodeURIComponent(projectId)}${query}`,
+      {
+        method: 'DELETE',
+      },
+    )
   } catch (error) {
     if (error instanceof CloudApiError && error.status === 404) {
       return
     }
     throw error
   }
+}
+
+export async function fetchCloudStorageUsage(): Promise<CloudStorageUsage> {
+  return apiJson<CloudStorageUsage>('/api/storage/usage')
+}
+
+export async function runCloudStorageGc(options?: {
+  readonly forceImmediate?: boolean
+}): Promise<CloudStorageGcResult> {
+  return apiJson<CloudStorageGcResult>('/api/storage/gc', {
+    method: 'POST',
+    ...(options ? { body: options } : {}),
+  })
 }
 
 export async function fetchPublicProject(
@@ -441,13 +505,34 @@ export async function fetchAssetMeta(assetId: string): Promise<CloudAssetMeta | 
   return (await response.json()) as CloudAssetMeta
 }
 
-export async function uploadRecordingAsset(record: RecordingAssetRecord): Promise<void> {
+export async function uploadRecordingAsset(
+  record: RecordingAssetRecord,
+  options?: { readonly quality?: UploadAudioQuality },
+): Promise<void> {
   const existing = await fetchAssetMeta(record.assetId)
-  if (existing && existing.byteLength === record.wavBlob.size) {
+  if (existing && existing.chunkCount > 0) {
     return
   }
 
-  const totalBytes = record.wavBlob.size
+  const quality = options?.quality ?? loadCloudStoragePrefs().uploadAudioQuality
+  let uploadBlob: Blob = record.wavBlob
+  const lowerType = record.wavBlob.type.toLowerCase()
+  const isWavInput = !lowerType || lowerType.includes('wav') || lowerType.includes('wave')
+
+  if (quality !== 'wav' && isWavInput) {
+    const kbps: 96 | 128 = quality === 'mp3-96' ? 96 : 128
+    try {
+      const encoded = await encodeMonoMp3FromWavBlob(record.wavBlob, kbps)
+      if (encoded.byteLength > 0) {
+        uploadBlob = encoded.blob
+      }
+    } catch {
+      // Safely fall back to original WAV if MP3 encoding fails (local IDB WAV stays intact)
+      uploadBlob = record.wavBlob
+    }
+  }
+
+  const totalBytes = uploadBlob.size
   const ranges = sliceBlobToChunkRanges(totalBytes, DEFAULT_CLOUD_CHUNK_BYTES)
   if (ranges.length === 0) {
     return
@@ -455,7 +540,7 @@ export async function uploadRecordingAsset(record: RecordingAssetRecord): Promis
 
   const encodedId = encodeURIComponent(record.assetId)
   for (const range of ranges) {
-    const slice = record.wavBlob.slice(range.start, range.end)
+    const slice = uploadBlob.slice(range.start, range.end)
     const response = await fetch(`/api/assets/${encodedId}/chunks/${range.index}`, {
       method: 'PUT',
       credentials: 'same-origin',
@@ -473,7 +558,7 @@ export async function uploadRecordingAsset(record: RecordingAssetRecord): Promis
   await apiJson<{ ok: boolean }>(`/api/assets/${encodedId}/complete`, {
     method: 'POST',
     body: {
-      mimeType: record.wavBlob.type || 'audio/wav',
+      mimeType: uploadBlob.type || 'audio/wav',
       sampleRate: record.sampleRate,
       durationSec: record.durationSec,
       byteLength: totalBytes,

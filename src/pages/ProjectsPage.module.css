@@ -75,6 +75,10 @@
   flex-wrap: wrap;
 }
 
+.hiddenFileInput {
+  display: none;
+}
+
 .primaryBtn,
 .secondaryBtn,
 .dangerBtn,
@@ -366,7 +370,8 @@
 
 .folderBadge,
 .originBadge,
-.sharedBadge {
+.sharedBadge,
+.localOnlyBadge {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -375,6 +380,12 @@
   font-size: 11px;
   font-weight: 600;
   flex-shrink: 0;
+}
+
+.localOnlyBadge {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  color: var(--text-secondary);
 }
 
 .folderBadge {
@@ -545,6 +556,20 @@
   width: 100%;
 }
 
+.openChoiceAux {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.openChoiceAux > button {
+  width: 100%;
+  white-space: normal;
+  text-align: center;
+}
+
 /* Confirmation dialogs */
 .dialogBody {
   display: flex;
@@ -592,7 +617,13 @@
   .headerActions {
     width: 100%;
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .headerActions > button {
+    min-width: 0;
+    padding: 0 10px;
+    font-size: var(--text-xs);
   }
 
   .rowInner {

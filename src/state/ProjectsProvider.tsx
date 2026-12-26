@@ -37,6 +37,7 @@ import type {
   Project,
   ProjectMasteringSettings,
   ProjectStorePort,
+  ProjectSyncMode,
   Tick,
   TimeSignature,
   Track,
@@ -106,12 +107,20 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
     [],
   )
 
-  const flushNow = useCallback(() => {
-    if (!hydratedRef.current || readOnlyRef.current || !dirtyRef.current) {
-      return
+  const flushNow = useCallback(async (): Promise<{
+    readonly ok: boolean
+    readonly errorCode?: 'quota' | 'security' | 'readonly' | 'unknown'
+  }> => {
+    if (readOnlyRef.current) {
+      return { ok: false, errorCode: 'readonly' }
+    }
+    if (!hydratedRef.current || !dirtyRef.current) {
+      return { ok: true }
     }
     dirtyRef.current = false
-    void store.save(projectsRef.current).then(handleSaveResult)
+    const result = await store.save(projectsRef.current)
+    handleSaveResult(result)
+    return result
   }, [store, handleSaveResult])
 
   // Initial hydration
@@ -184,7 +193,7 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
     }
     dirtyRef.current = true
     const timer = window.setTimeout(() => {
-      flushNow()
+      void flushNow()
     }, SAVE_DEBOUNCE_MS)
     return () => {
       window.clearTimeout(timer)
@@ -195,11 +204,11 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
   useEffect(() => {
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
-        flushNow()
+        void flushNow()
       }
     }
     const onPageHide = () => {
-      flushNow()
+      void flushNow()
     }
     document.addEventListener('visibilitychange', onVisibilityChange)
     window.addEventListener('pagehide', onPageHide)
@@ -299,13 +308,47 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
       dirtyRef.current = true
       if (hydratedRef.current) {
         skipNextPersistRef.current = true
-        flushNow()
+        void flushNow()
       }
       dispatch({ type: 'DELETE_PROJECT', projectId })
       return true
     },
     [flushNow],
   )
+
+  const setProjectSyncMode = useCallback((projectId: string, mode: ProjectSyncMode) => {
+    if (readOnlyRef.current) return
+    const action = {
+      type: 'SET_PROJECT_SYNC_MODE' as const,
+      projectId,
+      syncMode: mode,
+      now: Date.now(),
+    }
+    const nextState = projectReducer(
+      {
+        projects: projectsRef.current,
+        loadStatus: loadStatusRef.current,
+        hydrated: hydratedRef.current,
+        undoHistory: undoHistoryRef.current,
+      },
+      action,
+    )
+    if (nextState.projects !== projectsRef.current) {
+      projectsRef.current = nextState.projects
+      dirtyRef.current = true
+    }
+    dispatch(action)
+  }, [])
+
+  const importArchivedProject = useCallback((project: Project) => {
+    if (readOnlyRef.current) return
+    projectsRef.current = {
+      ...projectsRef.current,
+      [project.id]: project,
+    }
+    dirtyRef.current = true
+    dispatch({ type: 'UPSERT_PROJECT', project })
+  }, [])
 
   const setProjectFolder = useCallback(
     (projectId: string, folderName: string | undefined) => {
@@ -840,6 +883,9 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
       deleteProject,
       setProjectFolder,
       setProjectBand,
+      setProjectSyncMode,
+      importArchivedProject,
+      flushNow,
       renameProject,
       addTrack,
       deleteTrack,
@@ -894,6 +940,9 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
       deleteProject,
       setProjectFolder,
       setProjectBand,
+      setProjectSyncMode,
+      importArchivedProject,
+      flushNow,
       renameProject,
       addTrack,
       deleteTrack,

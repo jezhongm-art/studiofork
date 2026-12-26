@@ -34,6 +34,7 @@ import {
   loadManualLatencyOffsetMs,
   saveManualLatencyOffsetMs,
 } from '../storage/audioCalibrationStore.ts'
+import { loadCloudStoragePrefs } from '../storage/cloudStoragePrefsStore.ts'
 import {
   MIN_CLIP_TICKS,
   type ActiveModal,
@@ -527,11 +528,13 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
 
       let markedPending = false
       try {
+        const storagePrefs = loadCloudStoragePrefs()
         const result = await micRecorder.stop({
           rawStartTick,
           bpm,
           assetId,
           manualOffsetMs: manualLatencyOffsetMsRef.current,
+          autoTrimSilence: storagePrefs.autoTrimRecordingSilence,
         })
         if (myGen !== sessionGenRef.current) {
           return
