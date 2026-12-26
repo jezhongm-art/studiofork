@@ -758,21 +758,6 @@
   text-overflow: ellipsis;
 }
 
-.waveformBars {
-  flex: 1 1 auto;
-  display: flex;
-  align-items: center;
-  justify-content: space-evenly;
-  gap: 2px;
-  padding: 4px 6px;
-}
-
-.waveformBar {
-  width: 2px;
-  border-radius: 1px;
-  opacity: 0.75;
-}
-
 .patternMiniGrid {
   flex: 1 1 auto;
   display: flex;

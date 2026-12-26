@@ -12,7 +12,7 @@ import {
   Upload,
   Waves,
 } from 'lucide-react'
-import { useEffect, useRef, useState, type ChangeEvent } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type ChangeEvent } from 'react'
 import { AUTOPITCH_NOTE_NAMES } from '../../../domain/autoPitchDsp.ts'
 import {
   MAX_IR_DURATION_SEC,
@@ -227,6 +227,7 @@ export function FxAutoPitchPanel() {
   const { updateTrackFx, isReadOnly } = useProjects()
   const {
     project,
+    transport,
     ui,
     autoPitchStatusByTrack,
     namStatusByTrack,
@@ -234,6 +235,12 @@ export function FxAutoPitchPanel() {
     resumeAudio,
     setActiveFxCategory,
   } = useStudioSession()
+
+  const transportSnapshot = useSyncExternalStore(
+    transport.subscribe,
+    transport.getSnapshot,
+    transport.getSnapshot,
+  )
 
   const activeCategory = ui.activeFxCategory
   const [namAssets, setNamAssets] = useState<readonly FxCustomAssetRecord[]>([])
@@ -266,7 +273,8 @@ export function FxAutoPitchPanel() {
     activeCategory === 'dynamics' &&
       selectedTrack &&
       selectedTrack.fx.fxEnabled &&
-      selectedTrack.fx.compressor?.enabled,
+      selectedTrack.fx.compressor?.enabled &&
+      (transportSnapshot.isPlaying || selectedTrack.monitorEnabled === true),
   )
   const selectedTrackId = selectedTrack?.id ?? null
 

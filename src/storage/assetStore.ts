@@ -1,4 +1,3 @@
-import { getBuiltinSynthCache } from '../audio/builtinSynthCache.ts'
 import type {
   AssetPeaksResult,
   AssetStorePort,
@@ -82,9 +81,22 @@ function isValidStoredRecord(value: unknown): value is RecordingAssetRecord {
   )
 }
 
-export function createAssetStore(
-  builtinCache: AssetStorePort = getBuiltinSynthCache(),
-): AssetStorePort {
+export function createAssetStore(builtinCache?: AssetStorePort): AssetStorePort {
+  let resolvedBuiltinCache: AssetStorePort | null = builtinCache ?? null
+  let builtinCachePromise: Promise<AssetStorePort> | null = null
+
+  function loadBuiltinCache(): Promise<AssetStorePort> {
+    if (resolvedBuiltinCache) {
+      return Promise.resolve(resolvedBuiltinCache)
+    }
+    if (!builtinCachePromise) {
+      builtinCachePromise = import('../audio/builtinSynthCache.ts').then((mod) => {
+        resolvedBuiltinCache = mod.getBuiltinSynthCache()
+        return resolvedBuiltinCache
+      })
+    }
+    return builtinCachePromise
+  }
   const peaksCache = new Map<string, readonly number[]>()
   const bufferCache = new Map<string, CachedRecBufferEntry>()
   const inFlightDecodes = new Map<string, Promise<AudioBuffer | null>>()
@@ -381,7 +393,8 @@ export function createAssetStore(
 
     async getPeaks(assetId: string): Promise<AssetPeaksResult> {
       if (!isRecordingAssetId(assetId)) {
-        return builtinCache.getPeaks(assetId)
+        const cache = await loadBuiltinCache()
+        return cache.getPeaks(assetId)
       }
       const cached = peaksCache.get(assetId)
       if (cached) {
@@ -397,7 +410,8 @@ export function createAssetStore(
 
     async getAudioBuffer(assetId: string, ctx: BaseAudioContext): Promise<AudioBuffer | null> {
       if (!isRecordingAssetId(assetId)) {
-        return builtinCache.getAudioBuffer(assetId, ctx)
+        const cache = await loadBuiltinCache()
+        return cache.getAudioBuffer(assetId, ctx)
       }
       const cached = bufferCache.get(assetId)
       if (cached) {
@@ -445,7 +459,7 @@ export function createAssetStore(
     },
 
     releaseInactiveBuffers(activeAssetIds: ReadonlySet<string>): void {
-      builtinCache.releaseInactiveBuffers(activeAssetIds)
+      resolvedBuiltinCache?.releaseInactiveBuffers(activeAssetIds)
       for (const [assetId, entry] of bufferCache.entries()) {
         if (!activeAssetIds.has(assetId)) {
           bufferCache.delete(assetId)

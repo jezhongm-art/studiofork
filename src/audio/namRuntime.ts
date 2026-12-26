@@ -62,8 +62,9 @@ async function ensureNamWorkletRegistered(ctx: BaseAudioContext): Promise<boolea
 }
 
 /**
- * Dynamically loads `@happysoftware/nam-web`, initializes the NAM AudioWorklet + WASM runtime
- * from `/worklets/nam/`, and loads the given `.nam` model bytes.
+ * Initializes the NAM AudioWorklet + WASM runtime from `/worklets/nam/` and loads the
+ * given `.nam` model bytes via the `@happysoftware/nam-web` worklet message protocol.
+ * Talks directly to `workletNode.port` so Vite does not emit duplicate NAM assets in `dist/assets/`.
  * Returns `null` on any failure so callers can safely fall back to built-in amp models.
  */
 export async function createNamAudioNode(
@@ -85,10 +86,7 @@ export async function createNamAudioNode(
       return null
     }
 
-    const [{ NamNode }, wasmBinary] = await Promise.all([
-      import('@happysoftware/nam-web'),
-      fetchNamWasmBinary(),
-    ])
+    const wasmBinary = await fetchNamWasmBinary()
     const workletNode = new AudioWorkletNode(ctx, 'nam-processor', {
       numberOfInputs: 1,
       numberOfOutputs: 1,
@@ -98,16 +96,22 @@ export async function createNamAudioNode(
         quantum: 128,
       },
     })
-    const namNode = new NamNode(workletNode)
+
+    const disposeWorklet = () => {
+      try {
+        workletNode.port.onmessage = null
+        workletNode.disconnect()
+      } catch {
+        // ignore already disposed node
+      }
+    }
 
     try {
       await new Promise<number>((resolve, reject) => {
         let settled = false
         let timeoutId: ReturnType<typeof setTimeout> | null = null
-        let unsubError: (() => void) | null = null
         const cleanup = () => {
-          unsubError?.()
-          unsubError = null
+          workletNode.port.onmessage = null
           if (timeoutId !== null) {
             globalThis.clearTimeout(timeoutId)
             timeoutId = null
@@ -126,53 +130,56 @@ export async function createNamAudioNode(
           reject(err)
         }
 
-        unsubError = namNode.on((ev) => {
-          if (ev.type === 'error') {
-            settleReject(new Error(ev.message))
+        workletNode.port.onmessage = (event: MessageEvent) => {
+          const data = event.data as
+            | { type?: string; id?: number | null; expectedSampleRate?: number; message?: string }
+            | undefined
+          if (!data || typeof data !== 'object') return
+          if (data.type === 'loaded' && data.id === 1) {
+            settleResolve(typeof data.expectedSampleRate === 'number' ? data.expectedSampleRate : ctx.sampleRate)
+          } else if (data.type === 'error') {
+            settleReject(new Error(data.message ?? 'NAM processor error'))
           }
-        })
+        }
 
         timeoutId = globalThis.setTimeout(() => {
           settleReject(new Error('NAM model load timed out'))
         }, NAM_LOAD_TIMEOUT_MS)
 
-        void namNode.loadModel(modelBytes.slice(0)).then(settleResolve, settleReject)
+        const payloadCopy = modelBytes.slice(0)
+        workletNode.port.postMessage({ type: 'loadModel', id: 1, bytes: payloadCopy }, [payloadCopy])
       })
     } catch (loadError) {
-      namNode.dispose()
+      disposeWorklet()
       throw loadError
     }
 
     return {
       assetId,
-      audioNode: namNode.node,
+      audioNode: workletNode,
       setInputGainDb(db: number): void {
         try {
-          namNode.setInputGainDb(db)
+          workletNode.port.postMessage({ type: 'setInputGain', db })
         } catch {
           // ignore if disposed
         }
       },
       setOutputGainDb(db: number): void {
         try {
-          namNode.setOutputGainDb(db)
+          workletNode.port.postMessage({ type: 'setOutputGain', db })
         } catch {
           // ignore if disposed
         }
       },
       setBypass(on: boolean): void {
         try {
-          namNode.setBypass(on)
+          workletNode.port.postMessage({ type: 'setBypass', on })
         } catch {
           // ignore if disposed
         }
       },
       dispose(): void {
-        try {
-          namNode.dispose()
-        } catch {
-          // ignore already disposed node
-        }
+        disposeWorklet()
       },
     }
   } catch (error) {

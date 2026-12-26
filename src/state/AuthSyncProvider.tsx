@@ -180,6 +180,8 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
   const conflictRef = useRef(conflictByProjectId)
   const bandsRef = useRef(bands)
   const syncInFlightRef = useRef(false)
+  const pendingPushRef = useRef(false)
+  const pushDirtyProjectsRef = useRef<() => Promise<void>>(async () => {})
   const lastSyncedUpdatedAtRef = useRef<Map<string, number>>(new Map())
   const uploadedAssetIdsRef = useRef<Set<string>>(new Set())
 
@@ -333,6 +335,85 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
     }
   }, [])
 
+  const pushDirtyProjects = useCallback(async (): Promise<void> => {
+    if (!userRef.current || isReadOnly) {
+      return
+    }
+    if (syncInFlightRef.current) {
+      pendingPushRef.current = true
+      return
+    }
+    const dirtyProjects = Object.values(projectsRef.current).filter((project) => {
+      if (project.isSeedDemo || project.syncMode === 'local') {
+        return false
+      }
+      if (conflictRef.current[project.id]) {
+        return false
+      }
+      const lastSynced = lastSyncedUpdatedAtRef.current.get(project.id) ?? -1
+      return project.updatedAt > lastSynced
+    })
+    if (dirtyProjects.length === 0) {
+      return
+    }
+    if (!isBrowserOnline()) {
+      setSyncStatus('offline')
+      return
+    }
+
+    syncInFlightRef.current = true
+    setSyncStatus('syncing')
+    setSyncError(null)
+    try {
+      let hasConflict = false
+      for (const project of dirtyProjects) {
+        const latest = projectsRef.current[project.id]
+        if (
+          !latest ||
+          latest.isSeedDemo ||
+          latest.syncMode === 'local' ||
+          conflictRef.current[latest.id]
+        ) {
+          continue
+        }
+        const res = await pushProjectWithLock(latest)
+        if (res.status === 'conflict') {
+          hasConflict = true
+        }
+      }
+      if (hasConflict) {
+        setSyncStatus('error')
+        setSyncError('他のメンバーと編集が競合しました。コラボパネルから解決してください。')
+      } else {
+        setSyncStatus('synced')
+      }
+    } catch (error) {
+      if (error instanceof CloudApiError && error.status === 401) {
+        pendingPushRef.current = false
+        setUser(null)
+        setSyncStatus('local')
+        setSyncError(null)
+      } else if (!isBrowserOnline()) {
+        setSyncStatus('offline')
+      } else {
+        setSyncStatus('error')
+        setSyncError(error instanceof Error ? error.message : 'クラウド同期に失敗しました。')
+      }
+    } finally {
+      syncInFlightRef.current = false
+      if (pendingPushRef.current && userRef.current && isBrowserOnline() && !isReadOnly) {
+        pendingPushRef.current = false
+        window.setTimeout(() => {
+          void pushDirtyProjectsRef.current()
+        }, 0)
+      }
+    }
+  }, [isReadOnly, pushProjectWithLock])
+
+  useLayoutEffect(() => {
+    pushDirtyProjectsRef.current = pushDirtyProjects
+  }, [pushDirtyProjects])
+
   const syncNow = useCallback(async (): Promise<void> => {
     if (!userRef.current || syncInFlightRef.current) {
       return
@@ -439,6 +520,7 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
       }
     } catch (error) {
       if (error instanceof CloudApiError && error.status === 401) {
+        pendingPushRef.current = false
         setUser(null)
         setSyncStatus('local')
         setSyncError(null)
@@ -450,6 +532,12 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
       }
     } finally {
       syncInFlightRef.current = false
+      if (pendingPushRef.current && userRef.current && isBrowserOnline() && !isReadOnly) {
+        pendingPushRef.current = false
+        window.setTimeout(() => {
+          void pushDirtyProjectsRef.current()
+        }, 0)
+      }
     }
   }, [applyMergedProjects, isReadOnly, pushProjectWithLock])
 
@@ -506,61 +594,20 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
     }
 
     const timer = window.setTimeout(() => {
-      void (async () => {
-        if (!userRef.current || syncInFlightRef.current) {
-          return
-        }
-        if (!isBrowserOnline()) {
-          setSyncStatus('offline')
-          return
-        }
-        syncInFlightRef.current = true
-        setSyncStatus('syncing')
-        setSyncError(null)
-        try {
-          let hasConflict = false
-          for (const project of dirtyProjects) {
-            const latest = projectsRef.current[project.id]
-            if (
-              !latest ||
-              latest.isSeedDemo ||
-              latest.syncMode === 'local' ||
-              conflictRef.current[latest.id]
-            ) {
-              continue
-            }
-            const res = await pushProjectWithLock(latest)
-            if (res.status === 'conflict') {
-              hasConflict = true
-            }
-          }
-          if (hasConflict) {
-            setSyncStatus('error')
-            setSyncError('他のメンバーと編集が競合しました。コラボパネルから解決してください。')
-          } else {
-            setSyncStatus('synced')
-          }
-        } catch (error) {
-          if (error instanceof CloudApiError && error.status === 401) {
-            setUser(null)
-            setSyncStatus('local')
-            setSyncError(null)
-          } else if (!isBrowserOnline()) {
-            setSyncStatus('offline')
-          } else {
-            setSyncStatus('error')
-            setSyncError(error instanceof Error ? error.message : 'クラウド同期に失敗しました。')
-          }
-        } finally {
-          syncInFlightRef.current = false
-        }
-      })()
+      if (!userRef.current) {
+        return
+      }
+      if (syncInFlightRef.current) {
+        pendingPushRef.current = true
+        return
+      }
+      void pushDirtyProjects()
     }, PUSH_DEBOUNCE_MS)
 
     return () => {
       window.clearTimeout(timer)
     }
-  }, [projects, user, hydrated, isReadOnly, pushProjectWithLock])
+  }, [projects, user, hydrated, isReadOnly, pushDirtyProjects])
 
   const login = useCallback(async (username: string, password: string) => {
     try {
@@ -604,6 +651,7 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
     } catch {
       // Clear local auth state even if offline
     }
+    pendingPushRef.current = false
     lastSyncedUpdatedAtRef.current.clear()
     uploadedAssetIdsRef.current.clear()
     setUser(null)

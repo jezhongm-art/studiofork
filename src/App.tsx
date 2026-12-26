@@ -2,11 +2,15 @@ import { lazy, Suspense } from 'react'
 import { BrowserRouter, Link, Route, Routes } from 'react-router-dom'
 import { AppShell } from './components/AppShell.tsx'
 import { ErrorBoundary } from './components/ErrorBoundary.tsx'
-import { HomePage } from './pages/HomePage.tsx'
-import { ProjectsPage } from './pages/ProjectsPage.tsx'
 import { AuthSyncProvider } from './state/AuthSyncProvider.tsx'
 import { ProjectsProvider } from './state/ProjectsProvider.tsx'
 
+const HomePage = lazy(() =>
+  import('./pages/HomePage.tsx').then((m) => ({ default: m.HomePage })),
+)
+const ProjectsPage = lazy(() =>
+  import('./pages/ProjectsPage.tsx').then((m) => ({ default: m.ProjectsPage })),
+)
 const StudioPage = lazy(() =>
   import('./pages/StudioPage.tsx').then((m) => ({ default: m.StudioPage })),
 )
@@ -99,8 +103,22 @@ export default function App() {
           <AuthSyncProvider>
             <Routes>
               <Route element={<AppShell />}>
-                <Route path="/" element={<HomePage />} />
-                <Route path="/projects" element={<ProjectsPage />} />
+                <Route
+                  path="/"
+                  element={
+                    <Suspense fallback={<RouteLoadingFallback />}>
+                      <HomePage />
+                    </Suspense>
+                  }
+                />
+                <Route
+                  path="/projects"
+                  element={
+                    <Suspense fallback={<RouteLoadingFallback />}>
+                      <ProjectsPage />
+                    </Suspense>
+                  }
+                />
                 <Route
                   path="/studio/:projectId"
                   element={

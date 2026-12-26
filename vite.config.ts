@@ -12,6 +12,20 @@ export default defineConfig({
   worker: {
     format: 'es',
   },
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: 'vendor-react',
+              test: /[\\/]node_modules[\\/](react|react-dom|react-router|react-router-dom|scheduler)[\\/]/,
+            },
+          ],
+        },
+      },
+    },
+  },
   plugins: [
     react(),
     VitePWA({
@@ -59,7 +73,37 @@ export default defineConfig({
         navigateFallbackDenylist: [/^\/api\//, /^\/worklets\//],
         cleanupOutdatedCaches: true,
         globPatterns: ['**/*.{js,css,html,wasm}'],
-        globIgnores: ['assets/nam-wasm-*.wasm', 'assets/worklet-*.js'],
+        globIgnores: [
+          'worklets/nam/**',
+          'assets/lamejs-*.js',
+          'assets/nam-wasm-*.wasm',
+          'assets/worklet-*.js',
+          'assets/ExportShareModal-*',
+          'assets/StorageManagerModal-*',
+          'assets/AiToolsPanel-*',
+          'assets/InvitePage*',
+          'assets/BandInvitePage*',
+        ],
+        runtimeCaching: [
+          {
+            urlPattern: ({ url }) =>
+              url.pathname.startsWith('/worklets/nam/') ||
+              /^\/assets\/(lamejs|ExportShareModal|StorageManagerModal|AiToolsPanel|InvitePage|BandInvitePage)-.*\.(js|css)$/.test(
+                url.pathname,
+              ),
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'studiofork-ondemand-assets-v1',
+              expiration: {
+                maxEntries: 32,
+                maxAgeSeconds: 60 * 60 * 24 * 30,
+              },
+              cacheableResponse: {
+                statuses: [0, 200],
+              },
+            },
+          },
+        ],
       },
     }),
   ],

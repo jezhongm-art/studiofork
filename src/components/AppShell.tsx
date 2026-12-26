@@ -12,7 +12,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react'
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
   applyPwaUpdate,
@@ -21,8 +21,11 @@ import {
 } from '../pwa/registerPwa.ts'
 import { useAuthSync, type SyncStatus } from '../state/authSyncContext.ts'
 import { useProjects } from '../state/projectsContext.ts'
-import { AuthModal } from './modals/AuthModal.tsx'
 import styles from './AppShell.module.css'
+
+const AuthModal = lazy(() =>
+  import('./modals/AuthModal.tsx').then((m) => ({ default: m.AuthModal })),
+)
 
 function syncStatusLabel(status: SyncStatus): string {
   switch (status) {
@@ -43,7 +46,8 @@ export function AppShell() {
   const location = useLocation()
   const navigate = useNavigate()
   const { projects, storageNotice, dismissStorageNotice, createProject } = useProjects()
-  const { user, syncStatus, syncError, openAuthModal, syncNow, logout } = useAuthSync()
+  const { user, syncStatus, syncError, authModalOpen, openAuthModal, syncNow, logout } =
+    useAuthSync()
 
   const pwa = useSyncExternalStore(subscribePwa, getPwaSnapshot, getPwaSnapshot)
   const [updateDismissed, setUpdateDismissed] = useState(false)
@@ -277,7 +281,11 @@ export function AppShell() {
           </div>
         </div>
       )}
-      <AuthModal />
+      {authModalOpen && (
+        <Suspense fallback={null}>
+          <AuthModal />
+        </Suspense>
+      )}
     </div>
   )
 }

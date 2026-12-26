@@ -5,6 +5,7 @@ import {
 } from '../src/domain/aiSongstarterCore.ts'
 import { sanitizeBandId } from '../src/domain/band.ts'
 import { detectVersionConflict } from '../src/domain/collab.ts'
+import { normalizeAllowedAudioMimeType } from '../src/domain/security.ts'
 import { extractReferencedRecAssetIdsFromPayloadJson } from '../src/domain/storageQuota.ts'
 import {
   buildClearSessionCookie,
@@ -42,13 +43,23 @@ import {
   handleTogglePublicLike,
 } from './collab.ts'
 import type { Env } from './env.ts'
+import { jsonResponse, PROJECT_ID_PATTERN, readJsonBody } from './http.ts'
+import {
+  consumeRateLimit,
+  getClientIp,
+  RATE_LIMIT_POLICIES,
+  rateLimitExceededResponse,
+} from './rateLimit.ts'
 import {
   completeAssetUpload,
   createAssetReadStream,
+  deleteProjectAudioAssets,
+  ensureProjectAudioAssetsBackfilled,
   getCloudStorageUsage,
   getStorageBackend,
   putAssetChunk,
   runCloudStorageGc,
+  syncProjectAudioAssets,
   type AudioAssetRow,
 } from './storage/audioObjectStorage.ts'
 
@@ -57,7 +68,6 @@ const MAX_AI_PROMPT_CHARS = 300
 const AI_SONGSTARTER_TIMEOUT_MS = 9000
 const WORKERS_AI_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast'
 const ASSET_ID_PATTERN = /^asset:rec:[a-zA-Z0-9_-]{4,80}$/
-const PROJECT_ID_PATTERN = /^[a-zA-Z0-9_-]{2,80}$/
 
 interface AuthedUser {
   readonly id: string
@@ -76,39 +86,6 @@ interface ProjectRow {
   readonly allow_fork: number
   readonly version: number
   readonly payload_json: string
-}
-
-function jsonResponse(
-  body: unknown,
-  status: number = 200,
-  extraHeaders?: Record<string, string>,
-): Response {
-  const headers = new Headers({
-    'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store',
-  })
-  if (extraHeaders) {
-    for (const [k, v] of Object.entries(extraHeaders)) {
-      headers.set(k, v)
-    }
-  }
-  return new Response(JSON.stringify(body), { status, headers })
-}
-
-async function readJsonBody(
-  request: Request,
-  maxBytes: number = 64 * 1024,
-): Promise<{ readonly ok: true; readonly data: unknown } | { readonly ok: false; readonly status: number; readonly error: string }> {
-  const raw = await request.text()
-  const byteLength = new TextEncoder().encode(raw).byteLength
-  if (byteLength > maxBytes) {
-    return { ok: false, status: 413, error: 'リクエストサイズが上限を超えています。' }
-  }
-  try {
-    return { ok: true, data: JSON.parse(raw) as unknown }
-  } catch {
-    return { ok: false, status: 400, error: 'Invalid JSON body' }
-  }
 }
 
 async function getAuthenticatedUser(request: Request, env: Env): Promise<AuthedUser | null> {
@@ -155,15 +132,16 @@ async function canAccessAsset(
   if (viewerUserId && viewerUserId === assetOwnerId) {
     return true
   }
-  const quotedAssetId = JSON.stringify(assetId)
+  await ensureProjectAudioAssetsBackfilled(env)
   if (viewerUserId) {
     const row = await env.DB.prepare(
       `SELECT 1 AS found
-       FROM projects p
+       FROM project_audio_assets paa
+       JOIN projects p ON p.id = paa.project_id
        LEFT JOIN project_collaborators pc ON pc.project_id = p.id AND pc.user_id = ?
        LEFT JOIN band_members bm_viewer ON p.band_id IS NOT NULL AND bm_viewer.band_id = p.band_id AND bm_viewer.user_id = ?
-       WHERE p.deleted_at IS NULL
-         AND instr(p.payload_json, ?) > 0
+       WHERE paa.asset_id = ?
+         AND p.deleted_at IS NULL
          AND (p.is_public = 1 OR p.owner_id = ? OR pc.user_id IS NOT NULL OR bm_viewer.user_id IS NOT NULL)
          AND (
            p.owner_id = ?
@@ -175,7 +153,7 @@ async function canAccessAsset(
       .bind(
         viewerUserId,
         viewerUserId,
-        quotedAssetId,
+        assetId,
         viewerUserId,
         assetOwnerId,
         assetOwnerId,
@@ -186,10 +164,11 @@ async function canAccessAsset(
   }
   const row = await env.DB.prepare(
     `SELECT 1 AS found
-     FROM projects p
-     WHERE p.is_public = 1
+     FROM project_audio_assets paa
+     JOIN projects p ON p.id = paa.project_id
+     WHERE paa.asset_id = ?
+       AND p.is_public = 1
        AND p.deleted_at IS NULL
-       AND instr(p.payload_json, ?) > 0
        AND (
          p.owner_id = ?
          OR EXISTS (SELECT 1 FROM project_collaborators pc_owner WHERE pc_owner.project_id = p.id AND pc_owner.user_id = ?)
@@ -197,7 +176,7 @@ async function canAccessAsset(
        )
      LIMIT 1`,
   )
-    .bind(quotedAssetId, assetOwnerId, assetOwnerId, assetOwnerId)
+    .bind(assetId, assetOwnerId, assetOwnerId, assetOwnerId)
     .first<{ found: number }>()
   return row !== null
 }
@@ -617,6 +596,8 @@ async function handlePutProject(
       .run()
   }
 
+  await syncProjectAudioAssets(env, projectId, payloadJson)
+
   return jsonResponse({
     ok: true,
     id: projectId,
@@ -653,6 +634,8 @@ async function handleDeleteProject(
   if (!result.meta || result.meta.changes === 0) {
     return jsonResponse({ error: 'プロジェクトが見つかりません。' }, 404)
   }
+
+  await deleteProjectAudioAssets(env, projectId)
 
   const url = new URL(request.url)
   const gcParam = url.searchParams.get('gc')
@@ -809,13 +792,17 @@ async function handleGetAssetBinary(
     return jsonResponse({ error: 'この音声アセットへアクセスできません。' }, 403)
   }
 
+  const safeContentType = normalizeAllowedAudioMimeType(row.mime_type) ?? 'application/octet-stream'
   const stream = createAssetReadStream(env, row)
   return new Response(stream, {
     status: 200,
     headers: {
-      'Content-Type': row.mime_type || 'audio/wav',
+      'Content-Type': safeContentType,
       'Content-Length': String(row.byte_length),
       'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; sandbox",
+      'Content-Disposition': 'attachment; filename="asset"',
     },
   })
 }
@@ -871,8 +858,12 @@ async function handleCompleteAsset(
     return jsonResponse({ error: 'Invalid asset completion payload' }, 400)
   }
 
+  if (record.mimeType !== undefined && typeof record.mimeType !== 'string') {
+    return jsonResponse({ error: '許可されていない音声 MIME タイプです。' }, 400)
+  }
+
   const result = await completeAssetUpload(env, user.id, assetId, {
-    mimeType: typeof record.mimeType === 'string' ? record.mimeType : 'audio/wav',
+    mimeType: record.mimeType === undefined ? 'audio/wav' : record.mimeType,
     sampleRate: record.sampleRate,
     durationSec: record.durationSec,
     byteLength: record.byteLength,
@@ -1051,16 +1042,45 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     })
   }
 
-  // AI Songstarter (works for both anonymous and logged-in users; CSRF-checked above)
+  // AI Songstarter (rate-limited per user or stricter per-IP when anonymous; CSRF-checked above)
   if (method === 'POST' && path === '/api/ai/songstarter') {
+    const user = await getAuthenticatedUser(request, env)
+    const policy = user
+      ? RATE_LIMIT_POLICIES.aiSongstarterUser
+      : RATE_LIMIT_POLICIES.aiSongstarterAnon
+    const bucketKey = user
+      ? `ai:songstarter:user:${user.id}`
+      : `ai:songstarter:ip:${getClientIp(request)}`
+    const rl = await consumeRateLimit(env, bucketKey, policy.limit, policy.windowMs)
+    if (!rl.allowed) {
+      return rateLimitExceededResponse(rl.retryAfterSec)
+    }
     return handleAiSongstarter(request, env)
   }
 
   // Auth routes
   if (method === 'POST' && path === '/api/auth/register') {
+    const rl = await consumeRateLimit(
+      env,
+      `auth:register:ip:${getClientIp(request)}`,
+      RATE_LIMIT_POLICIES.register.limit,
+      RATE_LIMIT_POLICIES.register.windowMs,
+    )
+    if (!rl.allowed) {
+      return rateLimitExceededResponse(rl.retryAfterSec)
+    }
     return handleRegister(request, env)
   }
   if (method === 'POST' && path === '/api/auth/login') {
+    const rl = await consumeRateLimit(
+      env,
+      `auth:login:ip:${getClientIp(request)}`,
+      RATE_LIMIT_POLICIES.login.limit,
+      RATE_LIMIT_POLICIES.login.windowMs,
+    )
+    if (!rl.allowed) {
+      return rateLimitExceededResponse(rl.retryAfterSec)
+    }
     return handleLogin(request, env)
   }
   if (method === 'POST' && path === '/api/auth/logout') {
@@ -1097,9 +1117,18 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     return handleGetPublicProject(decodeURIComponent(publicProjectMatch[1]), env)
   }
 
-  // Band invites (preview is public; accept requires auth)
+  // Band invites (preview is public; accept requires auth; rate-limited per IP)
   const bandInviteAcceptMatch = /^\/api\/band-invites\/([^/]+)\/accept$/.exec(path)
   if (method === 'POST' && bandInviteAcceptMatch) {
+    const rl = await consumeRateLimit(
+      env,
+      `invites:ip:${getClientIp(request)}`,
+      RATE_LIMIT_POLICIES.invites.limit,
+      RATE_LIMIT_POLICIES.invites.windowMs,
+    )
+    if (!rl.allowed) {
+      return rateLimitExceededResponse(rl.retryAfterSec)
+    }
     const user = await getAuthenticatedUser(request, env)
     if (!user) return jsonResponse({ error: 'ログインが必要です。' }, 401)
     return handleAcceptBandInvite(decodeURIComponent(bandInviteAcceptMatch[1]), user, env)
@@ -1107,6 +1136,15 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
 
   const bandInvitePreviewMatch = /^\/api\/band-invites\/([^/]+)$/.exec(path)
   if (method === 'GET' && bandInvitePreviewMatch) {
+    const rl = await consumeRateLimit(
+      env,
+      `invites:ip:${getClientIp(request)}`,
+      RATE_LIMIT_POLICIES.invites.limit,
+      RATE_LIMIT_POLICIES.invites.windowMs,
+    )
+    if (!rl.allowed) {
+      return rateLimitExceededResponse(rl.retryAfterSec)
+    }
     return handleGetBandInvitePreview(decodeURIComponent(bandInvitePreviewMatch[1]), env)
   }
 
@@ -1154,9 +1192,18 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     }
   }
 
-  // Invites
+  // Invites (rate-limited per IP)
   const inviteAcceptMatch = /^\/api\/invites\/([^/]+)\/accept$/.exec(path)
   if (method === 'POST' && inviteAcceptMatch) {
+    const rl = await consumeRateLimit(
+      env,
+      `invites:ip:${getClientIp(request)}`,
+      RATE_LIMIT_POLICIES.invites.limit,
+      RATE_LIMIT_POLICIES.invites.windowMs,
+    )
+    if (!rl.allowed) {
+      return rateLimitExceededResponse(rl.retryAfterSec)
+    }
     const user = await getAuthenticatedUser(request, env)
     if (!user) return jsonResponse({ error: 'ログインが必要です。' }, 401)
     return handleAcceptInvite(decodeURIComponent(inviteAcceptMatch[1]), user, env)
@@ -1164,6 +1211,15 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
 
   const invitePreviewMatch = /^\/api\/invites\/([^/]+)$/.exec(path)
   if (method === 'GET' && invitePreviewMatch) {
+    const rl = await consumeRateLimit(
+      env,
+      `invites:ip:${getClientIp(request)}`,
+      RATE_LIMIT_POLICIES.invites.limit,
+      RATE_LIMIT_POLICIES.invites.windowMs,
+    )
+    if (!rl.allowed) {
+      return rateLimitExceededResponse(rl.retryAfterSec)
+    }
     return handleGetInvitePreview(decodeURIComponent(invitePreviewMatch[1]), env)
   }
 

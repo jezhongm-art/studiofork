@@ -1,3 +1,4 @@
+import { normalizeAllowedAudioMimeType } from '../../src/domain/security.ts'
 import {
   CLOUD_GC_GRACE_MS,
   computeUserStorageLimitBytes,
@@ -17,6 +18,7 @@ export {
   computeUserStorageLimitBytes,
   isD1ShardBackend,
   MAX_SINGLE_DB_BYTES,
+  normalizeAllowedAudioMimeType,
   selectBestD1Shard,
   type D1ShardBackend,
   type StorageBackend,
@@ -27,6 +29,13 @@ export const MAX_CHUNKS_PER_ASSET = 40 as const
 export const MAX_ASSET_BYTES = MAX_CHUNK_BYTES * MAX_CHUNKS_PER_ASSET // 20 MiB
 export const MAX_USER_STORAGE_BYTES = computeUserStorageLimitBytes(1) // 200 MiB (scales with shards)
 export const MAX_TOTAL_DB_BYTES = MAX_SINGLE_DB_BYTES // 380 MiB per D1 shard
+export const MAX_INCOMPLETE_ASSETS_PER_USER = 5 as const
+export const INCOMPLETE_ASSET_TTL_MS = 60 * 60 * 1000 // 1 hour
+const BACKFILL_BATCH_SIZE = 20
+const BACKFILL_MAX_BATCHES = 500
+
+let projectAudioAssetsBackfilled = false
+let backfillInFlight: Promise<void> | null = null
 
 export interface AudioAssetRow {
   readonly asset_id: string
@@ -255,6 +264,113 @@ async function checkQuotaForAddition(
   return null
 }
 
+export async function syncProjectAudioAssets(
+  env: Env,
+  projectId: string,
+  payloadJson: string,
+): Promise<void> {
+  const assetIds = Array.from(extractReferencedRecAssetIdsFromPayloadJson(payloadJson))
+  const stmts: D1PreparedStatement[] = [
+    env.DB.prepare('DELETE FROM project_audio_assets WHERE project_id = ?').bind(projectId),
+  ]
+  for (const assetId of assetIds) {
+    stmts.push(
+      env.DB.prepare(
+        'INSERT OR IGNORE INTO project_audio_assets (project_id, asset_id) VALUES (?, ?)',
+      ).bind(projectId, assetId),
+    )
+  }
+  await env.DB.batch(stmts)
+}
+
+export async function deleteProjectAudioAssets(env: Env, projectId: string): Promise<void> {
+  await env.DB.prepare('DELETE FROM project_audio_assets WHERE project_id = ?')
+    .bind(projectId)
+    .run()
+}
+
+/**
+ * Safely backfills `project_audio_assets` in bounded 20-project batches once per isolate
+ * so pre-0004 projects are indexed without exceeding Worker 128 MB RAM.
+ */
+export async function ensureProjectAudioAssetsBackfilled(env: Env): Promise<void> {
+  if (projectAudioAssetsBackfilled) {
+    return
+  }
+  if (backfillInFlight) {
+    return backfillInFlight
+  }
+
+  backfillInFlight = (async () => {
+    let lastId = ''
+    for (let batchIdx = 0; batchIdx < BACKFILL_MAX_BATCHES; batchIdx += 1) {
+      const { results } = await env.DB.prepare(
+        `SELECT p.id, p.payload_json
+         FROM projects p
+         WHERE p.deleted_at IS NULL
+           AND p.id > ?
+           AND NOT EXISTS (
+             SELECT 1 FROM project_audio_assets paa WHERE paa.project_id = p.id
+           )
+         ORDER BY p.id ASC
+         LIMIT ?`,
+      )
+        .bind(lastId, BACKFILL_BATCH_SIZE)
+        .all<{ id: string; payload_json: string }>()
+
+      const rows = results ?? []
+      if (rows.length === 0) {
+        break
+      }
+
+      const stmts: D1PreparedStatement[] = []
+      for (const row of rows) {
+        const refIds = extractReferencedRecAssetIdsFromPayloadJson(row.payload_json)
+        for (const assetId of refIds) {
+          stmts.push(
+            env.DB.prepare(
+              'INSERT OR IGNORE INTO project_audio_assets (project_id, asset_id) VALUES (?, ?)',
+            ).bind(row.id, assetId),
+          )
+        }
+      }
+      if (stmts.length > 0) {
+        await env.DB.batch(stmts)
+      }
+
+      lastId = rows[rows.length - 1].id
+      if (rows.length < BACKFILL_BATCH_SIZE) {
+        break
+      }
+    }
+    projectAudioAssetsBackfilled = true
+  })().finally(() => {
+    backfillInFlight = null
+  })
+
+  return backfillInFlight
+}
+
+async function cleanupStaleIncompleteAssets(
+  env: Env,
+  userId: string,
+  now: number,
+): Promise<void> {
+  const cutoff = now - INCOMPLETE_ASSET_TTL_MS
+  const { results } = await env.DB.prepare(
+    `SELECT asset_id, chunk_count, storage_backend
+     FROM audio_assets
+     WHERE owner_id = ? AND chunk_count = 0 AND created_at <= ?
+     LIMIT 10`,
+  )
+    .bind(userId, cutoff)
+    .all<Pick<AudioAssetRow, 'asset_id' | 'chunk_count' | 'storage_backend'>>()
+
+  for (const stale of results ?? []) {
+    await deleteAssetAndChunks(env, stale)
+  }
+}
+
 export async function putAssetChunk(
   env: Env,
   userId: string,
@@ -273,6 +389,9 @@ export async function putAssetChunk(
     }
   }
 
+  const now = Date.now()
+  await cleanupStaleIncompleteAssets(env, userId, now)
+
   const existing = await env.DB.prepare(
     'SELECT owner_id, byte_length, storage_backend FROM audio_assets WHERE asset_id = ?',
   )
@@ -281,6 +400,21 @@ export async function putAssetChunk(
 
   if (existing && existing.owner_id !== userId) {
     return { ok: false, status: 403, error: 'このアセットへの書き込み権限がありません。' }
+  }
+
+  if (!existing) {
+    const incompleteRow = await env.DB.prepare(
+      'SELECT COUNT(*) AS cnt FROM audio_assets WHERE owner_id = ? AND chunk_count = 0',
+    )
+      .bind(userId)
+      .first<{ cnt: number }>()
+    if (Number(incompleteRow?.cnt ?? 0) >= MAX_INCOMPLETE_ASSETS_PER_USER) {
+      return {
+        ok: false,
+        status: 429,
+        error: '未完了のアップロードが上限に達しています。完了または時間経過後に再試行してください。',
+      }
+    }
   }
 
   let backend: StorageBackend
@@ -317,13 +451,29 @@ export async function putAssetChunk(
     backend = selected.backend
   }
 
-  const quotaErr = await checkQuotaForAddition(
-    env,
-    userId,
-    assetId,
-    (existing?.byte_length ?? 0) + data.byteLength,
-    backend,
-  )
+  // Compute real stored chunk total for this asset (excluding any chunk being replaced)
+  let otherChunksBytes = 0
+  if (existing) {
+    if (backend === 'r2' && env.AUDIO_BUCKET) {
+      const prevHead = await env.AUDIO_BUCKET.head(r2ChunkKey(assetId, chunkIndex))
+      otherChunksBytes = Math.max(0, Number(existing.byte_length ?? 0) - (prevHead?.size ?? 0))
+    } else {
+      const shardDb = resolveD1ShardDb(env, backend)
+      if (!shardDb) {
+        return { ok: false, status: 503, error: '対象ストレージシャードが利用できません。' }
+      }
+      const stats = await shardDb
+        .prepare(
+          'SELECT COALESCE(SUM(LENGTH(data)), 0) AS total_bytes FROM audio_asset_chunks WHERE asset_id = ? AND chunk_index != ?',
+        )
+        .bind(assetId, chunkIndex)
+        .first<{ total_bytes: number }>()
+      otherChunksBytes = Number(stats?.total_bytes ?? 0)
+    }
+  }
+
+  const nextAssetBytes = otherChunksBytes + data.byteLength
+  const quotaErr = await checkQuotaForAddition(env, userId, assetId, nextAssetBytes, backend)
   if (quotaErr) {
     return quotaErr
   }
@@ -334,7 +484,7 @@ export async function putAssetChunk(
        (asset_id, owner_id, mime_type, sample_rate, duration_sec, byte_length, chunk_count, storage_backend, peaks_json, created_at)
        VALUES (?, ?, 'audio/wav', 44100, 0, 0, 0, ?, '[]', ?)`,
     )
-      .bind(assetId, userId, backend, Date.now())
+      .bind(assetId, userId, backend, now)
       .run()
 
     const verifyRow = await env.DB.prepare(
@@ -367,6 +517,13 @@ export async function putAssetChunk(
       .run()
   }
 
+  // Persist real chunk byte total immediately so incomplete uploads count against quota
+  await env.DB.prepare(
+    'UPDATE audio_assets SET byte_length = ? WHERE asset_id = ? AND owner_id = ?',
+  )
+    .bind(nextAssetBytes, assetId, userId)
+    .run()
+
   return { ok: true, storageBackend: backend }
 }
 
@@ -385,6 +542,14 @@ export async function completeAssetUpload(
   assetId: string,
   params: CompleteAssetParams,
 ): Promise<{ readonly ok: true; readonly storageBackend: StorageBackend } | StorageOpError> {
+  const normalizedMimeType = normalizeAllowedAudioMimeType(params.mimeType)
+  if (!normalizedMimeType) {
+    return {
+      ok: false,
+      status: 400,
+      error: '許可されていない音声 MIME タイプです。',
+    }
+  }
   if (
     !Number.isInteger(params.chunkCount) ||
     params.chunkCount < 1 ||
@@ -482,7 +647,7 @@ export async function completeAssetUpload(
      WHERE asset_id = ? AND owner_id = ?`,
   )
     .bind(
-      params.mimeType || 'audio/wav',
+      normalizedMimeType,
       Math.round(params.sampleRate),
       params.durationSec,
       params.byteLength,
@@ -582,6 +747,8 @@ export async function getCloudStorageUsage(
   userId: string,
   now: number = Date.now(),
 ): Promise<CloudStorageUsageReport> {
+  await ensureProjectAudioAssetsBackfilled(env)
+
   const usageByBackend = await getUsageByBackendMap(env)
   const boundShards = getBoundD1Shards(env)
 
@@ -610,91 +777,62 @@ export async function getCloudStorageUsage(
   const totalLimitBytes = activeShards.reduce((sum, shard) => sum + shard.limitBytes, 0)
   const userLimitBytes = getEffectiveUserLimitBytes(env)
 
-  const [{ results: allProjects }, { results: userAssets }] = await Promise.all([
+  const [{ results: projectUsageRows }, { results: userAssets }] = await Promise.all([
     env.DB.prepare(
-      'SELECT id, owner_id, title, payload_json FROM projects WHERE deleted_at IS NULL ORDER BY updated_at DESC',
-    ).all<{ id: string; owner_id: string; title: string; payload_json: string }>(),
-    env.DB.prepare(
-      'SELECT asset_id, byte_length, chunk_count, storage_backend, created_at FROM audio_assets WHERE owner_id = ?',
+      `SELECT p.id AS project_id,
+              p.title,
+              COUNT(paa.asset_id) AS asset_count,
+              COALESCE(SUM(COALESCE(aa.byte_length, 0)), 0) AS bytes
+       FROM projects p
+       LEFT JOIN project_audio_assets paa ON paa.project_id = p.id
+       LEFT JOIN audio_assets aa ON aa.asset_id = paa.asset_id
+       WHERE p.owner_id = ? AND p.deleted_at IS NULL
+       GROUP BY p.id, p.title
+       ORDER BY p.updated_at DESC`,
     )
       .bind(userId)
-      .all<Pick<AudioAssetRow, 'asset_id' | 'byte_length' | 'chunk_count' | 'storage_backend' | 'created_at'>>(),
+      .all<{ project_id: string; title: string; asset_count: number; bytes: number }>(),
+    env.DB.prepare(
+      `SELECT aa.asset_id,
+              aa.byte_length,
+              aa.created_at,
+              CASE WHEN EXISTS (
+                SELECT 1
+                FROM project_audio_assets paa
+                JOIN projects p ON p.id = paa.project_id
+                WHERE paa.asset_id = aa.asset_id AND p.deleted_at IS NULL
+              ) THEN 1 ELSE 0 END AS is_referenced
+       FROM audio_assets aa
+       WHERE aa.owner_id = ?`,
+    )
+      .bind(userId)
+      .all<{
+        asset_id: string
+        byte_length: number
+        created_at: number
+        is_referenced: number
+      }>(),
   ])
 
-  const globalReferencedIds = new Set<string>()
-  const ownedProjectRefs: {
-    readonly projectId: string
-    readonly title: string
-    readonly refIds: Set<string>
-  }[] = []
-
-  for (const proj of allProjects ?? []) {
-    const refIds = extractReferencedRecAssetIdsFromPayloadJson(proj.payload_json)
-    for (const id of refIds) {
-      globalReferencedIds.add(id)
-    }
-    if (proj.owner_id === userId) {
-      ownedProjectRefs.push({
-        projectId: proj.id,
-        title: proj.title,
-        refIds,
-      })
-    }
-  }
-
-  const assetByteMap = new Map<string, number>()
   let userUsedBytes = 0
   let orphanCount = 0
   let orphanBytes = 0
 
   for (const asset of userAssets ?? []) {
     const bytes = Number(asset.byte_length ?? 0)
-    assetByteMap.set(asset.asset_id, bytes)
     userUsedBytes += bytes
-    if (!globalReferencedIds.has(asset.asset_id) && now - asset.created_at >= CLOUD_GC_GRACE_MS) {
+    if (asset.is_referenced !== 1 && now - asset.created_at >= CLOUD_GC_GRACE_MS) {
       orphanCount += 1
       orphanBytes += bytes
     }
   }
 
-  // Look up bytes for any referenced assets owned by collaborators in the user's projects
-  const missingRefIds = new Set<string>()
-  for (const proj of ownedProjectRefs) {
-    for (const id of proj.refIds) {
-      if (!assetByteMap.has(id)) {
-        missingRefIds.add(id)
-      }
-    }
-  }
-  if (missingRefIds.size > 0) {
-    const missingArr = Array.from(missingRefIds)
-    const BATCH_SIZE = 50
-    for (let i = 0; i < missingArr.length; i += BATCH_SIZE) {
-      const batch = missingArr.slice(i, i + BATCH_SIZE)
-      const placeholders = batch.map(() => '?').join(', ')
-      const { results: extraAssets } = await env.DB.prepare(
-        `SELECT asset_id, byte_length FROM audio_assets WHERE asset_id IN (${placeholders})`,
-      )
-        .bind(...batch)
-        .all<{ asset_id: string; byte_length: number }>()
-      for (const extra of extraAssets ?? []) {
-        assetByteMap.set(extra.asset_id, Number(extra.byte_length ?? 0))
-      }
-    }
-  }
-
-  const projectUsage: ProjectStorageUsage[] = ownedProjectRefs.map((proj) => {
-    let bytes = 0
-    for (const id of proj.refIds) {
-      bytes += assetByteMap.get(id) ?? 0
-    }
-    return {
-      projectId: proj.projectId,
-      title: proj.title,
-      assetCount: proj.refIds.size,
-      bytes,
-    }
-  })
+  const projectUsage: ProjectStorageUsage[] = (projectUsageRows ?? []).map((row) => ({
+    projectId: row.project_id,
+    title: row.title,
+    assetCount: Number(row.asset_count ?? 0),
+    bytes: Number(row.bytes ?? 0),
+  }))
 
   return {
     activeShards,
@@ -714,6 +852,8 @@ export async function runCloudStorageGc(
   userId: string,
   options?: RunCloudStorageGcOptions,
 ): Promise<CloudStorageGcReport> {
+  await ensureProjectAudioAssetsBackfilled(env)
+
   const now = options?.now ?? Date.now()
   const effectiveGraceMs = options?.forceImmediate
     ? 0
@@ -721,32 +861,30 @@ export async function runCloudStorageGc(
       ? Math.max(0, options.graceMs)
       : CLOUD_GC_GRACE_MS
 
-  const [{ results: allProjects }, { results: userAssets }] = await Promise.all([
-    env.DB.prepare('SELECT payload_json FROM projects WHERE deleted_at IS NULL').all<{
-      payload_json: string
-    }>(),
-    env.DB.prepare(
-      'SELECT asset_id, byte_length, chunk_count, storage_backend, created_at FROM audio_assets WHERE owner_id = ?',
-    )
-      .bind(userId)
-      .all<Pick<AudioAssetRow, 'asset_id' | 'byte_length' | 'chunk_count' | 'storage_backend' | 'created_at'>>(),
-  ])
-
-  const referencedIds = new Set<string>()
-  for (const proj of allProjects ?? []) {
-    for (const id of extractReferencedRecAssetIdsFromPayloadJson(proj.payload_json)) {
-      referencedIds.add(id)
-    }
-  }
+  const { results: unreferencedAssets } = await env.DB.prepare(
+    `SELECT aa.asset_id, aa.byte_length, aa.chunk_count, aa.storage_backend, aa.created_at
+     FROM audio_assets aa
+     WHERE aa.owner_id = ?
+       AND NOT EXISTS (
+         SELECT 1
+         FROM project_audio_assets paa
+         JOIN projects p ON p.id = paa.project_id
+         WHERE paa.asset_id = aa.asset_id AND p.deleted_at IS NULL
+       )`,
+  )
+    .bind(userId)
+    .all<
+      Pick<
+        AudioAssetRow,
+        'asset_id' | 'byte_length' | 'chunk_count' | 'storage_backend' | 'created_at'
+      >
+    >()
 
   let deletedAssets = 0
   let freedBytes = 0
 
-  for (const asset of userAssets ?? []) {
+  for (const asset of unreferencedAssets ?? []) {
     if (options?.candidateAssetIds && !options.candidateAssetIds.has(asset.asset_id)) {
-      continue
-    }
-    if (referencedIds.has(asset.asset_id)) {
       continue
     }
     if (effectiveGraceMs > 0 && now - asset.created_at < effectiveGraceMs) {

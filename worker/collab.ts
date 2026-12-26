@@ -13,50 +13,15 @@ import {
 } from '../src/domain/collab.ts'
 import { generateSessionToken } from './auth.ts'
 import type { Env } from './env.ts'
+import { jsonResponse, PROJECT_ID_PATTERN, readJsonBody } from './http.ts'
+import { syncProjectAudioAssets } from './storage/audioObjectStorage.ts'
 
 export interface CollabAuthedUser {
   readonly id: string
   readonly username: string
 }
 
-const PROJECT_ID_PATTERN = /^[a-zA-Z0-9_-]{2,80}$/
 const PUBLIC_FEED_LIMIT = 24
-
-function jsonResponse(
-  body: unknown,
-  status: number = 200,
-  extraHeaders?: Record<string, string>,
-): Response {
-  const headers = new Headers({
-    'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store',
-  })
-  if (extraHeaders) {
-    for (const [k, v] of Object.entries(extraHeaders)) {
-      headers.set(k, v)
-    }
-  }
-  return new Response(JSON.stringify(body), { status, headers })
-}
-
-async function readJsonBody(
-  request: Request,
-  maxBytes: number = 16 * 1024,
-): Promise<
-  | { readonly ok: true; readonly data: unknown }
-  | { readonly ok: false; readonly status: number; readonly error: string }
-> {
-  const raw = await request.text()
-  const byteLength = new TextEncoder().encode(raw).byteLength
-  if (byteLength > maxBytes) {
-    return { ok: false, status: 413, error: 'リクエストサイズが上限を超えています。' }
-  }
-  try {
-    return { ok: true, data: JSON.parse(raw) as unknown }
-  } catch {
-    return { ok: false, status: 400, error: 'Invalid JSON body' }
-  }
-}
 
 export async function getProjectAccess(
   env: Env,
@@ -666,6 +631,8 @@ export async function handleCloudForkPublicProject(
   )
     .bind(newProjectId, user.id, newTitle, source.bpm, now, payloadJson, source.id)
     .run()
+
+  await syncProjectAudioAssets(env, newProjectId, payloadJson)
 
   return jsonResponse(
     {

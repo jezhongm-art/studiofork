@@ -114,15 +114,15 @@
     "semantic_hash": ""
   },
   "src/components/studio/TimelineGrid.module.css": {
-    "mtime": 1798272903.1507335,
-    "seen": 1798273276.9909763,
-    "ast_hash": "21ae24934aef54385c9d2bd25fc268df",
+    "mtime": 1798273603.7416332,
+    "seen": 1798273657.0686424,
+    "ast_hash": "eec3c7d40cfbc852245c186fe7263a7e",
     "semantic_hash": ""
   },
   "src/components/studio/TimelineGrid.tsx": {
-    "mtime": 1798272903.1425488,
-    "seen": 1798273276.9909763,
-    "ast_hash": "e29c8181232620830f90dd26998c2ff6",
+    "mtime": 1798273603.7218237,
+    "seen": 1798273657.0686424,
+    "ast_hash": "b8d62bbffb1389d0dba3256698d571fd",
     "semantic_hash": ""
   },
   "src/components/studio/TransportBar.module.css": {
@@ -294,9 +294,9 @@
     "semantic_hash": ""
   },
   "src/state/StudioSessionProvider.tsx": {
-    "mtime": 1798273051.3174398,
-    "seen": 1798273277.048012,
-    "ast_hash": "b68ed1bef511a2d013960f760fcaf667",
+    "mtime": 1798273603.7088656,
+    "seen": 1798273657.0806444,
+    "ast_hash": "aac27576359718fff9b5708451251729",
     "semantic_hash": ""
   },
   "src/state/projectsContext.ts": {
@@ -468,9 +468,9 @@
     "semantic_hash": ""
   },
   "src/audio/webAudioEngine.ts": {
-    "mtime": 1798272695.0440223,
-    "seen": 1798273276.9717143,
-    "ast_hash": "1c7bc3cb204f4a035bfb189425500432",
+    "mtime": 1798273603.6884904,
+    "seen": 1798273657.0646422,
+    "ast_hash": "edc877750ae0a2121b484d05aae056d8",
     "semantic_hash": ""
   },
   "src/components/studio/WaveformCanvas.tsx": {
@@ -642,9 +642,9 @@
     "semantic_hash": ""
   },
   "src/audio/offlineMixdown.ts": {
-    "mtime": 1798205584.169437,
-    "seen": 1798206196.4452715,
-    "ast_hash": "882184fbe845774490beb9bb1c15032f",
+    "mtime": 1798273603.6759355,
+    "seen": 1798273657.0636427,
+    "ast_hash": "3a785449e84e2b863fc37b049bfe5f67",
     "semantic_hash": ""
   },
   "src/cloud/cloudClient.ts": {
@@ -1044,9 +1044,9 @@
     "semantic_hash": ""
   },
   "tests/m8_monitor_import.test.ts": {
-    "mtime": 1798272976.685461,
-    "seen": 1798273277.0782306,
-    "ast_hash": "10dedfd33b46f60f2185318c50b4e40d",
+    "mtime": 1798273603.7584636,
+    "seen": 1798273657.0856442,
+    "ast_hash": "cf0e6be9d0adf37f47b90a4d2227581b",
     "semantic_hash": ""
   },
   "package-lock.json": {

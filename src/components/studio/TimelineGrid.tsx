@@ -72,6 +72,7 @@ interface ClipDragSession {
   longPressReady: boolean
   longPressTimerId: number | null
   touchMoveBlocker: ((event: TouchEvent) => void) | null
+  windowBlurHandler: (() => void) | null
   hasMoved: boolean
   lastTargetTick: number
   lastSnapKey: string
@@ -268,23 +269,28 @@ export function TimelineGrid({
   const snapGuideRef = useRef<HTMLDivElement>(null)
   const isScrubbingRef = useRef(false)
   const scrubPointerIdRef = useRef<number | null>(null)
+  const rulerBlurHandlerRef = useRef<(() => void) | null>(null)
   const wasPlayingRef = useRef(false)
   const lastScrubTickRef = useRef<number | null>(null)
   const clipDragRef = useRef<ClipDragSession | null>(null)
   const suppressClipClickRef = useRef(false)
   const headerResizeRef = useRef<{
     pointerId: number
+    element: HTMLDivElement
     startX: number
     startWidth: number
     lastWidth: number
     hasMoved: boolean
+    windowBlurHandler: (() => void) | null
   } | null>(null)
   const rowResizeRef = useRef<{
     pointerId: number
+    element: HTMLDivElement
     startY: number
     startHeight: number
     lastHeight: number
     hasMoved: boolean
+    windowBlurHandler: (() => void) | null
   } | null>(null)
 
   const ticksPerBeat = getTicksPerBeat(project.timeSignature)
@@ -368,6 +374,34 @@ export function TimelineGrid({
     return Math.min(totalTicks, Math.max(0, snapped))
   }
 
+  const abortRulerScrub = () => {
+    if (rulerBlurHandlerRef.current) {
+      window.removeEventListener('blur', rulerBlurHandlerRef.current)
+      rulerBlurHandlerRef.current = null
+    }
+    if (!isScrubbingRef.current) {
+      return
+    }
+    const pointerId = scrubPointerIdRef.current
+    if (pointerId !== null && rulerCellRef.current?.hasPointerCapture(pointerId)) {
+      try {
+        rulerCellRef.current.releasePointerCapture(pointerId)
+      } catch {
+        // ignore if already released
+      }
+    }
+    isScrubbingRef.current = false
+    scrubPointerIdRef.current = null
+    if (rulerCellRef.current) {
+      delete rulerCellRef.current.dataset.scrubbing
+    }
+    lastScrubTickRef.current = null
+    if (wasPlayingRef.current) {
+      wasPlayingRef.current = false
+      transport.play()
+    }
+  }
+
   const handleRulerPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (isInputLocked || event.button !== 0) {
       return
@@ -376,6 +410,13 @@ export function TimelineGrid({
     scrubPointerIdRef.current = event.pointerId
     isScrubbingRef.current = true
     event.currentTarget.dataset.scrubbing = 'true'
+
+    if (rulerBlurHandlerRef.current) {
+      window.removeEventListener('blur', rulerBlurHandlerRef.current)
+    }
+    const onBlur = () => abortRulerScrub()
+    rulerBlurHandlerRef.current = onBlur
+    window.addEventListener('blur', onBlur)
 
     const snap = transport.getSnapshot()
     wasPlayingRef.current = snap.isPlaying && !snap.isRecording
@@ -400,6 +441,10 @@ export function TimelineGrid({
   const finishRulerScrub = (event: PointerEvent<HTMLDivElement>) => {
     if (!isScrubbingRef.current || scrubPointerIdRef.current !== event.pointerId) {
       return
+    }
+    if (rulerBlurHandlerRef.current) {
+      window.removeEventListener('blur', rulerBlurHandlerRef.current)
+      rulerBlurHandlerRef.current = null
     }
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId)
@@ -560,6 +605,10 @@ export function TimelineGrid({
       window.removeEventListener('touchmove', session.touchMoveBlocker)
       session.touchMoveBlocker = null
     }
+    if (session.windowBlurHandler) {
+      window.removeEventListener('blur', session.windowBlurHandler)
+      session.windowBlurHandler = null
+    }
     if (session.isTouch) {
       session.element.style.touchAction = session.prevElementTouchAction
       if (scrollContainerRef.current) {
@@ -572,13 +621,33 @@ export function TimelineGrid({
     clearSnapFeedback()
   }
 
-  // Ensure timers and touch listeners are always cleaned up on unmount
+  // Ensure timers, touch blockers, and blur listeners are always cleaned up on unmount
   useEffect(() => {
     return () => {
       const session = clipDragRef.current
       if (session) {
         clipDragRef.current = null
         cleanupClipDragSession(session)
+      }
+      if (rulerBlurHandlerRef.current) {
+        window.removeEventListener('blur', rulerBlurHandlerRef.current)
+        rulerBlurHandlerRef.current = null
+      }
+      const headerDrag = headerResizeRef.current
+      if (headerDrag) {
+        headerResizeRef.current = null
+        if (headerDrag.windowBlurHandler) {
+          window.removeEventListener('blur', headerDrag.windowBlurHandler)
+        }
+        delete headerDrag.element.dataset.resizing
+      }
+      const rowDrag = rowResizeRef.current
+      if (rowDrag) {
+        rowResizeRef.current = null
+        if (rowDrag.windowBlurHandler) {
+          window.removeEventListener('blur', rowDrag.windowBlurHandler)
+        }
+        delete rowDrag.element.dataset.resizing
       }
     }
   }, [])
@@ -670,10 +739,28 @@ export function TimelineGrid({
       longPressReady: !isTouch,
       longPressTimerId: null,
       touchMoveBlocker: null,
+      windowBlurHandler: null,
       hasMoved: false,
       lastTargetTick: clip.startTick,
       lastSnapKey: 'none',
     }
+
+    const onWindowBlur = () => {
+      if (clipDragRef.current !== session) {
+        return
+      }
+      clipDragRef.current = null
+      try {
+        if (session.element.hasPointerCapture(session.pointerId)) {
+          session.element.releasePointerCapture(session.pointerId)
+        }
+      } catch {
+        // ignore if already released
+      }
+      cleanupClipDragSession(session)
+    }
+    session.windowBlurHandler = onWindowBlur
+    window.addEventListener('blur', onWindowBlur)
 
     if (isTouch) {
       session.longPressTimerId = window.setTimeout(() => {
@@ -774,17 +861,40 @@ export function TimelineGrid({
     }
     event.preventDefault()
     event.stopPropagation()
-    event.currentTarget.setPointerCapture(event.pointerId)
+    const targetEl = event.currentTarget
+    targetEl.setPointerCapture(event.pointerId)
     const startWidth =
       cornerCellRef.current?.getBoundingClientRect().width ?? trackHeaderWidthPx ?? 250
-    headerResizeRef.current = {
+    const drag: NonNullable<typeof headerResizeRef.current> = {
       pointerId: event.pointerId,
+      element: targetEl,
       startX: event.clientX,
       startWidth,
       lastWidth: Math.round(startWidth),
       hasMoved: false,
+      windowBlurHandler: null,
     }
-    event.currentTarget.dataset.resizing = 'true'
+    const onBlur = () => {
+      if (headerResizeRef.current !== drag) return
+      headerResizeRef.current = null
+      window.removeEventListener('blur', onBlur)
+      drag.windowBlurHandler = null
+      try {
+        if (drag.element.hasPointerCapture(drag.pointerId)) {
+          drag.element.releasePointerCapture(drag.pointerId)
+        }
+      } catch {
+        // ignore
+      }
+      delete drag.element.dataset.resizing
+      if (drag.hasMoved) {
+        onCommitTrackHeaderWidth?.(trackHeaderWidthPx)
+      }
+    }
+    drag.windowBlurHandler = onBlur
+    window.addEventListener('blur', onBlur)
+    headerResizeRef.current = drag
+    targetEl.dataset.resizing = 'true'
   }
 
   const handleHeaderResizeMove = (event: PointerEvent<HTMLDivElement>) => {
@@ -806,6 +916,10 @@ export function TimelineGrid({
       return
     }
     headerResizeRef.current = null
+    if (drag.windowBlurHandler) {
+      window.removeEventListener('blur', drag.windowBlurHandler)
+      drag.windowBlurHandler = null
+    }
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId)
     }
@@ -839,17 +953,40 @@ export function TimelineGrid({
     }
     event.preventDefault()
     event.stopPropagation()
-    event.currentTarget.setPointerCapture(event.pointerId)
-    const rowEl = event.currentTarget.parentElement
+    const targetEl = event.currentTarget
+    targetEl.setPointerCapture(event.pointerId)
+    const rowEl = targetEl.parentElement
     const startHeight = rowEl?.getBoundingClientRect().height ?? trackRowHeightPx ?? 90
-    rowResizeRef.current = {
+    const drag: NonNullable<typeof rowResizeRef.current> = {
       pointerId: event.pointerId,
+      element: targetEl,
       startY: event.clientY,
       startHeight,
       lastHeight: Math.round(startHeight),
       hasMoved: false,
+      windowBlurHandler: null,
     }
-    event.currentTarget.dataset.resizing = 'true'
+    const onBlur = () => {
+      if (rowResizeRef.current !== drag) return
+      rowResizeRef.current = null
+      window.removeEventListener('blur', onBlur)
+      drag.windowBlurHandler = null
+      try {
+        if (drag.element.hasPointerCapture(drag.pointerId)) {
+          drag.element.releasePointerCapture(drag.pointerId)
+        }
+      } catch {
+        // ignore
+      }
+      delete drag.element.dataset.resizing
+      if (drag.hasMoved) {
+        onCommitTrackRowHeight?.(trackRowHeightPx)
+      }
+    }
+    drag.windowBlurHandler = onBlur
+    window.addEventListener('blur', onBlur)
+    rowResizeRef.current = drag
+    targetEl.dataset.resizing = 'true'
   }
 
   const handleRowResizeMove = (event: PointerEvent<HTMLDivElement>) => {
@@ -868,6 +1005,10 @@ export function TimelineGrid({
       return
     }
     rowResizeRef.current = null
+    if (drag.windowBlurHandler) {
+      window.removeEventListener('blur', drag.windowBlurHandler)
+      drag.windowBlurHandler = null
+    }
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId)
     }
@@ -1037,6 +1178,7 @@ export function TimelineGrid({
             onPointerMove={handleHeaderResizeMove}
             onPointerUp={(e) => finishHeaderResize(e, true)}
             onPointerCancel={(e) => finishHeaderResize(e, false)}
+            onLostPointerCapture={(e) => finishHeaderResize(e, false)}
             onDoubleClick={() => onCommitTrackHeaderWidth?.(null)}
             onKeyDown={handleHeaderResizeKeyDown}
           />
@@ -1050,6 +1192,7 @@ export function TimelineGrid({
           onPointerMove={handleRulerPointerMove}
           onPointerUp={finishRulerScrub}
           onPointerCancel={finishRulerScrub}
+          onLostPointerCapture={finishRulerScrub}
           onDoubleClick={handleRulerDoubleClick}
           role="slider"
           aria-label="タイムラインルーラー（クリック・ドラッグでシーク、ダブルクリックで再生）"
@@ -1354,6 +1497,7 @@ export function TimelineGrid({
                   onPointerMove={handleHeaderResizeMove}
                   onPointerUp={(e) => finishHeaderResize(e, true)}
                   onPointerCancel={(e) => finishHeaderResize(e, false)}
+                  onLostPointerCapture={(e) => finishHeaderResize(e, false)}
                   onDoubleClick={() => onCommitTrackHeaderWidth?.(null)}
                 />
                 <div
@@ -1364,6 +1508,7 @@ export function TimelineGrid({
                   onPointerMove={handleRowResizeMove}
                   onPointerUp={(e) => finishRowResize(e, true)}
                   onPointerCancel={(e) => finishRowResize(e, false)}
+                  onLostPointerCapture={(e) => finishRowResize(e, false)}
                   onDoubleClick={() => onCommitTrackRowHeight?.(null)}
                 />
               </div>
@@ -1419,6 +1564,7 @@ export function TimelineGrid({
                       onPointerMove={handleClipPointerMove}
                       onPointerUp={(event) => finishClipDrag(event, true)}
                       onPointerCancel={(event) => finishClipDrag(event, false)}
+                      onLostPointerCapture={(event) => finishClipDrag(event, false)}
                       onContextMenu={(event) => {
                         if (clipDragRef.current?.isTouch) {
                           event.preventDefault()

@@ -1,9 +1,6 @@
-import { encodeMonoMp3FromWavBlob } from '../audio/exportCodec.ts'
-import {
-  generateSongstarterBlueprint,
-  sanitizeSongstarterBlueprint,
-  type SongstarterBlueprint,
-  type SongstarterRequest,
+import type {
+  SongstarterBlueprint,
+  SongstarterRequest,
 } from '../domain/aiSongstarter.ts'
 import type {
   BandInviteCreated,
@@ -522,6 +519,7 @@ export async function uploadRecordingAsset(
   if (quality !== 'wav' && isWavInput) {
     const kbps: 96 | 128 = quality === 'mp3-96' ? 96 : 128
     try {
+      const { encodeMonoMp3FromWavBlob } = await import('../audio/exportCodec.ts')
       const encoded = await encodeMonoMp3FromWavBlob(record.wavBlob, kbps)
       if (encoded.byteLength > 0) {
         uploadBlob = encoded.blob
@@ -578,6 +576,9 @@ export interface SongstarterResult {
 export async function requestSongstarter(
   input: SongstarterRequest,
 ): Promise<SongstarterResult> {
+  const { generateSongstarterBlueprint, sanitizeSongstarterBlueprint } = await import(
+    '../domain/aiSongstarter.ts'
+  )
   const controller = new AbortController()
   const timerId = globalThis.setTimeout(() => controller.abort(), 11_000)
   try {

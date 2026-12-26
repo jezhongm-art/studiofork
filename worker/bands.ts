@@ -11,46 +11,11 @@ import {
 } from '../src/domain/band.ts'
 import { generateSessionToken } from './auth.ts'
 import type { Env } from './env.ts'
+import { jsonResponse, readJsonBody } from './http.ts'
 
 export interface BandAuthedUser {
   readonly id: string
   readonly username: string
-}
-
-function jsonResponse(
-  body: unknown,
-  status: number = 200,
-  extraHeaders?: Record<string, string>,
-): Response {
-  const headers = new Headers({
-    'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store',
-  })
-  if (extraHeaders) {
-    for (const [k, v] of Object.entries(extraHeaders)) {
-      headers.set(k, v)
-    }
-  }
-  return new Response(JSON.stringify(body), { status, headers })
-}
-
-async function readJsonBody(
-  request: Request,
-  maxBytes: number = 16 * 1024,
-): Promise<
-  | { readonly ok: true; readonly data: unknown }
-  | { readonly ok: false; readonly status: number; readonly error: string }
-> {
-  const raw = await request.text()
-  const byteLength = new TextEncoder().encode(raw).byteLength
-  if (byteLength > maxBytes) {
-    return { ok: false, status: 413, error: 'リクエストサイズが上限を超えています。' }
-  }
-  try {
-    return { ok: true, data: JSON.parse(raw) as unknown }
-  } catch {
-    return { ok: false, status: 400, error: 'Invalid JSON body' }
-  }
 }
 
 interface BandRow {
