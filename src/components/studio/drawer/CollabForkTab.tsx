@@ -59,6 +59,7 @@ export function CollabForkTab() {
   const { project, transport, seek, setNotice } = useStudioSession()
   const {
     user,
+    bands,
     roleByProjectId,
     conflictByProjectId,
     openAuthModal,
@@ -82,6 +83,13 @@ export function CollabForkTab() {
   const myRole = collab?.myRole ?? roleByProjectId[project.id] ?? 'owner'
   const isOwner = myRole === 'owner'
   const canUseCollab = Boolean(user) && !project.isSeedDemo
+  const sharedBand = project.bandId
+    ? (bands.find((band) => band.id === project.bandId) ?? null)
+    : null
+  const bandMembers = sharedBand?.members ?? []
+  const hasBandMembers = Boolean(
+    sharedBand && (bandMembers.length > 0 || sharedBand.memberCount > 0),
+  )
 
   useEffect(() => {
     return transport.subscribeFrame((tick) => {
@@ -357,12 +365,41 @@ export function CollabForkTab() {
               </p>
             )}
 
-            {collab && (
+            {sharedBand && (
+              <div className={styles.bandMembersBox} data-testid="collab-band-members">
+                <div className={styles.bandMembersHeader}>
+                  <span className={styles.bandMembersTitle}>
+                    バンド共有メンバー（{bandMembers.length || sharedBand.memberCount} 人）
+                  </span>
+                  <span className={styles.bandNamePill}>{sharedBand.name}</span>
+                </div>
+                {bandMembers.length > 0 && (
+                  <ul className={styles.memberList} aria-label="バンド共有メンバー一覧">
+                    {bandMembers.map((member) => (
+                      <li key={member.userId} className={styles.memberRow}>
+                        <span className={styles.memberName}>@{member.username}</span>
+                        <span
+                          className={
+                            member.role === 'owner' ? styles.roleBadge : styles.roleBadgeMuted
+                          }
+                        >
+                          {member.role === 'owner' ? 'オーナー' : 'バンドメンバー'}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+
+            {collab && (!sharedBand || collab.collaborators.length > 0) && (
               <ul className={styles.memberList} aria-label="参加メンバー一覧">
-                <li className={styles.memberRow}>
-                  <span className={styles.memberName}>@{collab.owner.username}</span>
-                  <span className={styles.roleBadge}>オーナー</span>
-                </li>
+                {!sharedBand && (
+                  <li className={styles.memberRow}>
+                    <span className={styles.memberName}>@{collab.owner.username}</span>
+                    <span className={styles.roleBadge}>オーナー</span>
+                  </li>
+                )}
                 {collab.collaborators.map((member) => {
                   const isSelf = member.userId === user.id
                   const canRemove = isOwner || isSelf
@@ -393,7 +430,7 @@ export function CollabForkTab() {
               </ul>
             )}
 
-            {collab && collab.collaborators.length === 0 && (
+            {collab && collab.collaborators.length === 0 && !hasBandMembers && (
               <p className={styles.mutedText}>
                 まだ参加メンバーはいません。招待リンク（有効期限 7 日）を共有してください。
               </p>

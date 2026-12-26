@@ -30,6 +30,8 @@ const DRAWER_TABS: readonly DrawerTabDefinition[] = [
   { id: 'collab', label: '共同制作', icon: GitFork },
 ]
 
+const MOBILE_SHEET_CLOSE_THRESHOLD_DVH = 22
+
 export interface RightDrawerProps {
   readonly drawerWidthPx?: number | null
   readonly mobileSheetHeightDvh?: number
@@ -64,6 +66,7 @@ export function RightDrawer({
     startY: number
     startDvh: number
     lastDvh: number
+    lastRawDvh: number
     hasMoved: boolean
   } | null>(null)
 
@@ -156,6 +159,7 @@ export function RightDrawer({
       startY: event.clientY,
       startDvh: mobileSheetHeightDvh,
       lastDvh: mobileSheetHeightDvh,
+      lastRawDvh: mobileSheetHeightDvh,
       hasMoved: false,
     }
     event.currentTarget.dataset.resizing = 'true'
@@ -167,9 +171,21 @@ export function RightDrawer({
       return
     }
     const deltaDvh = ((drag.startY - event.clientY) / Math.max(1, window.innerHeight)) * 100
-    const nextDvh = onPreviewMobileSheetHeight(drag.startDvh + deltaDvh)
+    const rawDvh = drag.startDvh + deltaDvh
+    drag.lastRawDvh = rawDvh
+    const nextDvh = onPreviewMobileSheetHeight(rawDvh)
     drag.lastDvh = nextDvh
     drag.hasMoved = true
+    if (drawerRef.current) {
+      if (rawDvh < MOBILE_SHEET_HEIGHT_MIN_DVH) {
+        const visualDvh = `${Math.max(12, Math.round(rawDvh))}dvh`
+        drawerRef.current.style.height = visualDvh
+        drawerRef.current.style.maxHeight = visualDvh
+      } else {
+        drawerRef.current.style.removeProperty('height')
+        drawerRef.current.style.removeProperty('max-height')
+      }
+    }
     event.currentTarget.setAttribute('aria-valuenow', String(nextDvh))
   }
 
@@ -183,6 +199,15 @@ export function RightDrawer({
       event.currentTarget.releasePointerCapture(event.pointerId)
     }
     delete event.currentTarget.dataset.resizing
+    if (drawerRef.current) {
+      drawerRef.current.style.removeProperty('height')
+      drawerRef.current.style.removeProperty('max-height')
+    }
+    if (commit && drag.hasMoved && drag.lastRawDvh < MOBILE_SHEET_CLOSE_THRESHOLD_DVH) {
+      onPreviewMobileSheetHeight?.(mobileSheetHeightDvh)
+      setMobileOverlay('none')
+      return
+    }
     if (commit && drag.hasMoved) {
       onCommitMobileSheetHeight?.(drag.lastDvh)
     } else if (!commit && drag.hasMoved) {
@@ -237,7 +262,7 @@ export function RightDrawer({
         <div
           role="separator"
           aria-orientation="horizontal"
-          aria-label="右ドロワーシートの高さを調整（ダブルクリックで標準サイズに戻す）"
+          aria-label="右ドロワーシートの高さを調整（下端までドラッグで閉じる・ダブルクリックで標準サイズに戻す）"
           aria-valuemin={MOBILE_SHEET_HEIGHT_MIN_DVH}
           aria-valuemax={MOBILE_SHEET_HEIGHT_MAX_DVH}
           aria-valuenow={mobileSheetHeightDvh}

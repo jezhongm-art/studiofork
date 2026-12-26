@@ -142,3 +142,22 @@ export function mergeCloudProjects(
     remoteChanged,
   }
 }
+
+export function shouldSkipAutoPushForUser(
+  projectId: string,
+  currentUserId: string,
+  options: {
+    readonly cloudOwnerByProjectId: Readonly<Record<string, string>>
+    readonly accessibleRemoteProjectIds: ReadonlySet<string>
+    readonly forbiddenProjectIds: ReadonlySet<string>
+  },
+): boolean {
+  if (options.forbiddenProjectIds.has(projectId)) {
+    return true
+  }
+  if (options.accessibleRemoteProjectIds.has(projectId)) {
+    return false
+  }
+  const recordedOwner = options.cloudOwnerByProjectId[projectId]
+  return Boolean(recordedOwner && recordedOwner !== currentUserId)
+}

@@ -1,15 +1,18 @@
 import {
+  AlertTriangle,
   Archive,
   Cloud,
   CloudDownload,
   CloudUpload,
   Database,
+  Folder,
   HardDrive,
   Loader2,
   LogIn,
   RefreshCw,
   Sliders,
   Trash2,
+  Users,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import {
@@ -17,6 +20,7 @@ import {
   runCloudStorageGc,
   type CloudStorageUsage,
 } from '../../cloud/cloudClient.ts'
+import { sanitizeFolderName } from '../../domain/bandFolder.ts'
 import { D1_SHARD_BACKENDS, type StorageBackend } from '../../domain/storageQuota.ts'
 import { useAuthSync } from '../../state/authSyncContext.ts'
 import { useProjects } from '../../state/projectsContext.ts'
@@ -93,8 +97,19 @@ function clampRatioPct(used: number, limit: number): number {
   return Math.min(100, Math.max(0, (used / limit) * 100))
 }
 
+function formatUpdatedAt(ms: number): string {
+  return new Intl.DateTimeFormat('ja-JP', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(new Date(ms))
+}
+
 interface ProjectRowEntry {
   readonly project: Project
+  readonly bandName: string | undefined
   readonly cloudBytes: number
   readonly cloudAssetCount: number
   readonly isLocalOnly: boolean
@@ -105,6 +120,7 @@ export function StorageManagerModal({ open, onClose }: StorageManagerModalProps)
   const { projects, isReadOnly } = useProjects()
   const {
     user,
+    bands,
     roleByProjectId,
     openAuthModal,
     offloadProjectToLocal,
@@ -123,6 +139,7 @@ export function StorageManagerModal({ open, onClose }: StorageManagerModalProps)
   const [gcBusy, setGcBusy] = useState(false)
   const [busyProjectId, setBusyProjectId] = useState<string | null>(null)
   const [archivingProjectId, setArchivingProjectId] = useState<string | null>(null)
+  const [confirmOffloadProjectId, setConfirmOffloadProjectId] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<{
     readonly kind: 'ok' | 'error'
     readonly text: string
@@ -188,6 +205,7 @@ export function StorageManagerModal({ open, onClose }: StorageManagerModalProps)
 
   const handleOffload = async (project: Project) => {
     if (busyProjectId || isReadOnly) return
+    setConfirmOffloadProjectId(null)
     setBusyProjectId(project.id)
     setFeedback(null)
     const res = await offloadProjectToLocal(project.id)
@@ -257,6 +275,11 @@ export function StorageManagerModal({ open, onClose }: StorageManagerModalProps)
     }
   }
 
+  const cloudBandById = useMemo(
+    () => new Map(bands.map((b) => [b.id, b])),
+    [bands],
+  )
+
   const projectRows = useMemo<readonly ProjectRowEntry[]>(() => {
     const usageById = new Map(
       (usage?.projectUsage ?? []).map((item) => [item.projectId, item]),
@@ -267,8 +290,12 @@ export function StorageManagerModal({ open, onClose }: StorageManagerModalProps)
         const entry = usageById.get(project.id)
         const isLocalOnly = project.syncMode === 'local'
         const isNonOwner = Boolean(user && roleByProjectId[project.id] === 'editor')
+        const bandName = project.bandId
+          ? cloudBandById.get(project.bandId)?.name ?? sanitizeFolderName(project.folderName)
+          : sanitizeFolderName(project.folderName)
         return {
           project,
+          bandName,
           cloudBytes: isLocalOnly ? 0 : (entry?.bytes ?? 0),
           cloudAssetCount: isLocalOnly ? 0 : (entry?.assetCount ?? 0),
           isLocalOnly,
@@ -283,7 +310,7 @@ export function StorageManagerModal({ open, onClose }: StorageManagerModalProps)
       return b.project.updatedAt - a.project.updatedAt
     })
     return rows
-  }, [projects, roleByProjectId, usage, user])
+  }, [cloudBandById, projects, roleByProjectId, usage, user])
 
   const activeD1ShardCount = useMemo(() => {
     if (!usage) return 1
@@ -453,6 +480,9 @@ export function StorageManagerModal({ open, onClose }: StorageManagerModalProps)
               </div>
             </div>
           ) : null}
+          <p className={styles.reassuranceNote} data-testid="storage-gc-reassurance">
+            ※不要音声の掃除は他メンバーの曲で使われている音声を消しません
+          </p>
         </section>
 
         {/* 2. Storage Saving Preferences (works even when logged out) */}
@@ -494,6 +524,9 @@ export function StorageManagerModal({ open, onClose }: StorageManagerModalProps)
                 )
               })}
             </div>
+            <p className={styles.reassuranceNote} data-testid="storage-mp3-reassurance">
+              ※MP3 圧縮はクラウド転送時のみで、この端末の原本 WAV は無劣化で保持されます
+            </p>
           </fieldset>
 
           <div className={styles.toggleRow}>
@@ -547,11 +580,25 @@ export function StorageManagerModal({ open, onClose }: StorageManagerModalProps)
               {projectRows.map((row) => {
                 const isBusy = busyProjectId === row.project.id
                 const isArchiving = archivingProjectId === row.project.id
+                const isConfirmingOffload = confirmOffloadProjectId === row.project.id
                 return (
                   <li key={row.project.id} className={styles.projectRow}>
                     <div className={styles.projectTop}>
                       <div className={styles.projectTitleWrap}>
                         <span className={styles.projectTitle}>{row.project.title}</span>
+                        <span
+                          className={
+                            row.bandName ? styles.badgeBand : styles.badgeLocal
+                          }
+                          data-testid={`storage-band-badge-${row.project.id}`}
+                        >
+                          {row.project.bandId ? (
+                            <Users size={11} aria-hidden="true" />
+                          ) : (
+                            <Folder size={11} aria-hidden="true" />
+                          )}
+                          <span>{row.bandName ?? '未分類'}</span>
+                        </span>
                         <span
                           className={
                             row.isLocalOnly ? styles.badgeLocal : styles.badgeCloud
@@ -571,6 +618,13 @@ export function StorageManagerModal({ open, onClose }: StorageManagerModalProps)
                               }`
                             : 'ローカル保存'}
                       </span>
+                    </div>
+
+                    <div
+                      className={`${styles.projectMetaRow} tabular-nums`}
+                      data-testid={`storage-updated-at-${row.project.id}`}
+                    >
+                      <span>更新: {formatUpdatedAt(row.project.updatedAt)}</span>
                     </div>
 
                     <div className={styles.projectActions}>
@@ -599,7 +653,9 @@ export function StorageManagerModal({ open, onClose }: StorageManagerModalProps)
                               ? '共同制作メンバーの曲はオーナーのみローカル退避できます'
                               : '全録音を端末へ保全してからクラウド容量を解放します'
                           }
-                          onClick={() => void handleOffload(row.project)}
+                          onClick={() =>
+                            setConfirmOffloadProjectId(isConfirmingOffload ? null : row.project.id)
+                          }
                           data-testid={`storage-offload-${row.project.id}`}
                         >
                           {isBusy ? (
@@ -630,6 +686,41 @@ export function StorageManagerModal({ open, onClose }: StorageManagerModalProps)
                         <span>.studiofork 保存</span>
                       </button>
                     </div>
+
+                    {isConfirmingOffload && (
+                      <div
+                        className={styles.confirmBox}
+                        role="alertdialog"
+                        aria-label={`「${row.project.title}」のローカル退避確認`}
+                        data-testid={`storage-offload-confirm-${row.project.id}`}
+                      >
+                        <p className={styles.confirmText}>
+                          <AlertTriangle size={14} aria-hidden="true" className={styles.confirmIcon} />
+                          <span>
+                            端末（IndexedDB）へ保全した上でクラウドから削除します。バンド共有中の場合、他メンバーへの共有が停止します。
+                          </span>
+                        </p>
+                        <div className={styles.confirmActions}>
+                          <button
+                            type="button"
+                            className={styles.actionBtn}
+                            disabled={isBusy}
+                            onClick={() => setConfirmOffloadProjectId(null)}
+                          >
+                            キャンセル
+                          </button>
+                          <button
+                            type="button"
+                            className={styles.confirmDangerBtn}
+                            disabled={isBusy}
+                            onClick={() => void handleOffload(row.project)}
+                            data-testid={`storage-offload-confirm-btn-${row.project.id}`}
+                          >
+                            退避してクラウド解放する
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </li>
                 )
               })}

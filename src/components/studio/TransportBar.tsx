@@ -17,6 +17,7 @@ import {
   Repeat,
   Share2,
   SkipBack,
+  Sparkles,
   Square,
   Timer,
   Undo2,
@@ -27,6 +28,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Link } from 'react-router-dom'
+import { MASTERING_PRESETS } from '../../domain/aiMastering.ts'
 import { isTrackAudible } from '../../domain/audible.ts'
 import { collectBandFolders, MAX_PROJECT_TITLE_LENGTH } from '../../domain/bandFolder.ts'
 import {
@@ -97,6 +99,8 @@ export function TransportBar() {
     manualLatencyOffsetMs,
     resumeAudio,
     setPxPerBeat,
+    setActiveDockTab,
+    setMobileOverlay,
     openModal,
     setNotice,
   } = useStudioSession()
@@ -390,6 +394,24 @@ export function TransportBar() {
                   </button>
                 )}
               </h1>
+              {project.mastering?.enabled && (
+                <button
+                  type="button"
+                  className={styles.masterOnBadge}
+                  onClick={() => {
+                    setActiveDockTab('ai')
+                    if (window.matchMedia('(max-width: 767px)').matches) {
+                      setMobileOverlay('dock')
+                    }
+                  }}
+                  title={`AI マスタリング適用中（${MASTERING_PRESETS[project.mastering.preset].label}）· クリックで AI ツールを開く`}
+                  aria-label="AI マスタリング適用中（AI ツールを開く）"
+                  data-testid="transport-master-on-badge"
+                >
+                  <Sparkles size={11} aria-hidden="true" />
+                  <span>MASTER ON</span>
+                </button>
+              )}
             </div>
             <div className={styles.metaSubRow}>
               {canEditProjectMeta && (
@@ -677,7 +699,7 @@ export function TransportBar() {
             </button>
             <button
               type="button"
-              className={`${styles.transportBtn} ${styles.optionBtn}`}
+              className={`${styles.transportBtn} ${styles.optionBtn} ${styles.shortcutsHelpBtn}`}
               onClick={() => openModal('shortcuts')}
               title="キーボードショートカット早見表（?）"
               aria-label="キーボードショートカット早見表を開く"

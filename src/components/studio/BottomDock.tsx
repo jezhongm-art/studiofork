@@ -140,6 +140,8 @@ function ContextAdaptiveEditor() {
   )
 }
 
+const MOBILE_SHEET_CLOSE_THRESHOLD_DVH = 22
+
 export interface BottomDockProps {
   readonly dockHeightPx?: number | null
   readonly mobileSheetHeightDvh?: number
@@ -174,6 +176,7 @@ export function BottomDock({
     startY: number
     startDvh: number
     lastDvh: number
+    lastRawDvh: number
     hasMoved: boolean
   } | null>(null)
 
@@ -270,6 +273,7 @@ export function BottomDock({
       startY: event.clientY,
       startDvh: mobileSheetHeightDvh,
       lastDvh: mobileSheetHeightDvh,
+      lastRawDvh: mobileSheetHeightDvh,
       hasMoved: false,
     }
     event.currentTarget.dataset.resizing = 'true'
@@ -281,9 +285,21 @@ export function BottomDock({
       return
     }
     const deltaDvh = ((drag.startY - event.clientY) / Math.max(1, window.innerHeight)) * 100
-    const nextDvh = onPreviewMobileSheetHeight(drag.startDvh + deltaDvh)
+    const rawDvh = drag.startDvh + deltaDvh
+    drag.lastRawDvh = rawDvh
+    const nextDvh = onPreviewMobileSheetHeight(rawDvh)
     drag.lastDvh = nextDvh
     drag.hasMoved = true
+    if (dockRef.current) {
+      if (rawDvh < MOBILE_SHEET_HEIGHT_MIN_DVH) {
+        const visualDvh = `${Math.max(12, Math.round(rawDvh))}dvh`
+        dockRef.current.style.height = visualDvh
+        dockRef.current.style.maxHeight = visualDvh
+      } else {
+        dockRef.current.style.removeProperty('height')
+        dockRef.current.style.removeProperty('max-height')
+      }
+    }
     event.currentTarget.setAttribute('aria-valuenow', String(nextDvh))
   }
 
@@ -297,6 +313,15 @@ export function BottomDock({
       event.currentTarget.releasePointerCapture(event.pointerId)
     }
     delete event.currentTarget.dataset.resizing
+    if (dockRef.current) {
+      dockRef.current.style.removeProperty('height')
+      dockRef.current.style.removeProperty('max-height')
+    }
+    if (commit && drag.hasMoved && drag.lastRawDvh < MOBILE_SHEET_CLOSE_THRESHOLD_DVH) {
+      onPreviewMobileSheetHeight?.(mobileSheetHeightDvh)
+      setMobileOverlay('none')
+      return
+    }
     if (commit && drag.hasMoved) {
       onCommitMobileSheetHeight?.(drag.lastDvh)
     } else if (!commit && drag.hasMoved) {
@@ -351,7 +376,7 @@ export function BottomDock({
         <div
           role="separator"
           aria-orientation="horizontal"
-          aria-label="下部ドックシートの高さを調整（ダブルクリックで標準サイズに戻す）"
+          aria-label="下部ドックシートの高さを調整（下端までドラッグで閉じる・ダブルクリックで標準サイズに戻す）"
           aria-valuemin={MOBILE_SHEET_HEIGHT_MIN_DVH}
           aria-valuemax={MOBILE_SHEET_HEIGHT_MAX_DVH}
           aria-valuenow={mobileSheetHeightDvh}

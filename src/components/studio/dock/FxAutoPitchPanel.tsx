@@ -370,6 +370,7 @@ export function FxAutoPitchPanel() {
         {activeCategory === 'space' && (
           <FxSpaceSection
             fx={fx}
+            bpm={project.bpm}
             controlsDisabled={controlsDisabled}
             onUpdateFx={updateFxWithResume}
           />

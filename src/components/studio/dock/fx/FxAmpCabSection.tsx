@@ -589,7 +589,7 @@ export function FxAmpCabSection({
         </div>
       </div>
       <p className={styles.moduleHint}>
-        8 機種アンプモデル＋3 バンドトーンスタック＋実機スピーカー IR。Drive は 300% 超も直接数値入力可能です。
+        9 機種アンプモデル＋Legacy＋NAM Custom (.nam) 対応・3 バンドトーンスタック＋実機スピーカー IR。Drive は 300% 超も直接数値入力可能です。
       </p>
     </FxModuleCard>
   )

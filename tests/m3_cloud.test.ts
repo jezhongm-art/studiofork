@@ -3,6 +3,7 @@ import { describe, it } from 'node:test'
 import {
   DEFAULT_CLOUD_CHUNK_BYTES,
   mergeCloudProjects,
+  shouldSkipAutoPushForUser,
   sliceBlobToChunkRanges,
   validatePassword,
   validateUsername,
@@ -168,5 +169,32 @@ describe('M3 Phase 3B LWW cloud project merge', () => {
     assert.equal(next.hydrated, true)
     assert.equal(next.loadStatus, 'ok')
     assert.deepEqual(Object.keys(next.projects).sort(), ['p1', 'p2'])
+  })
+
+  it('skips foreign-account cached projects and 403-forbidden projects on auto-push while allowing band-shared and new local projects', () => {
+    const cloudOwnerByProjectId = {
+      'user-a-private': 'user-a',
+      'user-a-band-shared': 'user-a',
+      'user-b-own': 'user-b',
+    }
+    const accessibleRemoteProjectIds = new Set(['user-a-band-shared', 'user-b-own'])
+    const forbiddenProjectIds = new Set(['explicit-403'])
+
+    const opts = {
+      cloudOwnerByProjectId,
+      accessibleRemoteProjectIds,
+      forbiddenProjectIds,
+    }
+
+    // Foreign private cache not in User B's remote list -> skip
+    assert.equal(shouldSkipAutoPushForUser('user-a-private', 'user-b', opts), true)
+    // Shared band song returned in User B's remote list -> allow push
+    assert.equal(shouldSkipAutoPushForUser('user-a-band-shared', 'user-b', opts), false)
+    // User B's own song -> allow push
+    assert.equal(shouldSkipAutoPushForUser('user-b-own', 'user-b', opts), false)
+    // Brand-new offline song with no recorded cloud owner -> allow push
+    assert.equal(shouldSkipAutoPushForUser('new-offline-song', 'user-b', opts), false)
+    // Project that previously returned 403 -> skip infinite retry
+    assert.equal(shouldSkipAutoPushForUser('explicit-403', 'user-b', opts), true)
   })
 })

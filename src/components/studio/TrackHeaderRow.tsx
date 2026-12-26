@@ -109,7 +109,8 @@ export const TrackHeaderRow = memo(function TrackHeaderRow({
     <div
       className={`${styles.trackHeader} ${selected ? styles.trackHeaderSelected : ''} ${
         !audible ? styles.trackHeaderMuted : ''
-      }`}
+      } ${track.armed ? styles.trackHeaderArmed : ''}`}
+      data-armed={track.armed ? 'true' : undefined}
       style={{
         gridRow,
         ['--track-color' as string]: track.color,
@@ -165,6 +166,14 @@ export const TrackHeaderRow = memo(function TrackHeaderRow({
                 <TrackKindIcon kind={track.kind} />
               </span>
               <span className={styles.trackName}>{track.name}</span>
+              {track.armed && (
+                <span
+                  className={styles.mobileRecPill}
+                  data-testid={`mobile-rec-pill-${track.id}`}
+                >
+                  REC
+                </span>
+              )}
             </button>
             <button
               type="button"

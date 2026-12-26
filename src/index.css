@@ -40,6 +40,14 @@ textarea {
   color: inherit;
 }
 
+select {
+  align-content: center;
+}
+
+select option {
+  line-height: normal;
+}
+
 button {
   cursor: pointer;
 }
@@ -83,6 +91,14 @@ input::placeholder, textarea::placeholder {
 @media (max-width: 767px) {
   :root {
     --topbar-height: 58px;
+  }
+
+  select {
+    line-height: 42px;
+    height: 44px;
+    min-height: 44px;
+    padding-block: 0;
+    align-content: center;
   }
 
   dialog :is(input:not([type="radio"], [type="checkbox"]), select, textarea) {

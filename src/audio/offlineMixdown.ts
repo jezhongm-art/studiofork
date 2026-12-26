@@ -92,7 +92,7 @@ function throwIfAborted(signal?: AbortSignal): void {
   }
 }
 
-function computeProjectEndTick(
+export function computeProjectEndTick(
   project: Project,
   bpm: number,
   targetTracks: readonly Track[],
@@ -232,7 +232,12 @@ export async function renderProjectMixdown({
         .map((track) => ({ ...track, muted: false, solo: false }))
     : project.tracks.filter((track) => isTrackAudible(track, project.tracks))
 
-  const endTick = computeProjectEndTick(project, bpm, targetTracks)
+  // Keep every stem aligned to the full project length when exporting an individual track
+  const endTick = computeProjectEndTick(
+    project,
+    bpm,
+    onlyTrackId ? project.tracks : targetTracks,
+  )
   const contentDurationSec = ticksToSeconds(endTick, bpm)
   const totalDurationSec = contentDurationSec + MIXDOWN_RELEASE_TAIL_SEC
   const totalFrames = Math.max(1, Math.ceil(totalDurationSec * MIXDOWN_SAMPLE_RATE))

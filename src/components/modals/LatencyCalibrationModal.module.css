@@ -62,11 +62,13 @@
 .deviceSelect {
   width: 100%;
   min-width: 0;
+  height: 40px;
   min-height: 40px;
+  line-height: 38px;
   padding: 0 10px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-default);
-  background: var(--bg-surface);
+  background-color: var(--bg-surface);
   color: var(--text-primary);
   font-size: var(--text-sm);
 }
@@ -344,6 +346,13 @@
   .rangeInput,
   .resetBtn {
     min-height: 44px;
+  }
+
+  .deviceSelect {
+    height: 44px;
+    min-height: 44px;
+    line-height: 42px;
+    padding-block: 0;
   }
 
   .channelGroup {

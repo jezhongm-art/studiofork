@@ -6,10 +6,11 @@ interface ModalFrameProps {
   readonly open: boolean
   readonly title: string
   readonly onClose: () => void
+  readonly footer?: ReactNode
   readonly children: ReactNode
 }
 
-export function ModalFrame({ open, title, onClose, children }: ModalFrameProps) {
+export function ModalFrame({ open, title, onClose, footer, children }: ModalFrameProps) {
   const dialogRef = useRef<HTMLDialogElement>(null)
   const titleId = useId()
 
@@ -61,6 +62,7 @@ export function ModalFrame({ open, title, onClose, children }: ModalFrameProps) 
             </button>
           </div>
           <div className={styles.body}>{children}</div>
+          {footer && <div className={styles.footer}>{footer}</div>}
         </div>
       )}
     </dialog>

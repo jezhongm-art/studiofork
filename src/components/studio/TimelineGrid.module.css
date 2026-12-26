@@ -450,6 +450,10 @@
   text-overflow: ellipsis;
 }
 
+.mobileRecPill {
+  display: none;
+}
+
 .trackButtons {
   display: inline-flex;
   align-items: center;
@@ -1056,6 +1060,16 @@
     justify-content: space-between;
   }
 
+  .trackHeaderArmed {
+    background-color: color-mix(in srgb, var(--status-rec) 10%, var(--bg-panel));
+    box-shadow: inset 3px 0 0 var(--status-rec);
+  }
+
+  .trackHeaderArmed .trackColorBar {
+    width: 4px;
+    background-color: var(--status-rec);
+  }
+
   .trackMetaRow {
     flex-direction: column;
     align-items: stretch;
@@ -1065,12 +1079,30 @@
 
   .trackSelectBtn {
     flex: 1 1 auto;
-    padding: 4px 4px 4px 7px;
+    padding: 4px 5px 4px 8px;
     min-height: 44px;
+    gap: 4px;
   }
 
   .trackName {
     font-size: var(--text-xs);
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .mobileRecPill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    padding: 1px 5px;
+    border-radius: 999px;
+    background-color: #dc2626;
+    color: #ffffff;
+    font-size: 9px;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    line-height: 1.2;
   }
 
   .trackButtons {

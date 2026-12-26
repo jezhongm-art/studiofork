@@ -1,5 +1,5 @@
 import { Loader2, Plus, Scissors, Sparkles, Upload, Wand2, X } from 'lucide-react'
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { renderProjectMixdown } from '../../../audio/offlineMixdown.ts'
 import {
@@ -50,6 +50,7 @@ const AI_TOOL_LABELS: Record<AiToolKind, string> = {
 
 interface ProjectAudioClipOption {
   readonly key: string
+  readonly trackId: string
   readonly trackName: string
   readonly clip: Clip
   readonly assetId: string
@@ -71,6 +72,7 @@ export function AiToolsPanel() {
   const navigate = useNavigate()
   const {
     isReadOnly,
+    toggleMute,
     applySongstarterTracks,
     addGeneratedTracksAndFlush,
     createProjectFromSongstarter,
@@ -78,6 +80,10 @@ export function AiToolsPanel() {
   } = useProjects()
   const { project, selectTrack, setNotice } = useStudioSession()
   const { user } = useAuthSync()
+  const projectRef = useRef(project)
+  useLayoutEffect(() => {
+    projectRef.current = project
+  }, [project])
 
   const [aiTool, setAiTool] = useState<AiToolKind>('songstarter')
   const aiTabsId = useId()
@@ -127,6 +133,7 @@ export function AiToolsPanel() {
         if (clip.kind === 'audio' && clip.assetId) {
           items.push({
             key: `${track.id}:${clip.id}`,
+            trackId: track.id,
             trackName: track.name,
             clip,
             assetId: clip.assetId,
@@ -265,6 +272,7 @@ export function AiToolsPanel() {
       let audioBuffer: AudioBuffer | null = null
       let sourceBaseName = 'Audio'
       let sourceStartTick = 0
+      let sourceTrackId: string | null = null
 
       if (splitterSourceMode === 'file') {
         if (!selectedFile) {
@@ -281,6 +289,7 @@ export function AiToolsPanel() {
         if (!chosen) {
           throw new Error('プロジェクト内に Audio クリップがありません。')
         }
+        sourceTrackId = chosen.trackId
         sourceBaseName = chosen.clip.name.slice(0, 28) || 'Clip'
         sourceStartTick = chosen.clip.startTick
         audioBuffer = await assetStore.getAudioBuffer(chosen.assetId, decodeCtx)
@@ -394,11 +403,23 @@ export function AiToolsPanel() {
         )
       }
 
+      let autoMutedSource = false
+      if (splitterSourceMode === 'clip' && sourceTrackId) {
+        const sourceTrack = projectRef.current.tracks.find((t) => t.id === sourceTrackId)
+        if (sourceTrack && !sourceTrack.muted) {
+          toggleMute(project.id, sourceTrackId)
+          autoMutedSource = true
+        }
+      }
+
       if (generatedTracks[0]) {
         selectTrack(generatedTracks[0].id)
       }
       const modeLabel = splitMode === '4stems' ? '4 ステム' : '2 ステム'
-      const baseDoneMsg = `Splitter（${modeLabel}）で ${generatedTracks.length} トラックをタイムラインへ追加しました。`
+      const muteHint = autoMutedSource
+        ? ' 元のトラックを自動ミュートしました（二重鳴り防止）。'
+        : ''
+      const baseDoneMsg = `Splitter（${modeLabel}）で ${generatedTracks.length} トラックをタイムラインへ追加しました。${muteHint}`
       const cloudSaveHint =
         user && project.syncMode !== 'local'
           ? ' クラウド容量を節約したい場合はマイプロジェクトの容量管理から『ローカル専用』へ切替できます。'
@@ -628,6 +649,16 @@ export function AiToolsPanel() {
                   </button>
                 )}
               </div>
+
+              {mastering && mastering.preset !== masterPreset && (
+                <p
+                  className={styles.presetChangeNotice}
+                  role="status"
+                  data-testid="mastering-preset-changed-notice"
+                >
+                  プリセットを変更しました。再解析して反映してください。
+                </p>
+              )}
 
               {mastering?.analysis && (
                 <div className={styles.metricsGrid} aria-label="AI マスタリング解析結果">

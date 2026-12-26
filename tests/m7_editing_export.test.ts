@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { buildExportFilename } from '../src/audio/exportCodec.ts'
 import { exportProjectToMidi } from '../src/audio/midiExport.ts'
+import { computeProjectEndTick } from '../src/audio/offlineMixdown.ts'
 import { collectScheduledEvents, type AudioScheduledEvent, type MetronomeEvent } from '../src/audio/scheduler.ts'
 import {
   cloneClipForPaste,
@@ -537,6 +538,58 @@ describe('Phase 7B: Per-track MIDI export & export filename track suffix', () =>
       buildExportFilename('Midnight Groove', 118, 'mid', '   '),
       'Midnight_Groove_118bpm.mid',
     )
+  })
+
+  it('computes identical full-song endTick from project.tracks for aligned stem export', () => {
+    const shortTrack: Track = {
+      id: 'tr-short',
+      name: 'Short Intro',
+      kind: 'midi',
+      color: '#38bdf8',
+      volume: 0.8,
+      pan: 0,
+      muted: false,
+      solo: false,
+      armed: false,
+      fx: { fxEnabled: false, autoPitchEnabled: false },
+      clips: [
+        {
+          id: 'clip-short',
+          kind: 'midi',
+          name: 'Intro',
+          startTick: 0,
+          durationTicks: 1920,
+          assetId: null,
+          notes: [],
+        },
+      ],
+    }
+    const longTrack: Track = {
+      id: 'tr-long',
+      name: 'Full Drums',
+      kind: 'midi',
+      color: '#f59e0b',
+      volume: 0.8,
+      pan: 0,
+      muted: false,
+      solo: false,
+      armed: false,
+      fx: { fxEnabled: false, autoPitchEnabled: false },
+      clips: [
+        {
+          id: 'clip-long',
+          kind: 'midi',
+          name: 'Main',
+          startTick: 0,
+          durationTicks: 7680,
+          assetId: null,
+          notes: [],
+        },
+      ],
+    }
+    const project = makeTestProject([shortTrack, longTrack])
+    assert.equal(computeProjectEndTick(project, 120, project.tracks), 7680)
+    assert.equal(computeProjectEndTick(project, 120, [shortTrack]), 1920)
   })
 })
 

@@ -19,7 +19,7 @@ function formatExpiry(ms: number): string {
 export function BandInvitePage() {
   const { token } = useParams<{ token: string }>()
   const navigate = useNavigate()
-  const { user, openAuthModal, refreshBands, syncNow } = useAuthSync()
+  const { user, bands, bandsLoading, openAuthModal, refreshBands, syncNow } = useAuthSync()
 
   const [lookup, setLookup] = useState<{
     readonly requestedToken: string
@@ -55,6 +55,15 @@ export function BandInvitePage() {
   const loading = Boolean(token) && (!lookup || lookup.requestedToken !== token)
   const invite = lookup && lookup.requestedToken === token ? lookup.invite : null
   const error = acceptError ?? (lookup && lookup.requestedToken === token ? lookup.error : null)
+  const existingBand =
+    user && invite ? (bands.find((b) => b.id === invite.bandId) ?? null) : null
+  const isAlreadyMember = Boolean(
+    user &&
+      invite &&
+      (existingBand !== null ||
+        user.username.toLowerCase() === invite.inviterUsername.toLowerCase()),
+  )
+  const targetBandName = existingBand?.name ?? invite?.bandName ?? ''
 
   const handleAccept = async () => {
     if (!token || !user || accepting) return
@@ -137,16 +146,38 @@ export function BandInvitePage() {
               </p>
             )}
 
+            {isAlreadyMember && (
+              <p className={styles.alreadyMemberBox} role="status" data-testid="band-invite-already-member">
+                <CheckCircle2 size={15} aria-hidden="true" />
+                <span>このバンドには既に参加しています</span>
+              </p>
+            )}
+
             <div className={styles.actions}>
-              {user ? (
+              {user && isAlreadyMember ? (
+                <Link
+                  to={`/projects?band=${encodeURIComponent(targetBandName)}`}
+                  className={styles.primaryBtn}
+                  data-testid="band-invite-view-projects-link"
+                >
+                  <span>このバンドのプロジェクトを見る</span>
+                  <ArrowRight size={15} aria-hidden="true" />
+                </Link>
+              ) : user ? (
                 <button
                   type="button"
                   className={styles.primaryBtn}
                   onClick={() => void handleAccept()}
-                  disabled={accepting}
+                  disabled={accepting || bandsLoading}
                 >
                   <CheckCircle2 size={16} aria-hidden="true" />
-                  <span>{accepting ? '参加処理中…' : 'このバンドに参加する'}</span>
+                  <span>
+                    {accepting
+                      ? '参加処理中…'
+                      : bandsLoading
+                        ? '確認中…'
+                        : 'このバンドに参加する'}
+                  </span>
                   <ArrowRight size={15} aria-hidden="true" />
                 </button>
               ) : (

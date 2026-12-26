@@ -138,6 +138,12 @@
   font-size: var(--text-sm);
 }
 
+select.input {
+  height: 40px;
+  line-height: 38px;
+  padding: 0 12px;
+}
+
 .input:focus {
   border-color: var(--accent-primary);
   outline-offset: 2px;
@@ -248,6 +254,13 @@
   .primaryBtn,
   .secondaryBtn {
     min-height: 44px;
+  }
+
+  select.input {
+    height: 44px;
+    min-height: 44px;
+    line-height: 42px;
+    padding-block: 0;
   }
 
   .kindOption {

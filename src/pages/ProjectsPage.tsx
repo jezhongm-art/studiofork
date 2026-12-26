@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   Archive,
   ChevronRight,
   Cloud,
@@ -172,6 +173,7 @@ export function ProjectsPage() {
 
   const [createModalTab, setCreateModalTab] = useState<'track' | 'ai' | null>(null)
   const [openChoiceProjectId, setOpenChoiceProjectId] = useState<string | null>(null)
+  const [confirmOffloadChoice, setConfirmOffloadChoice] = useState(false)
   const [storageModalOpen, setStorageModalOpen] = useState(false)
   const [importingArchive, setImportingArchive] = useState(false)
   const [choiceBusyAction, setChoiceBusyAction] = useState<
@@ -375,9 +377,14 @@ export function ProjectsPage() {
     setProjectBand(project.id, matchedBand?.id, matchedBand ? matchedBand.name : selectedName)
   }
 
+  const closeOpenChoiceModal = () => {
+    setConfirmOffloadChoice(false)
+    setOpenChoiceProjectId(null)
+  }
+
   const handleOpenAsIs = (project: Project) => {
     preview.stopPreview()
-    setOpenChoiceProjectId(null)
+    closeOpenChoiceModal()
     navigate(`/studio/${project.id}`)
   }
 
@@ -385,7 +392,7 @@ export function ProjectsPage() {
     if (isReadOnly) return
     preview.stopPreview()
     const forked = forkExistingProject(project.id)
-    setOpenChoiceProjectId(null)
+    closeOpenChoiceModal()
     if (forked) {
       navigate(`/studio/${forked.id}`)
     }
@@ -422,6 +429,7 @@ export function ProjectsPage() {
 
   const handleChoiceOffload = async (project: Project) => {
     if (choiceBusyAction || isReadOnly) return
+    setConfirmOffloadChoice(false)
     setChoiceBusyAction('offload')
     const res = await offloadProjectToLocal(project.id)
     setChoiceBusyAction(null)
@@ -978,7 +986,7 @@ export function ProjectsPage() {
         open={openChoiceProject !== null}
         title="開く方法を選択"
         onClose={() => {
-          if (!choiceBusyAction) setOpenChoiceProjectId(null)
+          if (!choiceBusyAction) closeOpenChoiceModal()
         }}
       >
         {openChoiceProject && (
@@ -1016,6 +1024,11 @@ export function ProjectsPage() {
                 <GitFork size={16} aria-hidden="true" />
                 <span>複製して開く（Fork）</span>
               </button>
+
+              <p className={styles.openChoiceHint} data-testid="open-choice-hint">
+                <span>そのまま開く：元の曲（共有中ならバンド原本）を直接編集</span>
+                <span>複製して開く：元の曲を残したまま自分用のコピーを作成</span>
+              </p>
             </div>
 
             <div className={styles.openChoiceAux}>
@@ -1045,7 +1058,7 @@ export function ProjectsPage() {
                         ? '共同制作メンバーの曲はオーナーのみローカル退避できます'
                         : '全録音を端末に保全してからクラウドから解放します'
                     }
-                    onClick={() => void handleChoiceOffload(openChoiceProject)}
+                    onClick={() => setConfirmOffloadChoice((prev) => !prev)}
                     data-testid="choice-offload-local-btn"
                   >
                     {choiceBusyAction === 'offload' ? (
@@ -1060,6 +1073,43 @@ export function ProjectsPage() {
                     </span>
                   </button>
                 ))}
+
+              {!openChoiceProject.isSeedDemo &&
+                openChoiceProject.syncMode !== 'local' &&
+                confirmOffloadChoice && (
+                  <div
+                    className={styles.confirmBox}
+                    role="alertdialog"
+                    aria-label={`「${openChoiceProject.title}」のローカル退避確認`}
+                    data-testid="choice-offload-confirm"
+                  >
+                    <p className={styles.confirmText}>
+                      <AlertTriangle size={14} aria-hidden="true" className={styles.confirmIcon} />
+                      <span>
+                        端末（IndexedDB）へ保全した上でクラウドから削除します。バンド共有中の場合、他メンバーへの共有が停止します。
+                      </span>
+                    </p>
+                    <div className={styles.confirmActions}>
+                      <button
+                        type="button"
+                        className={styles.secondaryBtn}
+                        disabled={choiceBusyAction !== null}
+                        onClick={() => setConfirmOffloadChoice(false)}
+                      >
+                        キャンセル
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.confirmDangerBtn}
+                        disabled={choiceBusyAction !== null}
+                        onClick={() => void handleChoiceOffload(openChoiceProject)}
+                        data-testid="choice-offload-confirm-btn"
+                      >
+                        退避してクラウド解放する
+                      </button>
+                    </div>
+                  </div>
+                )}
 
               <button
                 type="button"
@@ -1080,7 +1130,7 @@ export function ProjectsPage() {
                 type="button"
                 className={styles.secondaryBtn}
                 disabled={choiceBusyAction !== null}
-                onClick={() => setOpenChoiceProjectId(null)}
+                onClick={closeOpenChoiceModal}
               >
                 キャンセル
               </button>

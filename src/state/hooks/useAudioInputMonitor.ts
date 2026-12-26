@@ -331,6 +331,11 @@ export function useAudioInputMonitor({
           track.id === trackId ? { ...track, monitorEnabled: false } : track,
         )
         syncOrReleaseMonitorStream(nextTracks)
+        if (!nextTracks.some((track) => track.kind === 'audio' && track.monitorEnabled === true)) {
+          setUi((prev) =>
+            prev.notice?.startsWith('モニター ON：') ? { ...prev, notice: null } : prev,
+          )
+        }
         return
       }
 
@@ -358,7 +363,7 @@ export function useAudioInputMonitor({
         } else if (!audible) {
           setUi((prev) => ({
             ...prev,
-            notice: 'トラックがミュート中のためモニター音が出ません',
+            notice: 'モニター ON：トラックがミュート中のためモニター音が出ません',
           }))
         }
       }

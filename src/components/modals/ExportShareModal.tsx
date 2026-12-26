@@ -1,5 +1,5 @@
 import { Check, Copy, Download, Loader2, LogIn, X } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import {
   buildExportFilename,
   encodeStereoMp3,
@@ -14,6 +14,7 @@ import {
   computeAiMasteringSettings,
   MASTERING_PRESETS,
 } from '../../domain/aiMastering.ts'
+import { isTrackAudible } from '../../domain/audible.ts'
 import { useAuthSync } from '../../state/authSyncContext.ts'
 import { useProjects } from '../../state/projectsContext.ts'
 import { getAssetStore } from '../../storage/assetStore.ts'
@@ -49,9 +50,9 @@ const MIDI_FORMAT_OPTIONS: readonly { readonly value: MidiFileFormat; readonly l
 ]
 
 const SCOPE_OPTIONS: readonly { readonly id: ExportScope; readonly label: string; readonly note: string }[] = [
-  { id: 'master', label: 'マスター全体', note: '全可聴トラックを1ファイルへ統合' },
-  { id: 'single', label: '選択トラック 1 本', note: '指定トラックのみソロで書き出し' },
-  { id: 'stems', label: '全トラック個別', note: 'トラック別ステムを順番に保存' },
+  { id: 'master', label: 'マスター', note: '全可聴トラックを統合' },
+  { id: 'single', label: '選択トラック', note: '1 本のみソロ書き出し' },
+  { id: 'stems', label: '全ステム', note: 'トラック別に順番保存' },
 ]
 
 function waitAbortable(ms: number, signal?: AbortSignal): Promise<void> {
@@ -120,11 +121,13 @@ function ExportShareModalContent({
   const { setProjectMastering, isReadOnly } = useProjects()
   const savedSharing = sharingByProjectId[project.id]
 
+  const exportFormId = useId()
   const [format, setFormat] = useState<ExportFormat>('WAV')
   const [wavBitDepth, setWavBitDepth] = useState<WavBitDepth>(16)
   const [mp3Bitrate, setMp3Bitrate] = useState<Mp3BitrateKbps>(320)
   const [midiFormat, setMidiFormat] = useState<MidiFileFormat>(1)
   const [scope, setScope] = useState<ExportScope>('master')
+  const [includeMutedStems, setIncludeMutedStems] = useState(false)
   const [selectedTrackId, setSelectedTrackId] = useState<string>(
     () => project.tracks[0]?.id ?? '',
   )
@@ -134,10 +137,13 @@ function ExportShareModalContent({
     project.tracks.find((track) => track.id === selectedTrackId) ??
     project.tracks[0] ??
     null
+  const audibleTracks = project.tracks.filter((track) => isTrackAudible(track, project.tracks))
+  const inaudibleTrackCount = project.tracks.length - audibleTracks.length
+  const baseStemTracks: readonly Track[] = includeMutedStems ? project.tracks : audibleTracks
   const stemTargets: readonly Track[] =
     format === 'MIDI'
-      ? project.tracks.filter((track) => track.kind === 'midi' || track.kind === 'drum')
-      : project.tracks
+      ? baseStemTracks.filter((track) => track.kind === 'midi' || track.kind === 'drum')
+      : baseStemTracks
 
   let scopeBlockReason: string | null = null
   if (scope === 'single') {
@@ -150,9 +156,13 @@ function ExportShareModalContent({
   } else if (scope === 'stems') {
     if (project.tracks.length === 0) {
       scopeBlockReason = '書き出すトラックがありません。'
-    } else if (format === 'MIDI' && stemTargets.length === 0) {
+    } else if (stemTargets.length === 0) {
       scopeBlockReason =
-        'MIDI 形式で書き出せる MIDI / Drum トラックがありません。WAV または MP3 を選択してください。'
+        format === 'MIDI'
+          ? includeMutedStems
+            ? 'MIDI 形式で書き出せる MIDI / Drum トラックがありません。WAV または MP3 を選択してください。'
+            : 'MIDI 形式で書き出せる可聴トラックがありません。ミュートを解除するか「ミュート中トラックも含める」を ON にしてください。'
+          : '書き出せる可聴トラックがありません。ミュートを解除するか「ミュート中トラックも含める」を ON にしてください。'
     }
   }
   const [isPublic, setIsPublic] = useState(savedSharing?.isPublic ?? false)
@@ -463,8 +473,46 @@ function ExportShareModalContent({
 
   const progressPct = progress !== null ? Math.round(progress * 100) : null
 
+  const footerActions = (
+    <div className={styles.actions}>
+      {isExporting ? (
+        <button type="button" className={styles.secondaryBtn} onClick={handleCancel}>
+          <X size={15} aria-hidden="true" />
+          <span>キャンセル</span>
+        </button>
+      ) : (
+        <button type="button" className={styles.secondaryBtn} onClick={handleClose}>
+          閉じる
+        </button>
+      )}
+      <button
+        type="submit"
+        form={exportFormId}
+        className={styles.primaryBtn}
+        disabled={isExporting || scopeBlockReason !== null}
+        data-testid="export-submit-btn"
+      >
+        {isExporting ? (
+          <Loader2 size={15} aria-hidden="true" />
+        ) : (
+          <Download size={15} aria-hidden="true" />
+        )}
+        <span>
+          {isExporting
+            ? '書き出し中…'
+            : scope === 'stems'
+              ? `${stemTargets.length} トラックを ${format} 書き出し`
+              : scope === 'single' && resolvedTrack
+                ? `選択トラックを ${format} 書き出し`
+                : `${format} を書き出す`}
+        </span>
+      </button>
+    </div>
+  )
+
   return (
-    <form className={styles.form} onSubmit={handleSubmit}>
+    <ModalFrame open={true} title="書き出し・共有" onClose={handleClose} footer={footerActions}>
+      <form id={exportFormId} className={styles.form} onSubmit={handleSubmit}>
       <div className={styles.projectInfo}>
         <span className={styles.projectName}>{project.title}</span>
         <span className={`${styles.projectMeta} tabular-nums`}>
@@ -520,12 +568,29 @@ function ExportShareModalContent({
           </label>
         )}
 
-        {scope === 'stems' && project.tracks.length > 0 && !scopeBlockReason && (
-          <p className={styles.scopeHint}>
-            {format === 'MIDI'
-              ? `MIDI / Drum トラック（${stemTargets.length} 本）を順番に個別ダウンロードします。`
-              : `全 ${stemTargets.length} トラックを 1 本ずつ順番に個別ダウンロードします（ミュート設定に関わらず全トラック対象）。`}
-          </p>
+        {scope === 'stems' && project.tracks.length > 0 && (
+          <>
+            <label className={styles.stemOptionCheckbox}>
+              <input
+                type="checkbox"
+                checked={includeMutedStems}
+                disabled={isExporting}
+                onChange={(e) => setIncludeMutedStems(e.target.checked)}
+                data-testid="export-include-muted-stems"
+              />
+              <span>
+                ミュート中トラックも含める
+                {inaudibleTrackCount > 0 ? `（現在 ${inaudibleTrackCount} 本）` : ''}
+              </span>
+            </label>
+            {!scopeBlockReason && (
+              <p className={styles.scopeHint}>
+                {format === 'MIDI'
+                  ? `MIDI / Drum トラック（${stemTargets.length} 本）を順番に個別ダウンロードします。`
+                  : `対象 ${stemTargets.length} トラックを曲全体と同一尺・頭揃えで順番に個別ダウンロードします（${includeMutedStems ? 'ミュート中を含む' : 'ミュート中は除外'}）。`}
+              </p>
+            )}
+          </>
         )}
 
         {scopeBlockReason && (
@@ -765,48 +830,14 @@ function ExportShareModalContent({
           {errorMessage}
         </p>
       )}
-
-      <div className={styles.actions}>
-        {isExporting ? (
-          <button type="button" className={styles.secondaryBtn} onClick={handleCancel}>
-            <X size={15} aria-hidden="true" />
-            <span>キャンセル</span>
-          </button>
-        ) : (
-          <button type="button" className={styles.secondaryBtn} onClick={handleClose}>
-            閉じる
-          </button>
-        )}
-        <button
-          type="submit"
-          className={styles.primaryBtn}
-          disabled={isExporting || scopeBlockReason !== null}
-          data-testid="export-submit-btn"
-        >
-          {isExporting ? (
-            <Loader2 size={15} aria-hidden="true" />
-          ) : (
-            <Download size={15} aria-hidden="true" />
-          )}
-          <span>
-            {isExporting
-              ? '書き出し中…'
-              : scope === 'stems'
-                ? `${stemTargets.length} トラックを ${format} 書き出し`
-                : scope === 'single' && resolvedTrack
-                  ? `選択トラックを ${format} 書き出し`
-                  : `${format} を書き出す`}
-          </span>
-        </button>
-      </div>
-    </form>
+      </form>
+    </ModalFrame>
   )
 }
 
 export function ExportShareModal({ open, project, onClose }: ExportShareModalProps) {
-  return (
-    <ModalFrame open={open} title="書き出し・共有" onClose={onClose}>
-      {open && <ExportShareModalContent project={project} onClose={onClose} />}
-    </ModalFrame>
-  )
+  if (!open) {
+    return null
+  }
+  return <ExportShareModalContent project={project} onClose={onClose} />
 }

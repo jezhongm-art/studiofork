@@ -5,6 +5,7 @@ import {
   DEFAULT_REVERB_PARAMS,
   resolveTrackDelayParams,
   resolveTrackReverbParams,
+  syncDivisionToSeconds,
 } from '../../../../domain/fxExtended.ts'
 import type { FxSyncDivision, ReverbMode, TrackFxSummary } from '../../../../types/studio.ts'
 import styles from '../FxAutoPitchPanel.module.css'
@@ -13,17 +14,23 @@ import { FxModuleCard, ParamControl } from './FxControls.tsx'
 
 export interface FxSpaceSectionProps {
   readonly fx: TrackFxSummary
+  readonly bpm: number
   readonly controlsDisabled: boolean
   readonly onUpdateFx: (patch: TrackFxPatch) => void
 }
 
 export function FxSpaceSection({
   fx,
+  bpm,
   controlsDisabled,
   onUpdateFx,
 }: FxSpaceSectionProps) {
   const delay = resolveTrackDelayParams(fx)
   const reverb = resolveTrackReverbParams(fx)
+  const isDelaySynced = delay.syncDivision !== 'free'
+  const syncedDelayMs = Math.round(
+    syncDivisionToSeconds(bpm, delay.syncDivision, delay.timeMs) * 1000,
+  )
 
   return (
     <>
@@ -79,7 +86,12 @@ export function FxSpaceSection({
             Ping-Pong {delay.pingPong ? 'ON' : 'OFF'}
           </button>
         </div>
-        <ParamControl label="Time" value={delay.timeMs} sliderMin={20} sliderMax={1500} step={5} unit="ms" ariaLabel="Delay Time" disabled={controlsDisabled} muted={delay.syncDivision !== 'free'} onChange={(timeMs) => onUpdateFx({ delay: { syncDivision: 'free', timeMs } })} />
+        <ParamControl label="Time" value={isDelaySynced ? syncedDelayMs : delay.timeMs} sliderMin={20} sliderMax={1500} step={5} unit="ms" ariaLabel="Delay Time" disabled={controlsDisabled} muted={isDelaySynced} onChange={(timeMs) => onUpdateFx({ delay: { syncDivision: 'free', timeMs } })} />
+        {isDelaySynced && (
+          <p className={styles.syncReadout} data-testid="delay-bpm-sync-readout">
+            BPM 同期中: <span className="tabular-nums">{syncedDelayMs} ms</span>（{bpm} BPM · {delay.syncDivision}）
+          </p>
+        )}
         <ParamControl label="Feedback" value={delay.feedback} sliderMin={0} sliderMax={90} step={1} unit="%" ariaLabel="Delay Feedback" disabled={controlsDisabled} onChange={(feedback) => onUpdateFx({ delay: { feedback } })} />
         <ParamControl label="Tone" value={delay.toneHz} sliderMin={400} sliderMax={16000} step={100} unit="Hz" ariaLabel="Delay Tone" disabled={controlsDisabled} onChange={(toneHz) => onUpdateFx({ delay: { toneHz } })} />
         <ParamControl label="Mix" value={delay.mix} sliderMin={0} sliderMax={100} step={1} unit="%" ariaLabel="Delay Mix" disabled={controlsDisabled} onChange={(mix) => onUpdateFx({ delay: { mix } })} />

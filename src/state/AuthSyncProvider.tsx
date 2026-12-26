@@ -24,7 +24,7 @@ import {
   type PutProjectResponse,
 } from '../cloud/cloudClient.ts'
 import type { BandSummary } from '../domain/band.ts'
-import { mergeCloudProjects } from '../domain/cloudSync.ts'
+import { mergeCloudProjects, shouldSkipAutoPushForUser } from '../domain/cloudSync.ts'
 import type { ProjectConflictState, ProjectRole } from '../domain/collab.ts'
 import { collectReferencedAssetIds, REC_ASSET_PREFIX } from '../storage/assetGc.ts'
 import { getAssetStore } from '../storage/assetStore.ts'
@@ -40,6 +40,39 @@ import { useProjects } from './projectsContext.ts'
 
 const PUSH_DEBOUNCE_MS = 1500
 const PENDING_DELETES_KEY_PREFIX = 'studiofork:v1:pending_deletes'
+const CLOUD_PROJECT_OWNERS_KEY = 'studiofork:v1:cloud_project_owners'
+
+function readCloudProjectOwners(): Record<string, string> {
+  try {
+    const raw = window.localStorage.getItem(CLOUD_PROJECT_OWNERS_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {}
+    }
+    const result: Record<string, string> = {}
+    for (const [key, val] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof key === 'string' && key.length > 0 && typeof val === 'string' && val.length > 0) {
+        result[key] = val
+      }
+    }
+    return result
+  } catch {
+    return {}
+  }
+}
+
+function writeCloudProjectOwners(owners: Record<string, string>): void {
+  try {
+    if (Object.keys(owners).length === 0) {
+      window.localStorage.removeItem(CLOUD_PROJECT_OWNERS_KEY)
+    } else {
+      window.localStorage.setItem(CLOUD_PROJECT_OWNERS_KEY, JSON.stringify(owners))
+    }
+  } catch {
+    // Ignore storage errors for owner metadata cache
+  }
+}
 
 function getPendingDeletesKey(userId: string): string {
   return `${PENDING_DELETES_KEY_PREFIX}:${userId}`
@@ -184,6 +217,20 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
   const pushDirtyProjectsRef = useRef<() => Promise<void>>(async () => {})
   const lastSyncedUpdatedAtRef = useRef<Map<string, number>>(new Map())
   const uploadedAssetIdsRef = useRef<Set<string>>(new Set())
+  const forbiddenPushProjectIdsRef = useRef<Set<string>>(new Set())
+  const cloudOwnersRef = useRef<Record<string, string>>(readCloudProjectOwners())
+
+  const recordOwnerInMemory = useCallback((projectId: string, userId: string) => {
+    if (cloudOwnersRef.current[projectId] === userId) return
+    cloudOwnersRef.current = { ...cloudOwnersRef.current, [projectId]: userId }
+    writeCloudProjectOwners(cloudOwnersRef.current)
+  }, [])
+
+  const removeOwnerInMemory = useCallback((projectId: string) => {
+    if (!(projectId in cloudOwnersRef.current)) return
+    cloudOwnersRef.current = omitKey(cloudOwnersRef.current, projectId)
+    writeCloudProjectOwners(cloudOwnersRef.current)
+  }, [])
 
   useLayoutEffect(() => {
     projectsRef.current = projects
@@ -261,6 +308,10 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
 
   const applyPushedSuccess = useCallback((project: Project, pushed: PutProjectResponse) => {
     lastSyncedUpdatedAtRef.current.set(project.id, Math.max(project.updatedAt, pushed.updatedAt))
+    forbiddenPushProjectIdsRef.current.delete(project.id)
+    if (userRef.current) {
+      recordOwnerInMemory(project.id, userRef.current.id)
+    }
     setSharingByProjectId((prev) => ({
       ...prev,
       [project.id]: { isPublic: pushed.isPublic, allowFork: pushed.allowFork },
@@ -276,7 +327,7 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
       delete next[project.id]
       return next
     })
-  }, [])
+  }, [recordOwnerInMemory])
 
   const pushProjectWithLock = useCallback(
     async (
@@ -289,6 +340,7 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
     ): Promise<
       | { readonly status: 'ok'; readonly response: PutProjectResponse }
       | { readonly status: 'conflict'; readonly conflict: ProjectConflictState<Project> }
+      | { readonly status: 'forbidden' }
     > => {
       await uploadProjectRecordings(project)
       const expectedVersion =
@@ -302,6 +354,12 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
         applyPushedSuccess(project, pushed)
         return { status: 'ok', response: pushed }
       } catch (error) {
+        if (error instanceof CloudApiError && error.status === 403) {
+          // Exclude forbidden projects from infinite auto-push retries (e.g. cached from another account)
+          forbiddenPushProjectIdsRef.current.add(project.id)
+          lastSyncedUpdatedAtRef.current.set(project.id, project.updatedAt)
+          return { status: 'forbidden' }
+        }
         const conflict = extractConflictState(project.id, expectedVersion, error)
         if (conflict) {
           // Stop automatic retry loop until user resolves the conflict
@@ -336,18 +394,30 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
   }, [])
 
   const pushDirtyProjects = useCallback(async (): Promise<void> => {
-    if (!userRef.current || isReadOnly) {
+    const currentUser = userRef.current
+    if (!currentUser || isReadOnly) {
       return
     }
     if (syncInFlightRef.current) {
       pendingPushRef.current = true
       return
     }
+    const cloudOwners = cloudOwnersRef.current
+    const accessibleRemoteIds = new Set(Object.keys(remoteVersionRef.current))
     const dirtyProjects = Object.values(projectsRef.current).filter((project) => {
       if (project.isSeedDemo || project.syncMode === 'local') {
         return false
       }
       if (conflictRef.current[project.id]) {
+        return false
+      }
+      if (
+        shouldSkipAutoPushForUser(project.id, currentUser.id, {
+          cloudOwnerByProjectId: cloudOwners,
+          accessibleRemoteProjectIds: accessibleRemoteIds,
+          forbiddenProjectIds: forbiddenPushProjectIdsRef.current,
+        })
+      ) {
         return false
       }
       const lastSynced = lastSyncedUpdatedAtRef.current.get(project.id) ?? -1
@@ -372,7 +442,8 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
           !latest ||
           latest.isSeedDemo ||
           latest.syncMode === 'local' ||
-          conflictRef.current[latest.id]
+          conflictRef.current[latest.id] ||
+          forbiddenPushProjectIdsRef.current.has(latest.id)
         ) {
           continue
         }
@@ -485,6 +556,22 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
       setCollaboratorCountByProjectId(nextCollabCounts)
       setOwnerUsernameByProjectId(nextOwners)
 
+      let ownersChanged = false
+      const cloudOwners = { ...cloudOwnersRef.current }
+      const accessibleRemoteIds = new Set<string>()
+      for (const remote of remoteProjects) {
+        accessibleRemoteIds.add(remote.id)
+        forbiddenPushProjectIdsRef.current.delete(remote.id)
+        if (cloudOwners[remote.id] !== syncUserId) {
+          cloudOwners[remote.id] = syncUserId
+          ownersChanged = true
+        }
+      }
+      if (ownersChanged) {
+        cloudOwnersRef.current = cloudOwners
+        writeCloudProjectOwners(cloudOwners)
+      }
+
       const { merged, toPush, remoteChanged } = mergeCloudProjects(
         projectsRef.current,
         remoteProjects,
@@ -504,6 +591,17 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
 
       let hasConflict = false
       for (const project of toPush) {
+        if (
+          shouldSkipAutoPushForUser(project.id, syncUserId, {
+            cloudOwnerByProjectId: cloudOwners,
+            accessibleRemoteProjectIds: accessibleRemoteIds,
+            forbiddenProjectIds: forbiddenPushProjectIdsRef.current,
+          })
+        ) {
+          // Mark cached project owned by another account as skipped so auto-push does not spam PUT 403
+          lastSyncedUpdatedAtRef.current.set(project.id, project.updatedAt)
+          continue
+        }
         if (conflictRef.current[project.id]) {
           hasConflict = true
           continue
@@ -579,11 +677,22 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
     if (!user || !hydrated || isReadOnly) {
       return
     }
+    const cloudOwners = cloudOwnersRef.current
+    const accessibleRemoteIds = new Set(Object.keys(remoteVersionRef.current))
     const dirtyProjects = Object.values(projects).filter((project) => {
       if (project.isSeedDemo || project.syncMode === 'local') {
         return false
       }
       if (conflictRef.current[project.id]) {
+        return false
+      }
+      if (
+        shouldSkipAutoPushForUser(project.id, user.id, {
+          cloudOwnerByProjectId: cloudOwners,
+          accessibleRemoteProjectIds: accessibleRemoteIds,
+          forbiddenProjectIds: forbiddenPushProjectIdsRef.current,
+        })
+      ) {
         return false
       }
       const lastSynced = lastSyncedUpdatedAtRef.current.get(project.id) ?? -1
@@ -614,6 +723,7 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
       const authed = await loginAccount(username, password)
       lastSyncedUpdatedAtRef.current.clear()
       uploadedAssetIdsRef.current.clear()
+      forbiddenPushProjectIdsRef.current.clear()
       setConflictByProjectId({})
       setUser(authed)
       setSyncError(null)
@@ -632,6 +742,7 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
       const authed = await registerAccount(username, password)
       lastSyncedUpdatedAtRef.current.clear()
       uploadedAssetIdsRef.current.clear()
+      forbiddenPushProjectIdsRef.current.clear()
       setConflictByProjectId({})
       setUser(authed)
       setSyncError(null)
@@ -654,14 +765,19 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
     pendingPushRef.current = false
     lastSyncedUpdatedAtRef.current.clear()
     uploadedAssetIdsRef.current.clear()
+    forbiddenPushProjectIdsRef.current.clear()
     setUser(null)
     setSharingByProjectId({})
     setRemoteVersionByProjectId({})
+    remoteVersionRef.current = {}
     setRoleByProjectId({})
+    roleRef.current = {}
     setAccessSourceByProjectId({})
+    accessSourceRef.current = {}
     setCollaboratorCountByProjectId({})
     setOwnerUsernameByProjectId({})
     setConflictByProjectId({})
+    conflictRef.current = {}
     setBands([])
     bandsRef.current = []
     setSyncStatus('local')
@@ -678,6 +794,12 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
       }
       try {
         const res = await pushProjectWithLock(project, sharing)
+        if (res.status === 'forbidden') {
+          return {
+            ok: false,
+            error: 'このプロジェクトの公開設定を変更する権限がありません。',
+          }
+        }
         if (res.status === 'conflict') {
           return {
             ok: false,
@@ -736,6 +858,12 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
         const res = await pushProjectWithLock(forcedProject, {
           expectedVersionOverride: conflict.remoteVersion,
         })
+        if (res.status === 'forbidden') {
+          return {
+            ok: false,
+            error: 'このプロジェクトをクラウドへ上書きする権限がありません。',
+          }
+        }
         if (res.status === 'conflict') {
           return {
             ok: false,
@@ -787,6 +915,8 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
 
   const cleanupProjectSyncState = useCallback((projectId: string) => {
     lastSyncedUpdatedAtRef.current.delete(projectId)
+    forbiddenPushProjectIdsRef.current.delete(projectId)
+    removeOwnerInMemory(projectId)
     setSharingByProjectId((prev) => omitKey(prev, projectId))
     setRemoteVersionByProjectId((prev) => {
       const next = omitKey(prev, projectId)
@@ -810,7 +940,7 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
       conflictRef.current = next
       return next
     })
-  }, [])
+  }, [removeOwnerInMemory])
 
   const deleteProjectEverywhere = useCallback(
     async (projectId: string): Promise<{ readonly ok: boolean; readonly error?: string }> => {
@@ -1031,6 +1161,13 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
       setSyncError(null)
       try {
         const res = await pushProjectWithLock(projectToPush)
+        if (res.status === 'forbidden') {
+          setSyncStatus('synced')
+          return {
+            ok: false,
+            error: 'このプロジェクトをクラウドへ同期する権限がありません。',
+          }
+        }
         if (res.status === 'conflict') {
           setSyncStatus('error')
           setSyncError('他のメンバーと編集が競合しました。コラボパネルから解決してください。')
