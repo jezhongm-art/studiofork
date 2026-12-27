@@ -1,5 +1,5 @@
 export const DEFAULT_PEAK_BINS = 512 as const
-const MAX_PEAK_BINS = 1024
+export const MAX_PEAK_BINS = 2048 as const
 
 /**
  * Downsample mono PCM samples into normalized [0, 1] peak bins.

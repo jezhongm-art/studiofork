@@ -2,6 +2,8 @@ import { AlertTriangle } from 'lucide-react'
 import { memo, useEffect, useRef } from 'react'
 import type { AssetPeaksStatus } from '../../types/studio.ts'
 
+const MAX_CANVAS_BACKING_WIDTH = 8192
+
 export interface WaveformCanvasProps {
   readonly assetId: string | null
   readonly peaks: readonly number[] | null
@@ -43,8 +45,10 @@ function WaveformCanvasInner({
       const width = Math.max(1, Math.floor(container.clientWidth))
       const height = Math.max(1, Math.floor(container.clientHeight))
       const dpr = Math.min(window.devicePixelRatio || 1, 2)
+      const drawWidth = Math.max(1, Math.min(width, Math.floor(MAX_CANVAS_BACKING_WIDTH / dpr)))
+      const isStretched = width > drawWidth
 
-      canvas.width = Math.floor(width * dpr)
+      canvas.width = Math.floor(drawWidth * dpr)
       canvas.height = Math.floor(height * dpr)
       canvas.style.width = `${width}px`
       canvas.style.height = `${height}px`
@@ -54,7 +58,7 @@ function WaveformCanvasInner({
         return
       }
       context.setTransform(dpr, 0, 0, dpr, 0, 0)
-      context.clearRect(0, 0, width, height)
+      context.clearRect(0, 0, drawWidth, height)
 
       const startPeakIndex = Math.min(
         peaks.length - 1,
@@ -68,37 +72,47 @@ function WaveformCanvasInner({
 
       const centerY = height / 2
       const maxHalfHeight = Math.max(2, height * 0.44)
-      const barStep = Math.max(2, Math.floor(width / Math.min(sliceLength, width)))
-      const barWidth = Math.max(1, barStep - 1)
-      const barCount = Math.max(1, Math.floor(width / barStep))
+      const barStep = 2
+      const barWidth = isStretched ? 2 : 1
+      const barCount = Math.max(1, Math.ceil(drawWidth / barStep))
 
       context.fillStyle = color
       context.globalAlpha = 0.82
 
       for (let i = 0; i < barCount; i++) {
-        const peakIdx =
-          startPeakIndex +
-          Math.min(sliceLength - 1, Math.floor((i * sliceLength) / barCount))
-        const endIdx = Math.min(
-          endPeakIndex,
-          Math.max(
-            peakIdx + 1,
-            startPeakIndex + Math.floor(((i + 1) * sliceLength) / barCount),
-          ),
-        )
         let maxVal = 0
-        for (let j = peakIdx; j < endIdx && j < peaks.length; j++) {
-          const val = peaks[j]
-          if (val > maxVal) {
-            maxVal = val
+        if (sliceLength >= barCount) {
+          const peakIdx =
+            startPeakIndex +
+            Math.min(sliceLength - 1, Math.floor((i * sliceLength) / barCount))
+          const endIdx = Math.min(
+            endPeakIndex,
+            Math.max(
+              peakIdx + 1,
+              startPeakIndex + Math.floor(((i + 1) * sliceLength) / barCount),
+            ),
+          )
+          for (let j = peakIdx; j < endIdx && j < peaks.length; j++) {
+            const val = peaks[j]
+            if (val > maxVal) {
+              maxVal = val
+            }
           }
+        } else {
+          const pos = barCount === 1 ? 0 : (i * (sliceLength - 1)) / (barCount - 1)
+          const leftIdx = startPeakIndex + Math.floor(pos)
+          const rightIdx = Math.min(endPeakIndex - 1, leftIdx + 1)
+          const frac = pos - Math.floor(pos)
+          const leftVal = peaks[leftIdx] ?? 0
+          const rightVal = peaks[rightIdx] ?? leftVal
+          maxVal = leftVal + (rightVal - leftVal) * frac
         }
         const half = Math.max(1, maxVal * maxHalfHeight)
         context.fillRect(i * barStep, centerY - half, barWidth, half * 2)
       }
 
       context.globalAlpha = 0.28
-      context.fillRect(0, centerY - 0.5, width, 1)
+      context.fillRect(0, centerY - 0.5, drawWidth, 1)
     }
 
     draw()

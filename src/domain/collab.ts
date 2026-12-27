@@ -1,6 +1,7 @@
 const PPQ = 480
 const MIN_CLIP_TICKS = 120
-const MAX_PROJECT_TICKS = 128 * 4 * PPQ
+// Mirrors MAX_PROJECT_TICKS in ../types/studio.ts; cannot import directly because tsconfig.worker.json has no DOM lib.
+const MAX_PROJECT_TICKS = 512 * 4 * PPQ
 
 export const MAX_COMMENT_BODY_CHARS = 400 as const
 export const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000

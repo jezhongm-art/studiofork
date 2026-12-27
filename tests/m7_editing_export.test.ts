@@ -3,6 +3,7 @@ import { describe, it } from 'node:test'
 import { buildExportFilename } from '../src/audio/exportCodec.ts'
 import { exportProjectToMidi } from '../src/audio/midiExport.ts'
 import { computeProjectEndTick } from '../src/audio/offlineMixdown.ts'
+import { computePeaksFromSamples, MAX_PEAK_BINS } from '../src/audio/peaks.ts'
 import { collectScheduledEvents, type AudioScheduledEvent, type MetronomeEvent } from '../src/audio/scheduler.ts'
 import {
   cloneClipForPaste,
@@ -992,5 +993,50 @@ describe('DAW QOL: studioLayoutStore clamping, persistence & safe fallback', () 
       throwingStorage,
     )
     assert.equal(fallbackSaved.dockHeightPx, 300)
+  })
+})
+
+describe('Long WAV regression: right-shift room & high-res peaks', () => {
+  it('allows shifting a 300s audio clip right to leave leading blank space', () => {
+    const durationSec = 300
+    const durationTicks = durationSec * 2 * 480 // 120 BPM
+    const longClip: Clip = {
+      id: 'long-wav-1',
+      kind: 'audio',
+      name: 'Long Stem',
+      startTick: 0,
+      durationTicks,
+      durationSec,
+      sourceOffsetSec: 0,
+      sourceTotalDurationSec: durationSec,
+      assetId: 'asset-long-wav-1',
+    }
+    const targetTick = 7680 // 4 bars at 4/4
+
+    assert.equal(moveClipToTick(longClip, targetTick, 120).startTick, targetTick)
+
+    const dragged = computeMagneticDragTick({
+      rawTick: targetTick,
+      effectiveDurationTicks: durationTicks,
+      pxPerBeat: 40,
+      playheadTick: 0,
+      siblingClips: [],
+      timeSignature: { numerator: 4, denominator: 4 },
+      magneticEnabled: false,
+    })
+    assert.equal(dragged.tick, targetTick)
+  })
+
+  it('generates 2048 normalized peak bins for long audio', () => {
+    assert.equal(MAX_PEAK_BINS, 2048)
+    const sampleCount = 4096
+    const samples = new Float32Array(sampleCount)
+    for (let i = 0; i < sampleCount; i++) {
+      samples[i] = i === 2048 ? 0.5 : 0.25 * Math.sin(i / 10)
+    }
+    const peaks = computePeaksFromSamples(samples, 2048)
+    assert.equal(peaks.length, 2048)
+    assert.equal(Math.max(...peaks), 1)
+    assert.ok(peaks.every((p) => Number.isFinite(p) && p >= 0 && p <= 1))
   })
 })

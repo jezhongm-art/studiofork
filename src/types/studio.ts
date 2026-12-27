@@ -1,7 +1,7 @@
 export const PPQ = 480 as const
 export const MIN_CLIP_TICKS = 120 as const // 16th note at 480 PPQ
 export const DEFAULT_SNAP_TICKS = 480 as const // 1 beat
-export const MAX_PROJECT_BARS = 128 as const
+export const MAX_PROJECT_BARS = 512 as const
 export const MAX_PROJECT_TICKS = (MAX_PROJECT_BARS * 4 * PPQ) as number
 export const STORAGE_SCHEMA_VERSION = 1 as const
 export const MAX_CLIP_FADE_SEC = 10 as const

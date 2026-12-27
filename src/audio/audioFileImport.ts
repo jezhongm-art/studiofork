@@ -5,7 +5,7 @@ import {
   TICKS_PER_SIXTEENTH,
 } from '../domain/timebase.ts'
 import { MIN_CLIP_TICKS, type Clip, type Tick } from '../types/studio.ts'
-import { computePeaksFromSamples, DEFAULT_PEAK_BINS } from './peaks.ts'
+import { computePeaksFromSamples, DEFAULT_PEAK_BINS, MAX_PEAK_BINS } from './peaks.ts'
 import {
   createWavHeader,
   float32ToInt16,
@@ -291,7 +291,11 @@ export async function decodeAudioFileForImport(
     channels.push(decoded.getChannelData(ch))
   }
   const mono = mixChannelsToMonoFloat32(channels)
-  const peaks = computePeaksFromSamples(mono, DEFAULT_PEAK_BINS)
+  const targetBins = Math.min(
+    MAX_PEAK_BINS,
+    Math.max(DEFAULT_PEAK_BINS, Math.ceil(decoded.duration * 16)),
+  )
+  const peaks = computePeaksFromSamples(mono, targetBins)
 
   const rawBytes = new Uint8Array(arrayBuf)
   // Pass through 16-bit PCM WAV directly (stereo is downmixed on MP3 upload); normalize 24-bit/32-bit float WAV so MP3 auto-compression works.
