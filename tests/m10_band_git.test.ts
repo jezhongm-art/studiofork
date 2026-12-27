@@ -302,3 +302,333 @@ test('M10 sanitizeProject preserves git metadata and forkProject excludes it', (
   assert.equal(forked.gitRepoId, undefined)
   assert.equal(forked.gitBranchName, undefined)
 })
+
+interface MockGitHandlers {
+  readonly handleListBandRepos: (
+    bandId: string,
+    user: { readonly id: string; readonly username: string },
+    env: { readonly DB: unknown },
+  ) => Promise<Response>
+  readonly handleCreatePr: (
+    repoId: string,
+    user: { readonly id: string; readonly username: string },
+    request: Request,
+    env: { readonly DB: unknown },
+  ) => Promise<Response>
+  readonly handleMergePr: (
+    repoId: string,
+    prId: string,
+    user: { readonly id: string; readonly username: string },
+    request: Request,
+    env: { readonly DB: unknown },
+  ) => Promise<Response>
+}
+
+async function loadGitHandlers(): Promise<MockGitHandlers> {
+  const url = new URL('../worker/routes/git.ts', import.meta.url).href
+  return (await import(url)) as MockGitHandlers
+}
+
+function makeMockEnv(
+  handler: (sql: string, args: unknown[]) => {
+    readonly first?: unknown
+    readonly all?: unknown[]
+    readonly changes?: number
+  },
+) {
+  const queries: string[] = []
+  const db = {
+    prepare(sql: string) {
+      let args: unknown[] = []
+      const stmt = {
+        bind(...nextArgs: unknown[]) {
+          args = nextArgs
+          return stmt
+        },
+        async first() {
+          queries.push(sql)
+          return handler(sql, args).first ?? null
+        },
+        async all() {
+          queries.push(sql)
+          return { results: handler(sql, args).all ?? [] }
+        },
+        async run() {
+          queries.push(sql)
+          const res = handler(sql, args)
+          return { success: true, meta: { changes: res.changes ?? 1 } }
+        },
+      }
+      return stmt
+    },
+    async batch(stmts: readonly { run: () => Promise<unknown> }[]) {
+      const results = []
+      for (const stmt of stmts) {
+        results.push(await stmt.run())
+      }
+      return results
+    },
+  }
+  return { env: { DB: db }, queries }
+}
+
+test('M10 handleMergePr returns 409 on concurrent second merge without duplicate commit', async () => {
+  const { handleMergePr } = await loadGitHandlers()
+  const baseProj = makeProject({ id: 'repo-main', gitRepoId: 'repo-main', gitBranchName: 'main' })
+  const featProj = makeProject({
+    id: 'repo-feat',
+    gitRepoId: 'repo-main',
+    gitBranchName: 'feat/solo',
+    bpm: 128,
+  })
+  let prStatus = 'open'
+  let version = 1
+  let mergeCommitCount = 0
+
+  const { env } = makeMockEnv((sql, args) => {
+    if (sql.includes('AS my_role')) {
+      return {
+        first: {
+          owner_id: 'u1',
+          owner_username: 'alice',
+          version,
+          updated_at: 2000,
+          my_role: 'owner',
+        },
+      }
+    }
+    if (sql.includes('FROM projects') && sql.includes('deleted_at IS NULL')) {
+      const id = String(args[0])
+      if (id === 'repo-feat') return { first: { payload_json: JSON.stringify(featProj) } }
+      return {
+        first: {
+          id: 'repo-main',
+          owner_id: 'u1',
+          band_id: 'band-1',
+          title: baseProj.title,
+          bpm: baseProj.bpm,
+          updated_at: 2000,
+          version,
+          payload_json: JSON.stringify(baseProj),
+          git_repo_id: 'repo-main',
+          git_branch_name: 'main',
+        },
+      }
+    }
+    if (sql.includes('FROM band_members')) {
+      return { first: { found: 1 } }
+    }
+    if (sql.includes('FROM song_pull_requests pr')) {
+      return {
+        first: {
+          id: 'pr-1',
+          pr_number: 1,
+          repo_project_id: 'repo-main',
+          source_branch: 'feat/solo',
+          target_branch: 'main',
+          title: 'Add solo',
+          description: '',
+          status: prStatus,
+          author_id: 'u1',
+          author_username: 'alice',
+          merged_by: null,
+          merged_by_username: null,
+          merge_commit_id: null,
+          review_count: 0,
+          approve_count: 0,
+          created_at: 1000,
+          updated_at: 1000,
+          merged_at: null,
+        },
+      }
+    }
+    if (sql.includes('FROM song_branches')) {
+      const branchName = String(args[1])
+      return {
+        first: {
+          id: branchName === 'main' ? 'br-main' : 'br-feat',
+          name: branchName,
+          head_commit_id: 'c0',
+          working_project_id: branchName === 'main' ? 'repo-main' : 'repo-feat',
+        },
+      }
+    }
+    if (sql.includes("UPDATE song_pull_requests") && sql.includes("status = 'merged'")) {
+      if (prStatus !== 'open') return { changes: 0 }
+      prStatus = 'merged'
+      return { changes: 1 }
+    }
+    if (sql.includes('UPDATE projects') && sql.includes('AND version = ?')) {
+      if (Number(args[6]) !== version) return { changes: 0 }
+      version = Number(args[3])
+      return { changes: 1 }
+    }
+    if (sql.includes('INSERT INTO song_commits')) {
+      mergeCommitCount += 1
+      return { changes: 1 }
+    }
+    return { changes: 1 }
+  })
+
+  const user = { id: 'u1', username: 'alice' }
+  const makeReq = () =>
+    new Request('http://127.0.0.1/api/repos/repo-main/prs/pr-1/merge', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ mode: 'full' }),
+    })
+
+  const [res1, res2] = await Promise.all([
+    handleMergePr('repo-main', 'pr-1', user, makeReq(), env),
+    handleMergePr('repo-main', 'pr-1', user, makeReq(), env),
+  ])
+
+  const statuses = [res1.status, res2.status].sort((a, b) => a - b)
+  assert.deepEqual(statuses, [200, 409])
+  assert.equal(mergeCommitCount, 1)
+})
+
+test('M10 handleCreatePr retries once on UNIQUE pr_number collision', async () => {
+  const { handleCreatePr } = await loadGitHandlers()
+  const baseProj = makeProject({ id: 'repo-main', gitRepoId: 'repo-main', gitBranchName: 'main' })
+  const featProj = makeProject({ id: 'repo-feat', gitRepoId: 'repo-main', gitBranchName: 'feat/solo' })
+  let maxNumReads = 0
+  let insertAttempts = 0
+  let insertedPrNumber = 0
+
+  const { env } = makeMockEnv((sql, args) => {
+    if (sql.includes('AS my_role')) {
+      return {
+        first: {
+          owner_id: 'u1',
+          owner_username: 'alice',
+          version: 1,
+          updated_at: 2000,
+          my_role: 'owner',
+        },
+      }
+    }
+    if (sql.includes('FROM projects') && sql.includes('deleted_at IS NULL')) {
+      const id = String(args[0])
+      if (id === 'repo-feat') return { first: { payload_json: JSON.stringify(featProj) } }
+      return {
+        first: {
+          id: 'repo-main',
+          owner_id: 'u1',
+          band_id: 'band-1',
+          title: baseProj.title,
+          bpm: baseProj.bpm,
+          updated_at: 2000,
+          version: 1,
+          payload_json: JSON.stringify(baseProj),
+          git_repo_id: 'repo-main',
+          git_branch_name: 'main',
+        },
+      }
+    }
+    if (sql.includes('FROM song_branches') && sql.includes('is_default = 1')) {
+      return { first: { id: 'br-main' } }
+    }
+    if (sql.includes('FROM song_branches')) {
+      const branchName = String(args[1])
+      return {
+        first: {
+          working_project_id: branchName === 'main' ? 'repo-main' : 'repo-feat',
+          head_commit_id: 'c0',
+        },
+      }
+    }
+    if (sql.includes('MAX(pr_number)')) {
+      maxNumReads += 1
+      return { first: { next_num: maxNumReads === 1 ? 1 : 2 } }
+    }
+    if (sql.includes('INSERT INTO song_pull_requests')) {
+      insertAttempts += 1
+      if (insertAttempts === 1) {
+        throw new Error('D1_ERROR: UNIQUE constraint failed: song_pull_requests.repo_project_id, song_pull_requests.pr_number')
+      }
+      insertedPrNumber = Number(args[1])
+      return { changes: 1 }
+    }
+    return {}
+  })
+
+  const req = new Request('http://127.0.0.1/api/repos/repo-main/prs', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      sourceBranch: 'feat/solo',
+      targetBranch: 'main',
+      title: 'Retry PR',
+    }),
+  })
+  const res = await handleCreatePr('repo-main', { id: 'u1', username: 'alice' }, req, env)
+  assert.equal(res.status, 201)
+  assert.equal(insertAttempts, 2)
+  assert.equal(insertedPrNumber, 2)
+  const payload = (await res.json()) as { pullRequest: { prNumber: number } }
+  assert.equal(payload.pullRequest.prNumber, 2)
+})
+
+test('M10 handleListBandRepos aggregates multiple repos in at most 4 data queries', async () => {
+  const { handleListBandRepos } = await loadGitHandlers()
+  const { env, queries } = makeMockEnv((sql) => {
+    if (sql.includes('FROM band_members')) {
+      return { first: { found: 1 } }
+    }
+    if (sql.includes('FROM projects') && sql.includes('ORDER BY updated_at DESC')) {
+      return {
+        all: [
+          { id: 'repo-1', title: 'Song A', bpm: 120, updated_at: 2000 },
+          { id: 'repo-2', title: 'Song B', bpm: 140, updated_at: 1000 },
+        ],
+      }
+    }
+    if (sql.includes('FROM song_branches b')) {
+      return {
+        all: [
+          { repo_project_id: 'repo-1', name: 'main', is_default: 1, head_commit_id: 'c1', working_project_id: 'repo-1', updated_at: 2000 },
+          { repo_project_id: 'repo-1', name: 'feat/solo', is_default: 0, head_commit_id: 'c2', working_project_id: 'repo-1-feat', updated_at: 2100 },
+          { repo_project_id: 'repo-2', name: 'main', is_default: 1, head_commit_id: 'c3', working_project_id: 'repo-2', updated_at: 1000 },
+        ],
+      }
+    }
+    if (sql.includes('FROM song_pull_requests pr')) {
+      return {
+        all: [{ repo_project_id: 'repo-1', cnt: 2 }],
+      }
+    }
+    if (sql.includes('FROM song_commits c')) {
+      return {
+        all: [
+          { id: 'c2', repo_project_id: 'repo-1', branch_name: 'feat/solo', parent_commit_id: 'c1', message: 'Add solo', author_id: 'u1', author_username: 'alice', created_at: 2100 },
+        ],
+      }
+    }
+    return {}
+  })
+
+  const res = await handleListBandRepos('band-1', { id: 'u1', username: 'alice' }, env)
+  assert.equal(res.status, 200)
+  // 1 membership check + at most 4 data queries (repos + branches + open PRs + latest commits)
+  const dataQueries = queries.filter((sql) => !sql.includes('FROM band_members'))
+  assert.equal(dataQueries.length, 4)
+
+  const body = (await res.json()) as {
+    repos: Array<{
+      repoProjectId: string
+      branchCount: number
+      openPrCount: number
+      latestCommit: { message: string } | null
+    }>
+  }
+  assert.equal(body.repos.length, 2)
+  assert.equal(body.repos[0].repoProjectId, 'repo-1')
+  assert.equal(body.repos[0].branchCount, 2)
+  assert.equal(body.repos[0].openPrCount, 2)
+  assert.equal(body.repos[0].latestCommit?.message, 'Add solo')
+  assert.equal(body.repos[1].repoProjectId, 'repo-2')
+  assert.equal(body.repos[1].branchCount, 1)
+  assert.equal(body.repos[1].openPrCount, 0)
+  assert.equal(body.repos[1].latestCommit, null)
+})

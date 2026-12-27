@@ -54,7 +54,6 @@ import {
 import { useAuthSync } from '../../../state/authSyncContext.ts'
 import { useProjects } from '../../../state/projectsContext.ts'
 import { useStudioSession } from '../../../state/studioSessionContext.ts'
-import { sanitizeProject } from '../../../storage/projectStore.ts'
 import styles from './GitWorkflowTab.module.css'
 
 type GitSubTab = 'branches' | 'prs' | 'detail'
@@ -108,7 +107,7 @@ export function GitWorkflowTab({
   onConsumeInitialPrId,
 }: GitWorkflowTabProps = {}) {
   const navigate = useNavigate()
-  const { projects, isReadOnly, flushNow, mergeCloudProjects } = useProjects()
+  const { projects, isReadOnly, flushNow } = useProjects()
   const { project, setNotice } = useStudioSession()
   const { user, openAuthModal, syncNow, enableProjectCloudSync } = useAuthSync()
 
@@ -308,8 +307,6 @@ export function GitWorkflowTab({
         name: valid.value,
         fromBranch: currentBranch,
       })
-      const sanitized = sanitizeProject(created.project) ?? created.project
-      mergeCloudProjects({ ...projects, [sanitized.id]: sanitized })
       await syncNow()
       setNewBranchName('')
       setNotice(`ブランチ「${created.branch.name}」を作成し切り替えました。`)
@@ -380,8 +377,6 @@ export function GitWorkflowTab({
         commitId,
         branchName: currentBranch,
       })
-      const sanitized = sanitizeProject(res.project) ?? res.project
-      mergeCloudProjects({ ...projects, [sanitized.id]: sanitized })
       await syncNow()
       setConfirmRevertId(null)
       setNotice(`履歴へ復元しました（${res.commit.message}）`)
@@ -473,8 +468,6 @@ export function GitWorkflowTab({
         mode: mergeMode,
         ...(mergeMode === 'cherry-pick' ? { selectedTrackIds, applyMeta } : {}),
       })
-      const sanitized = sanitizeProject(res.project) ?? res.project
-      mergeCloudProjects({ ...projects, [sanitized.id]: sanitized })
       await syncNow()
       setConfirmMerge(false)
       setNotice(`PR #${res.pullRequest.prNumber} をマージしました。`)
