@@ -20,6 +20,19 @@ import type {
   ProjectRole,
   PublicFeedItem,
 } from '../domain/collab.ts'
+import type {
+  BandRepoSummary,
+  SongBranchInfo,
+  SongCommitInfo,
+  SongDiffResponse,
+  SongDiffSummary,
+  SongMergeMode,
+  SongPrDetailResponse,
+  SongPrReviewInfo,
+  SongPrVerdict,
+  SongPullRequestInfo,
+  SongRepoOverview,
+} from '../domain/songGit.ts'
 import type { StorageBackend } from '../domain/storageQuota.ts'
 import {
   loadCloudStoragePrefs,
@@ -280,6 +293,161 @@ export async function removeBandMember(bandId: string, userId: string): Promise<
     `/api/bands/${encodeURIComponent(bandId)}/members/${encodeURIComponent(userId)}`,
     { method: 'DELETE' },
   )
+}
+
+export async function listBandRepos(bandId: string): Promise<readonly BandRepoSummary[]> {
+  const data = await apiJson<{ repos?: BandRepoSummary[] }>(
+    `/api/bands/${encodeURIComponent(bandId)}/repos`,
+  )
+  return data.repos ?? []
+}
+
+export async function fetchRepoOverview(repoId: string): Promise<SongRepoOverview> {
+  return apiJson<SongRepoOverview>(`/api/repos/${encodeURIComponent(repoId)}/overview`)
+}
+
+export async function initSongRepo(repoId: string): Promise<SongRepoOverview> {
+  return apiJson<SongRepoOverview>(`/api/repos/${encodeURIComponent(repoId)}/init`, {
+    method: 'POST',
+  })
+}
+
+export async function createSongBranch(
+  repoId: string,
+  input: { readonly name: string; readonly fromBranch?: string },
+): Promise<{
+  readonly branch: SongBranchInfo
+  readonly workingProjectId: string
+  readonly project: Project
+}> {
+  return apiJson(`/api/repos/${encodeURIComponent(repoId)}/branches`, {
+    method: 'POST',
+    body: input,
+  })
+}
+
+export async function deleteSongBranch(repoId: string, branchName: string): Promise<void> {
+  await apiJson<{ ok: boolean }>(
+    `/api/repos/${encodeURIComponent(repoId)}/branches/${encodeURIComponent(branchName)}`,
+    { method: 'DELETE' },
+  )
+}
+
+export async function createSongCommit(
+  repoId: string,
+  input: { readonly branchName?: string; readonly message: string },
+): Promise<SongCommitInfo> {
+  const data = await apiJson<{ commit: SongCommitInfo }>(
+    `/api/repos/${encodeURIComponent(repoId)}/commits`,
+    {
+      method: 'POST',
+      body: input,
+    },
+  )
+  return data.commit
+}
+
+export async function revertSongCommit(
+  repoId: string,
+  input: {
+    readonly commitId: string
+    readonly branchName?: string
+    readonly message?: string
+  },
+): Promise<{
+  readonly ok: boolean
+  readonly commit: SongCommitInfo
+  readonly project: Project
+  readonly version: number
+}> {
+  return apiJson(`/api/repos/${encodeURIComponent(repoId)}/revert`, {
+    method: 'POST',
+    body: input,
+  })
+}
+
+export async function fetchSongDiff(
+  repoId: string,
+  baseRef: string,
+  headRef: string,
+): Promise<SongDiffResponse> {
+  const query = new URLSearchParams({ base: baseRef, head: headRef }).toString()
+  return apiJson<SongDiffResponse>(`/api/repos/${encodeURIComponent(repoId)}/diff?${query}`)
+}
+
+export async function createSongPr(
+  repoId: string,
+  input: {
+    readonly sourceBranch: string
+    readonly targetBranch?: string
+    readonly title: string
+    readonly description?: string
+  },
+): Promise<{ readonly pullRequest: SongPullRequestInfo; readonly diff: SongDiffSummary }> {
+  return apiJson(`/api/repos/${encodeURIComponent(repoId)}/prs`, {
+    method: 'POST',
+    body: input,
+  })
+}
+
+export async function fetchSongPrDetail(
+  repoId: string,
+  prId: string,
+): Promise<SongPrDetailResponse> {
+  return apiJson<SongPrDetailResponse>(
+    `/api/repos/${encodeURIComponent(repoId)}/prs/${encodeURIComponent(prId)}`,
+  )
+}
+
+export async function createSongPrReview(
+  repoId: string,
+  prId: string,
+  input: { readonly verdict: SongPrVerdict; readonly body?: string },
+): Promise<SongPrReviewInfo> {
+  const data = await apiJson<{ review: SongPrReviewInfo }>(
+    `/api/repos/${encodeURIComponent(repoId)}/prs/${encodeURIComponent(prId)}/reviews`,
+    {
+      method: 'POST',
+      body: input,
+    },
+  )
+  return data.review
+}
+
+export async function mergeSongPr(
+  repoId: string,
+  prId: string,
+  input: {
+    readonly mode: SongMergeMode
+    readonly selectedTrackIds?: readonly string[]
+    readonly applyMeta?: boolean
+    readonly commitMessage?: string
+  },
+): Promise<{
+  readonly ok: boolean
+  readonly pullRequest: SongPullRequestInfo
+  readonly commit: SongCommitInfo
+  readonly project: Project
+  readonly version: number
+}> {
+  return apiJson(
+    `/api/repos/${encodeURIComponent(repoId)}/prs/${encodeURIComponent(prId)}/merge`,
+    {
+      method: 'POST',
+      body: input,
+    },
+  )
+}
+
+export async function closeSongPr(
+  repoId: string,
+  prId: string,
+): Promise<SongPullRequestInfo> {
+  const data = await apiJson<{ pullRequest: SongPullRequestInfo }>(
+    `/api/repos/${encodeURIComponent(repoId)}/prs/${encodeURIComponent(prId)}/close`,
+    { method: 'POST' },
+  )
+  return data.pullRequest
 }
 
 export async function listCloudProjects(): Promise<readonly CloudProjectRecord[]> {

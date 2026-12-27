@@ -47,6 +47,20 @@ import {
   type AuthedUser,
 } from './routes/auth.ts'
 import {
+  handleClosePr,
+  handleCreateBranch,
+  handleCreateCommit,
+  handleCreatePr,
+  handleCreatePrReview,
+  handleDeleteBranch,
+  handleGetPrDetail,
+  handleGetRepoDiff,
+  handleGetRepoOverview,
+  handleListBandRepos,
+  handleMergePr,
+  handleRevertCommit,
+} from './routes/git.ts'
+import {
   handleDeleteProject,
   handleGetPublicProject,
   handleListProjects,
@@ -154,6 +168,12 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     if ('response' in auth) return auth.response
     return handleCreateBandInvite(decodeURIComponent(bandInvitesMatch[1]), auth.user, env)
   }
+  const bandReposMatch = /^\/api\/bands\/([^/]+)\/repos$/.exec(path)
+  if (method === 'GET' && bandReposMatch) {
+    const auth = await requireAuth(request, env)
+    if ('response' in auth) return auth.response
+    return handleListBandRepos(decodeURIComponent(bandReposMatch[1]), auth.user, env)
+  }
   const bandMemberMatch = /^\/api\/bands\/([^/]+)\/members\/([^/]+)$/.exec(path)
   if (method === 'DELETE' && bandMemberMatch) {
     const auth = await requireAuth(request, env)
@@ -229,6 +249,104 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     const auth = await requireAuth(request, env)
     if ('response' in auth) return auth.response
     return handleCreateComment(decodeURIComponent(projectCommentsMatch[1]), auth.user, request, env)
+  }
+
+  // Song Git / PR workflow
+  const repoOverviewMatch = /^\/api\/repos\/([^/]+)\/(?:overview|init)$/.exec(path)
+  if (
+    repoOverviewMatch &&
+    ((method === 'GET' && path.endsWith('/overview')) || (method === 'POST' && path.endsWith('/init')))
+  ) {
+    const auth = await requireAuth(request, env)
+    if ('response' in auth) return auth.response
+    return handleGetRepoOverview(decodeURIComponent(repoOverviewMatch[1]), auth.user, env)
+  }
+  const repoBranchesRootMatch = /^\/api\/repos\/([^/]+)\/branches$/.exec(path)
+  if (method === 'POST' && repoBranchesRootMatch) {
+    const auth = await requireAuth(request, env)
+    if ('response' in auth) return auth.response
+    return handleCreateBranch(decodeURIComponent(repoBranchesRootMatch[1]), auth.user, request, env)
+  }
+  const repoBranchDeleteMatch = /^\/api\/repos\/([^/]+)\/branches\/(.+)$/.exec(path)
+  if (method === 'DELETE' && repoBranchDeleteMatch) {
+    const auth = await requireAuth(request, env)
+    if ('response' in auth) return auth.response
+    return handleDeleteBranch(
+      decodeURIComponent(repoBranchDeleteMatch[1]),
+      decodeURIComponent(repoBranchDeleteMatch[2]),
+      auth.user,
+      env,
+    )
+  }
+  const repoCommitsMatch = /^\/api\/repos\/([^/]+)\/commits$/.exec(path)
+  if (method === 'POST' && repoCommitsMatch) {
+    const auth = await requireAuth(request, env)
+    if ('response' in auth) return auth.response
+    return handleCreateCommit(decodeURIComponent(repoCommitsMatch[1]), auth.user, request, env)
+  }
+  const repoRevertMatch = /^\/api\/repos\/([^/]+)\/revert$/.exec(path)
+  if (method === 'POST' && repoRevertMatch) {
+    const auth = await requireAuth(request, env)
+    if ('response' in auth) return auth.response
+    return handleRevertCommit(decodeURIComponent(repoRevertMatch[1]), auth.user, request, env)
+  }
+  const repoDiffMatch = /^\/api\/repos\/([^/]+)\/diff$/.exec(path)
+  if (method === 'GET' && repoDiffMatch) {
+    const auth = await requireAuth(request, env)
+    if ('response' in auth) return auth.response
+    return handleGetRepoDiff(decodeURIComponent(repoDiffMatch[1]), auth.user, request, env)
+  }
+  const repoPrReviewsMatch = /^\/api\/repos\/([^/]+)\/prs\/([^/]+)\/reviews$/.exec(path)
+  if (method === 'POST' && repoPrReviewsMatch) {
+    const auth = await requireAuth(request, env)
+    if ('response' in auth) return auth.response
+    return handleCreatePrReview(
+      decodeURIComponent(repoPrReviewsMatch[1]),
+      decodeURIComponent(repoPrReviewsMatch[2]),
+      auth.user,
+      request,
+      env,
+    )
+  }
+  const repoPrMergeMatch = /^\/api\/repos\/([^/]+)\/prs\/([^/]+)\/merge$/.exec(path)
+  if (method === 'POST' && repoPrMergeMatch) {
+    const auth = await requireAuth(request, env)
+    if ('response' in auth) return auth.response
+    return handleMergePr(
+      decodeURIComponent(repoPrMergeMatch[1]),
+      decodeURIComponent(repoPrMergeMatch[2]),
+      auth.user,
+      request,
+      env,
+    )
+  }
+  const repoPrCloseMatch = /^\/api\/repos\/([^/]+)\/prs\/([^/]+)\/close$/.exec(path)
+  if (method === 'POST' && repoPrCloseMatch) {
+    const auth = await requireAuth(request, env)
+    if ('response' in auth) return auth.response
+    return handleClosePr(
+      decodeURIComponent(repoPrCloseMatch[1]),
+      decodeURIComponent(repoPrCloseMatch[2]),
+      auth.user,
+      env,
+    )
+  }
+  const repoPrDetailMatch = /^\/api\/repos\/([^/]+)\/prs\/([^/]+)$/.exec(path)
+  if (method === 'GET' && repoPrDetailMatch) {
+    const auth = await requireAuth(request, env)
+    if ('response' in auth) return auth.response
+    return handleGetPrDetail(
+      decodeURIComponent(repoPrDetailMatch[1]),
+      decodeURIComponent(repoPrDetailMatch[2]),
+      auth.user,
+      env,
+    )
+  }
+  const repoPrsRootMatch = /^\/api\/repos\/([^/]+)\/prs$/.exec(path)
+  if (method === 'POST' && repoPrsRootMatch) {
+    const auth = await requireAuth(request, env)
+    if ('response' in auth) return auth.response
+    return handleCreatePr(decodeURIComponent(repoPrsRootMatch[1]), auth.user, request, env)
   }
 
   // Storage usage & GC

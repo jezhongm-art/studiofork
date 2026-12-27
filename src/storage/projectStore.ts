@@ -21,6 +21,7 @@ import {
   createSeedProjects,
   DEFAULT_SEED_MIDI_NOTES,
 } from '../domain/seedProjects.ts'
+import { sanitizeGitBranchName, sanitizeGitRepoId } from '../domain/songGit.ts'
 import { clampBpm, MAX_BPM, MIN_BPM, sanitizeTimeSignature } from '../domain/timebase.ts'
 
 export const STORE_KEY = 'studiofork:v1:store'
@@ -239,24 +240,32 @@ export function sanitizeProject(raw: unknown): Project | null {
   const mastering = sanitizeProjectMastering(raw.mastering)
   const bandId = sanitizeBandId(raw.bandId)
   const folderName = sanitizeFolderName(raw.folderName)
+  const gitRepoId = sanitizeGitRepoId(raw.gitRepoId)
+  const gitBranchName = sanitizeGitBranchName(raw.gitBranchName)
   const syncMode =
     raw.syncMode === 'local' ? 'local' : raw.syncMode === 'cloud' ? 'cloud' : undefined
   const {
     mastering: _rawMastering,
     bandId: _rawBandId,
     folderName: _rawFolderName,
+    gitRepoId: _rawGitRepoId,
+    gitBranchName: _rawGitBranchName,
     syncMode: _rawSyncMode,
     ...projectRest
   } = raw as unknown as Project
   void _rawMastering
   void _rawBandId
   void _rawFolderName
+  void _rawGitRepoId
+  void _rawGitBranchName
   void _rawSyncMode
 
   return {
     ...projectRest,
     ...(bandId ? { bandId } : {}),
     ...(folderName ? { folderName } : {}),
+    ...(gitRepoId ? { gitRepoId } : {}),
+    ...(gitBranchName ? { gitBranchName } : {}),
     ...(syncMode ? { syncMode } : {}),
     bpm: clampBpm(raw.bpm),
     timeSignature: sanitizeTimeSignature(raw.timeSignature),

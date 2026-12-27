@@ -24,9 +24,9 @@
     "semantic_hash": ""
   },
   "package.json": {
-    "mtime": 1798278139.7680953,
-    "seen": 1798278319.3663957,
-    "ast_hash": "e8f22e2f4057e6fd8d7af5b5ad855d97",
+    "mtime": 1798360853.3413496,
+    "seen": 1798361044.307788,
+    "ast_hash": "6d8bd7a74326eaef9551ef17601d6925",
     "semantic_hash": ""
   },
   "src/App.tsx": {
@@ -120,15 +120,15 @@
     "semantic_hash": ""
   },
   "src/components/studio/TimelineGrid.tsx": {
-    "mtime": 1798311762.7699957,
-    "seen": 1798312198.9480445,
-    "ast_hash": "ee9b4a292ce8f2bd98262404ec5b3d94",
+    "mtime": 1798358859.6302114,
+    "seen": 1798358927.6890385,
+    "ast_hash": "79a8770ce547c5ddd20bdda4a23c59ad",
     "semantic_hash": ""
   },
   "src/components/studio/TransportBar.module.css": {
-    "mtime": 1798311762.7333617,
-    "seen": 1798312198.9480445,
-    "ast_hash": "e7658455fe2fa1dcee34134a26b06deb",
+    "mtime": 1798358859.6602314,
+    "seen": 1798358927.6890385,
+    "ast_hash": "847b53c66abbdcae2f125e8a0d54e4ca",
     "semantic_hash": ""
   },
   "src/components/studio/TransportBar.tsx": {
@@ -150,15 +150,15 @@
     "semantic_hash": ""
   },
   "src/components/studio/dock/MixerPanel.module.css": {
-    "mtime": 1798312098.6212237,
-    "seen": 1798312198.950046,
-    "ast_hash": "595918103353b658c852057e784f7158",
+    "mtime": 1798358859.6507983,
+    "seen": 1798358927.6910415,
+    "ast_hash": "1d060e2bd55fc204522529a4769377aa",
     "semantic_hash": ""
   },
   "src/components/studio/dock/MixerPanel.tsx": {
-    "mtime": 1798312098.6135554,
-    "seen": 1798312198.950046,
-    "ast_hash": "8b5a16b5ca22d0cd87387c71835b78d7",
+    "mtime": 1798358859.641784,
+    "seen": 1798358927.6910415,
+    "ast_hash": "a2a961ad3ba1f2925a1f918bdce7dac2",
     "semantic_hash": ""
   },
   "src/components/studio/dock/SequencerPanel.module.css": {
@@ -312,9 +312,9 @@
     "semantic_hash": ""
   },
   "src/storage/projectStore.ts": {
-    "mtime": 1798277469.4108622,
-    "seen": 1798277503.0939164,
-    "ast_hash": "d1c057ffcf7c6e25a868a0ad0e2ef8db",
+    "mtime": 1798360691.1922703,
+    "seen": 1798361044.33091,
+    "ast_hash": "e0ca62fe49f51170ac7f658728c28dd4",
     "semantic_hash": ""
   },
   "src/styles/tokens.css": {
@@ -330,9 +330,9 @@
     "semantic_hash": "cdaaae21e7a4363232e46220b79d6f12"
   },
   "src/types/studio.ts": {
-    "mtime": 1798311610.9069333,
-    "seen": 1798312198.9610198,
-    "ast_hash": "87bd3b96ff03ceaeb41d9b240500f5cf",
+    "mtime": 1798360691.1792707,
+    "seen": 1798361044.3319616,
+    "ast_hash": "158d976fb6354162447bc331c3de2484",
     "semantic_hash": ""
   },
   "tests/domain.test.ts": {
@@ -360,9 +360,9 @@
     "semantic_hash": "f9cb81ddcea69ffdab672fc8c48dca66"
   },
   "tsconfig.test.json": {
-    "mtime": 1798214227.7809117,
-    "seen": 1798214352.062795,
-    "ast_hash": "6cc0c55acb2b273a47ad6d8a7e0d6e76",
+    "mtime": 1798358859.594025,
+    "seen": 1798358927.7075212,
+    "ast_hash": "75856e9e22bba33924283597b915a097",
     "semantic_hash": ""
   },
   "vite.config.ts": {
@@ -468,9 +468,9 @@
     "semantic_hash": ""
   },
   "src/audio/webAudioEngine.ts": {
-    "mtime": 1798311628.0044756,
-    "seen": 1798312198.944046,
-    "ast_hash": "4cf19de101500b8298236cf4ec761b08",
+    "mtime": 1798358859.6010032,
+    "seen": 1798358927.6850543,
+    "ast_hash": "ede16dfff41157b6a57847b217d9d27d",
     "semantic_hash": ""
   },
   "src/components/studio/WaveformCanvas.tsx": {
@@ -480,9 +480,9 @@
     "semantic_hash": ""
   },
   "tests/audio.test.ts": {
-    "mtime": 1797744910.4832127,
-    "seen": 1797744978.5849311,
-    "ast_hash": "e76183621fe762d169b634d7b5d20ad0",
+    "mtime": 1798360333.529595,
+    "seen": 1798360384.6795218,
+    "ast_hash": "e7da153630701921fd584d5726fab9bb",
     "semantic_hash": ""
   },
   "docs/designs/milestone1_audio_engine.md": {
@@ -504,9 +504,9 @@
     "semantic_hash": ""
   },
   "src/audio/wavCodec.ts": {
-    "mtime": 1798279811.4781854,
-    "seen": 1798279845.640711,
-    "ast_hash": "0987852a012ba248179a7eca3912c60f",
+    "mtime": 1798360315.2277749,
+    "seen": 1798360384.599795,
+    "ast_hash": "68471556eb0153182c2939c4b01f4148",
     "semantic_hash": ""
   },
   "src/storage/assetGc.ts": {
@@ -648,9 +648,9 @@
     "semantic_hash": ""
   },
   "src/cloud/cloudClient.ts": {
-    "mtime": 1798275346.0882742,
-    "seen": 1798275749.914098,
-    "ast_hash": "5169d19ff942ba48de3e0de85a123cba",
+    "mtime": 1798360853.3135567,
+    "seen": 1798361044.313092,
+    "ast_hash": "7185eb15f49d2b0198283b5f8ab1f999",
     "semantic_hash": ""
   },
   "src/components/modals/AuthModal.module.css": {
@@ -666,9 +666,9 @@
     "semantic_hash": ""
   },
   "src/domain/cloudSync.ts": {
-    "mtime": 1798309585.8759985,
-    "seen": 1798309701.5626361,
-    "ast_hash": "b53fb3247af90a622246d60ea17d6295",
+    "mtime": 1798360691.2070544,
+    "seen": 1798361044.3237116,
+    "ast_hash": "b53194049bb547f129f1aeebd269e7ef",
     "semantic_hash": ""
   },
   "src/state/AuthSyncProvider.tsx": {
@@ -714,15 +714,15 @@
     "semantic_hash": ""
   },
   "worker/index.ts": {
-    "mtime": 1798277679.7496066,
-    "seen": 1798278319.3950038,
-    "ast_hash": "955df2a777db3c18e051a7e0d60ee5f5",
+    "mtime": 1798360817.5047364,
+    "seen": 1798361044.336889,
+    "ast_hash": "468daa73865ff922341bfefce8346500",
     "semantic_hash": ""
   },
   "worker/storage/audioObjectStorage.ts": {
-    "mtime": 1798275310.4370787,
-    "seen": 1798275749.9874547,
-    "ast_hash": "42cdd8ff094e61985f12e5adb4b47014",
+    "mtime": 1798360817.556341,
+    "seen": 1798361044.336889,
+    "ast_hash": "37fa4db825225c67fe6123379f6189bf",
     "semantic_hash": ""
   },
   "src/components/studio/dock/AiToolsPanel.module.css": {
@@ -810,9 +810,9 @@
     "semantic_hash": ""
   },
   "worker/collab.ts": {
-    "mtime": 1798275310.4520435,
-    "seen": 1798275749.9864612,
-    "ast_hash": "6f7fdfee958ab25421f0fea9d12e672b",
+    "mtime": 1798360691.2215064,
+    "seen": 1798361044.336889,
+    "ast_hash": "f81491b86034185ff48d7542da486dca",
     "semantic_hash": ""
   },
   "public/worklets/fx-dynamics-processor.js": {
@@ -984,9 +984,9 @@
     "semantic_hash": ""
   },
   "src/domain/storageQuota.ts": {
-    "mtime": 1798214019.9611373,
-    "seen": 1798214352.031434,
-    "ast_hash": "8fdc2df911d0abc3dda1a1f28e282366",
+    "mtime": 1798360315.271271,
+    "seen": 1798360384.654567,
+    "ast_hash": "ef3338b1488669a5f2d1cc8e226b6326",
     "semantic_hash": ""
   },
   "src/storage/cloudStoragePrefsStore.ts": {
@@ -1002,9 +1002,9 @@
     "semantic_hash": ""
   },
   "tests/m8_storage_opt.test.ts": {
-    "mtime": 1798215023.0517018,
-    "seen": 1798215263.1642144,
-    "ast_hash": "468fa063e30d7cd603b4636665afb9a3",
+    "mtime": 1798360349.5185723,
+    "seen": 1798360384.689152,
+    "ast_hash": "ad7e09ebd6ce6a05ac6619919469347d",
     "semantic_hash": ""
   },
   "src/components/modals/StorageManagerModal.module.css": {
@@ -1032,9 +1032,9 @@
     "semantic_hash": ""
   },
   "src/audio/audioFileImport.ts": {
-    "mtime": 1798272734.9981487,
-    "seen": 1798273276.9626682,
-    "ast_hash": "5d053b4c703709490860ed1919302cf5",
+    "mtime": 1798360315.252249,
+    "seen": 1798360384.5871606,
+    "ast_hash": "9aef15826d0497f1bd23bc2fe834edd2",
     "semantic_hash": ""
   },
   "src/audio/monoInputMixer.ts": {
@@ -1044,9 +1044,9 @@
     "semantic_hash": ""
   },
   "tests/m8_monitor_import.test.ts": {
-    "mtime": 1798273603.7584636,
-    "seen": 1798273657.0856442,
-    "ast_hash": "cf0e6be9d0adf37f47b90a4d2227581b",
+    "mtime": 1798360333.559533,
+    "seen": 1798360384.689152,
+    "ast_hash": "11570d7022e0101009c4eded4625e08b",
     "semantic_hash": ""
   },
   "src/domain/security.ts": {
@@ -1080,9 +1080,9 @@
     "semantic_hash": ""
   },
   "src/components/studio/TrackHeaderRow.tsx": {
-    "mtime": 1798311692.255921,
-    "seen": 1798312198.9480445,
-    "ast_hash": "21c700016934b91a0cbeede2ce1f5e88",
+    "mtime": 1798358859.621547,
+    "seen": 1798358927.6890385,
+    "ast_hash": "e6ad99ac1500d1be135dcd220d26340d",
     "semantic_hash": ""
   },
   "src/components/studio/dock/fx/FxAmpCabSection.tsx": {
@@ -1146,9 +1146,9 @@
     "semantic_hash": ""
   },
   "worker/routes/assets.ts": {
-    "mtime": 1798277679.7145839,
-    "seen": 1798278319.3950038,
-    "ast_hash": "887e4942837c6ee23ce4b05f77c23823",
+    "mtime": 1798360817.5424452,
+    "seen": 1798361044.336889,
+    "ast_hash": "7dbce84122e81ce9651d2421edd2f3d8",
     "semantic_hash": ""
   },
   "worker/routes/auth.ts": {
@@ -1158,9 +1158,33 @@
     "semantic_hash": ""
   },
   "worker/routes/projects.ts": {
-    "mtime": 1798277679.6998315,
-    "seen": 1798278319.3950038,
-    "ast_hash": "43b1dc47903da918788a18f8c5ed0586",
+    "mtime": 1798360817.5214958,
+    "seen": 1798361044.336889,
+    "ast_hash": "e6a6a3018df248d7c8b3642828cf85d9",
+    "semantic_hash": ""
+  },
+  "src/audio/meterAnalyser.ts": {
+    "mtime": 1798358859.5866754,
+    "seen": 1798358927.6830106,
+    "ast_hash": "4848ecb64dfef5b97f6b5a69bfe962e5",
+    "semantic_hash": ""
+  },
+  "src/domain/songGit.ts": {
+    "mtime": 1798360939.9417536,
+    "seen": 1798361044.3257442,
+    "ast_hash": "80502ef937ce69e586ccb7046e3764e3",
+    "semantic_hash": ""
+  },
+  "tests/m10_band_git.test.ts": {
+    "mtime": 1798360853.4030364,
+    "seen": 1798361044.3319616,
+    "ast_hash": "8d1179f0d939fc053c23beaf3d4f0912",
+    "semantic_hash": ""
+  },
+  "worker/routes/git.ts": {
+    "mtime": 1798360910.366445,
+    "seen": 1798361044.336889,
+    "ast_hash": "679c40936377d099fee144bc4e12475e",
     "semantic_hash": ""
   },
   "package-lock.json": {

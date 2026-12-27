@@ -17,7 +17,7 @@ import {
   X,
 } from 'lucide-react'
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
   fetchProjectCollab,
   fetchPublicProject,
@@ -75,6 +75,8 @@ function isEditableElement(target: EventTarget | null): boolean {
 
 function StudioWorkspace() {
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const [initialPrId, setInitialPrId] = useState<string | null>(null)
   const {
     addTrack,
     renameClip,
@@ -105,6 +107,7 @@ function StudioWorkspace() {
     splitSelectedClipAtPlayhead,
     nudgeSelectedClip,
     moveSelectedClipToPlayhead,
+    setActiveDrawerTab,
     setMobileOverlay,
     openModal,
     closeModal,
@@ -141,6 +144,31 @@ function StudioWorkspace() {
       setNotice('他のメンバーと編集が競合しました。「共同制作」タブから解決してください。')
     }
   }, [conflictByProjectId, project.id, setNotice])
+
+  // Open right drawer Git tab (and optional PR detail) from URL query ?drawer=git&pr=<id>
+  useEffect(() => {
+    const drawerParam = searchParams.get('drawer')
+    const prParam = searchParams.get('pr')
+    if (drawerParam !== 'git' && !prParam) {
+      return
+    }
+    const timer = window.setTimeout(() => {
+      setActiveDrawerTab('git')
+      if (typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches) {
+        setMobileOverlay('drawer')
+      }
+      if (prParam) {
+        setInitialPrId(prParam)
+      }
+      const next = new URLSearchParams(searchParams)
+      next.delete('drawer')
+      next.delete('pr')
+      setSearchParams(next, { replace: true })
+    }, 0)
+    return () => {
+      window.clearTimeout(timer)
+    }
+  }, [searchParams, setActiveDrawerTab, setMobileOverlay, setSearchParams])
 
   // Lightweight 15s poll for active collaborative projects (paused when tab is hidden)
   useEffect(() => {
@@ -997,6 +1025,8 @@ function StudioWorkspace() {
             onCommitDrawerWidth={commitDrawerWidth}
             onPreviewMobileSheetHeight={previewMobileSheetHeight}
             onCommitMobileSheetHeight={commitMobileSheetHeight}
+            initialPrId={initialPrId}
+            onConsumeInitialPrId={() => setInitialPrId(null)}
           />
         </div>
         <BottomDock

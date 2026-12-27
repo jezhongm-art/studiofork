@@ -60,7 +60,37 @@ export async function canAccessAsset(
         assetOwnerId,
       )
       .first<{ found: number }>()
-    return row !== null
+    if (row !== null) {
+      return true
+    }
+    const commitRow = await env.DB.prepare(
+      `SELECT 1 AS found
+       FROM commit_audio_assets caa
+       JOIN song_commits sc ON sc.id = caa.commit_id
+       JOIN projects rp ON rp.id = sc.repo_project_id
+       LEFT JOIN project_collaborators pc ON pc.project_id = rp.id AND pc.user_id = ?
+       LEFT JOIN band_members bm_viewer ON rp.band_id IS NOT NULL AND bm_viewer.band_id = rp.band_id AND bm_viewer.user_id = ?
+       WHERE caa.asset_id = ?
+         AND rp.deleted_at IS NULL
+         AND (rp.owner_id = ? OR pc.user_id IS NOT NULL OR bm_viewer.user_id IS NOT NULL)
+         AND (
+           rp.owner_id = ?
+           OR EXISTS (SELECT 1 FROM project_collaborators pc_owner WHERE pc_owner.project_id = rp.id AND pc_owner.user_id = ?)
+           OR (rp.band_id IS NOT NULL AND EXISTS (SELECT 1 FROM band_members bm_owner WHERE bm_owner.band_id = rp.band_id AND bm_owner.user_id = ?))
+         )
+       LIMIT 1`,
+    )
+      .bind(
+        viewerUserId,
+        viewerUserId,
+        assetId,
+        viewerUserId,
+        assetOwnerId,
+        assetOwnerId,
+        assetOwnerId,
+      )
+      .first<{ found: number }>()
+    return commitRow !== null
   }
   const row = await env.DB.prepare(
     `SELECT 1 AS found

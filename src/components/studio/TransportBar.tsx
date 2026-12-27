@@ -8,6 +8,7 @@ import {
   CloudOff,
   Folder,
   Gauge,
+  GitBranch,
   HelpCircle,
   LogIn,
   Pause,
@@ -105,6 +106,7 @@ export function TransportBar() {
     resumeAudio,
     setPxPerBeat,
     setActiveDockTab,
+    setActiveDrawerTab,
     setMobileOverlay,
     openModal,
     setNotice,
@@ -141,6 +143,10 @@ export function TransportBar() {
   const resolvedProjectBandName = project.bandId
     ? cloudBandById.get(project.bandId)?.name ?? project.folderName ?? ''
     : project.folderName ?? ''
+  const transportBranchName =
+    !project.isSeedDemo && project.syncMode !== 'local'
+      ? (project.gitBranchName ?? (user && project.bandId ? 'main' : null))
+      : null
   const isSharedEditor = Boolean(user && roleByProjectId[project.id] === 'editor')
   const canEditProjectMeta = !isReadOnly && Boolean(projects[project.id])
 
@@ -467,6 +473,24 @@ export function TransportBar() {
                   </button>
                 )}
               </h1>
+              {transportBranchName && (
+                <button
+                  type="button"
+                  className={styles.branchPill}
+                  onClick={() => {
+                    setActiveDrawerTab('git')
+                    if (window.matchMedia('(max-width: 767px)').matches) {
+                      setMobileOverlay('drawer')
+                    }
+                  }}
+                  title={`現在のブランチ: ${transportBranchName} · クリックで Git タブを開く`}
+                  aria-label={`ブランチ ${transportBranchName}（Git タブを開く）`}
+                  data-testid="transport-branch-pill"
+                >
+                  <GitBranch size={11} aria-hidden="true" />
+                  <span className={styles.branchPillText}>{transportBranchName}</span>
+                </button>
+              )}
               {project.mastering?.enabled && (
                 <button
                   type="button"

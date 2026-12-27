@@ -369,6 +369,7 @@
 }
 
 .folderBadge,
+.branchBadge,
 .originBadge,
 .sharedBadge,
 .localOnlyBadge {
@@ -380,6 +381,16 @@
   font-size: 11px;
   font-weight: 600;
   flex-shrink: 0;
+}
+
+.branchBadge {
+  background-color: rgba(168, 85, 247, 0.14);
+  border: 1px solid rgba(168, 85, 247, 0.38);
+  color: #d8b4fe;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .localOnlyBadge {

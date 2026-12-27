@@ -10,6 +10,7 @@ import {
   Folder,
   FolderOpen,
   FolderUp,
+  GitBranch,
   GitFork,
   HardDrive,
   Loader2,
@@ -869,6 +870,16 @@ export function ProjectsPage() {
                                 <Folder size={11} aria-hidden="true" />
                               )}
                               <span>{bandName}</span>
+                            </span>
+                          )}
+                          {project.gitBranchName && (
+                            <span
+                              className={styles.branchBadge}
+                              title={`ブランチ: ${project.gitBranchName}`}
+                              data-testid={`branch-badge-${project.id}`}
+                            >
+                              <GitBranch size={11} aria-hidden="true" />
+                              <span>{project.gitBranchName}</span>
                             </span>
                           )}
                           {project.syncMode === 'local' && (

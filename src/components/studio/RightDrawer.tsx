@@ -1,5 +1,7 @@
-import { AudioLines, ChevronRight, GitFork, X } from 'lucide-react'
+import { AudioLines, ChevronRight, GitBranch, GitFork, X } from 'lucide-react'
 import {
+  lazy,
+  Suspense,
   useEffect,
   useRef,
   type ComponentType,
@@ -19,6 +21,12 @@ import { CollabForkTab } from './drawer/CollabForkTab.tsx'
 import { LoopsTab } from './drawer/LoopsTab.tsx'
 import styles from './RightDrawer.module.css'
 
+const GitWorkflowTab = lazy(() =>
+  import('./drawer/GitWorkflowTab.tsx').then((m) => ({
+    default: m.GitWorkflowTab,
+  })),
+)
+
 interface DrawerTabDefinition {
   readonly id: DrawerTab
   readonly label: string
@@ -28,6 +36,7 @@ interface DrawerTabDefinition {
 const DRAWER_TABS: readonly DrawerTabDefinition[] = [
   { id: 'loops', label: 'ループ', icon: AudioLines },
   { id: 'collab', label: '共同制作', icon: GitFork },
+  { id: 'git', label: 'Git', icon: GitBranch },
 ]
 
 const MOBILE_SHEET_CLOSE_THRESHOLD_DVH = 22
@@ -39,6 +48,8 @@ export interface RightDrawerProps {
   readonly onCommitDrawerWidth?: (px: number | null) => void
   readonly onPreviewMobileSheetHeight?: (dvh: number) => number
   readonly onCommitMobileSheetHeight?: (dvh: number) => void
+  readonly initialPrId?: string | null
+  readonly onConsumeInitialPrId?: () => void
 }
 
 export function RightDrawer({
@@ -48,6 +59,8 @@ export function RightDrawer({
   onCommitDrawerWidth,
   onPreviewMobileSheetHeight,
   onCommitMobileSheetHeight,
+  initialPrId = null,
+  onConsumeInitialPrId,
 }: RightDrawerProps = {}) {
   const { ui, toggleDrawer, setActiveDrawerTab, setMobileOverlay } = useStudioSession()
   const drawerRef = useRef<HTMLElement>(null)
@@ -358,6 +371,18 @@ export function RightDrawer({
           >
             {ui.activeDrawerTab === 'loops' && <LoopsTab />}
             {ui.activeDrawerTab === 'collab' && <CollabForkTab />}
+            {ui.activeDrawerTab === 'git' && (
+              <Suspense
+                fallback={
+                  <div className={styles.loadingFallback}>Git パネルを読み込んでいます…</div>
+                }
+              >
+                <GitWorkflowTab
+                  initialPrId={initialPrId}
+                  onConsumeInitialPrId={onConsumeInitialPrId}
+                />
+              </Suspense>
+            )}
           </div>
         )}
       </div>

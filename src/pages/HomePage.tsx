@@ -47,6 +47,11 @@ import { useBandFolders } from '../state/useBandFolders.ts'
 import styles from './HomePage.module.css'
 
 const StorageManagerModal = lazy(() => import('../components/modals/StorageManagerModal.tsx'))
+const BandReposSection = lazy(() =>
+  import('../components/bands/BandReposSection.tsx').then((m) => ({
+    default: m.BandReposSection,
+  })),
+)
 
 type BandListItem =
   | {
@@ -726,6 +731,10 @@ export function HomePage() {
                       <ArrowRight size={15} aria-hidden="true" />
                     </Link>
                   </div>
+
+                  <Suspense fallback={null}>
+                    <BandReposSection bandId={activeItem.band.id} />
+                  </Suspense>
 
                   <div className={styles.sectionBlock}>
                     <div className={styles.sectionHeader}>

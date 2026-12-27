@@ -13,6 +13,8 @@ export interface CloudProjectRecord {
   readonly allowFork: boolean
   readonly version: number
   readonly bandId?: string
+  readonly gitRepoId?: string
+  readonly gitBranchName?: string
   readonly payload: unknown
   readonly ownerUsername?: string
   readonly role?: 'owner' | 'editor'

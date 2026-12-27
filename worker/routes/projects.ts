@@ -10,12 +10,14 @@ import {
 } from '../storage/audioObjectStorage.ts'
 import type { AuthedUser } from './auth.ts'
 
-const MAX_PROJECT_JSON_BYTES = 512 * 1024 // 512 KiB
+const MAX_PROJECT_JSON_BYTES = 1024 * 1024 // 1 MiB
 
 interface ProjectRow {
   readonly id: string
   readonly owner_id: string
   readonly band_id?: string | null
+  readonly git_repo_id?: string | null
+  readonly git_branch_name?: string | null
   readonly title: string
   readonly bpm: number
   readonly updated_at: number
@@ -36,7 +38,7 @@ function parseProjectPayload(payloadJson: string): unknown {
 
 export async function handleListProjects(user: AuthedUser, env: Env): Promise<Response> {
   const { results } = await env.DB.prepare(
-    `SELECT p.id, p.owner_id, p.band_id, b.name AS band_name, p.title, p.bpm, p.updated_at,
+    `SELECT p.id, p.owner_id, p.band_id, p.git_repo_id, p.git_branch_name, b.name AS band_name, p.title, p.bpm, p.updated_at,
             p.is_public, p.allow_fork, p.version, p.payload_json,
             u.username AS owner_username,
             CASE WHEN p.owner_id = ? THEN 'owner' ELSE 'editor' END AS my_role,
@@ -78,6 +80,12 @@ export async function handleListProjects(user: AuthedUser, env: Env): Promise<Re
       } else if ('bandId' in record) {
         delete record.bandId
       }
+      if (row.git_repo_id) {
+        record.gitRepoId = row.git_repo_id
+      }
+      if (row.git_branch_name) {
+        record.gitBranchName = row.git_branch_name
+      }
       normalizedPayload = record
     }
 
@@ -90,6 +98,8 @@ export async function handleListProjects(user: AuthedUser, env: Env): Promise<Re
       allowFork: row.allow_fork === 1,
       version: row.version,
       ...(row.band_id ? { bandId: row.band_id } : {}),
+      ...(row.git_repo_id ? { gitRepoId: row.git_repo_id } : {}),
+      ...(row.git_branch_name ? { gitBranchName: row.git_branch_name } : {}),
       ownerUsername: row.owner_username,
       role: row.my_role === 'owner' ? ('owner' as const) : ('editor' as const),
       accessSource:
@@ -198,7 +208,7 @@ export async function handlePutProject(
   }
   const payloadJson = JSON.stringify(normalizedProject)
   if (new TextEncoder().encode(payloadJson).byteLength > MAX_PROJECT_JSON_BYTES) {
-    return jsonResponse({ error: 'プロジェクトデータが上限（512 KiB）を超えています。' }, 413)
+    return jsonResponse({ error: 'プロジェクトデータが上限（1 MiB）を超えています。' }, 413)
   }
 
   const hasExplicitSharing =

@@ -9,7 +9,6 @@ import { computePeaksFromSamples, DEFAULT_PEAK_BINS } from './peaks.ts'
 import {
   createWavHeader,
   float32ToInt16,
-  MAX_RECORDING_BYTES,
   MAX_RECORDING_DURATION_SEC,
 } from './wavCodec.ts'
 
@@ -98,14 +97,6 @@ export function validateAudioImportFileMeta(
       message: `「${displayName}」は空のファイルのため読み込めません。`,
     }
   }
-  if (byteLength > MAX_RECORDING_BYTES) {
-    const maxMb = Math.round(MAX_RECORDING_BYTES / (1024 * 1024))
-    return {
-      ok: false,
-      code: 'file-too-large',
-      message: `「${displayName}」はファイルサイズ上限（${maxMb} MB）を超えています。`,
-    }
-  }
   return { ok: true }
 }
 
@@ -145,6 +136,38 @@ export function isRiffWaveBytes(bytes: Uint8Array): boolean {
     bytes[10] === 0x56 && // V
     bytes[11] === 0x45 // E
   )
+}
+
+function isPcm16RiffWaveBytes(bytes: Uint8Array): boolean {
+  if (!isRiffWaveBytes(bytes) || bytes.byteLength < 36) {
+    return false
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  let cursor = 12
+  while (cursor + 8 <= view.byteLength) {
+    const chunkId =
+      String.fromCharCode(
+        view.getUint8(cursor),
+        view.getUint8(cursor + 1),
+        view.getUint8(cursor + 2),
+        view.getUint8(cursor + 3),
+      )
+    const chunkSize = view.getUint32(cursor + 4, true)
+    const chunkDataStart = cursor + 8
+    if (chunkId === 'fmt ' && chunkDataStart + 16 <= view.byteLength) {
+      const audioFormat = view.getUint16(chunkDataStart, true)
+      const numChannels = view.getUint16(chunkDataStart + 2, true)
+      const sampleRate = view.getUint32(chunkDataStart + 4, true)
+      const bitsPerSample = view.getUint16(chunkDataStart + 14, true)
+      return audioFormat === 1 && bitsPerSample === 16 && numChannels >= 1 && sampleRate >= 8000
+    }
+    const nextCursor = chunkDataStart + chunkSize + (chunkSize % 2)
+    if (nextCursor <= cursor) {
+      break
+    }
+    cursor = nextCursor
+  }
+  return false
 }
 
 export function stripAudioFileExtension(fileName: string): string {
@@ -270,18 +293,11 @@ export async function decodeAudioFileForImport(
   const mono = mixChannelsToMonoFloat32(channels)
   const peaks = computePeaksFromSamples(mono, DEFAULT_PEAK_BINS)
 
-  const headerProbe = new Uint8Array(arrayBuf, 0, Math.min(12, arrayBuf.byteLength))
-  const wavBlob = isRiffWaveBytes(headerProbe)
+  const rawBytes = new Uint8Array(arrayBuf)
+  // Pass through 16-bit PCM WAV directly (stereo is downmixed on MP3 upload); normalize 24-bit/32-bit float WAV so MP3 auto-compression works.
+  const wavBlob = isPcm16RiffWaveBytes(rawBytes)
     ? new Blob([arrayBuf], { type: 'audio/wav' })
     : encodeMonoFloat32ToWavBlob(mono, decoded.sampleRate || 48000)
-
-  if (wavBlob.size > MAX_RECORDING_BYTES) {
-    const maxMb = Math.round(MAX_RECORDING_BYTES / (1024 * 1024))
-    throw new AudioFileImportError(
-      'file-too-large',
-      `「${file.name}」の変換後 WAV サイズが上限（${maxMb} MB）を超えました。`,
-    )
-  }
 
   return {
     wavBlob,

@@ -328,6 +328,8 @@ export interface Project {
   readonly title: string
   readonly bandId?: string
   readonly folderName?: string
+  readonly gitRepoId?: string
+  readonly gitBranchName?: string
   readonly syncMode?: ProjectSyncMode
   readonly bpm: number // 40 .. 240
   readonly timeSignature: TimeSignature
@@ -550,7 +552,7 @@ export interface ProjectStorePort {
 
 export type DockTab = 'instrument' | 'sequencer' | 'fx' | 'ai' | 'mixer'
 export type FxCategory = 'dynamics' | 'amp' | 'modulation' | 'space' | 'autopitch'
-export type DrawerTab = 'loops' | 'collab'
+export type DrawerTab = 'loops' | 'collab' | 'git'
 export type MobileOverlay = 'none' | 'dock' | 'drawer' | 'trackDetail'
 export type ActiveModal =
   | 'none'

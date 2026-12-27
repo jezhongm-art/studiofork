@@ -19,7 +19,6 @@ import {
   getChannelModeGains,
 } from '../src/audio/monoInputMixer.ts'
 import {
-  MAX_RECORDING_BYTES,
   MAX_RECORDING_DURATION_SEC,
   WAV_HEADER_BYTES,
 } from '../src/audio/wavCodec.ts'
@@ -275,7 +274,7 @@ describe('M8: Dual-Ear Mono Monitor Graph & Zero-Latency Soft-Clip Proof', () =>
 })
 
 describe('M8: Audio / WAV File Import Validation, Encoding & Atomic Commit', () => {
-  it('validates file type, 20 MiB size limit, and 180s duration limit with Japanese errors', () => {
+  it('validates file type, allows WAV >25 MiB, and enforces 600s duration limit with Japanese errors', () => {
     assert.equal(isSupportedAudioFileMeta('guitar.wav', 'audio/wav'), true)
     assert.equal(isSupportedAudioFileMeta('drums.MP3', ''), true)
     assert.equal(isSupportedAudioFileMeta('vocal.m4a', 'audio/mp4'), true)
@@ -283,6 +282,8 @@ describe('M8: Audio / WAV File Import Validation, Encoding & Atomic Commit', () 
     assert.equal(isSupportedAudioFileMeta('notes.txt', 'text/plain'), false)
 
     assert.equal(validateAudioImportFileMeta('guitar.wav', 1024, 'audio/wav').ok, true)
+    assert.equal(validateAudioImportFileMeta('fullsong.wav', 25 * 1024 * 1024, 'audio/wav').ok, true)
+    assert.equal(validateAudioImportFileMeta('huge.wav', 80 * 1024 * 1024, 'audio/wav').ok, true)
 
     const unsupported = validateAudioImportFileMeta('image.png', 1024, 'image/png')
     assert.equal(unsupported.ok, false)
@@ -292,15 +293,7 @@ describe('M8: Audio / WAV File Import Validation, Encoding & Atomic Commit', () 
     assert.equal(empty.ok, false)
     assert.equal(empty.code, 'empty-file')
 
-    const tooLarge = validateAudioImportFileMeta(
-      'huge.wav',
-      MAX_RECORDING_BYTES + 1,
-      'audio/wav',
-    )
-    assert.equal(tooLarge.ok, false)
-    assert.equal(tooLarge.code, 'file-too-large')
-
-    assert.equal(validateDecodedAudioDuration('ok.wav', 180).ok, true)
+    assert.equal(validateDecodedAudioDuration('ok.wav', 600).ok, true)
     const tooLong = validateDecodedAudioDuration('long.wav', MAX_RECORDING_DURATION_SEC + 0.1)
     assert.equal(tooLong.ok, false)
     assert.equal(tooLong.code, 'duration-too-long')
@@ -452,19 +445,33 @@ describe('M8: Audio / WAV File Import Validation, Encoding & Atomic Commit', () 
     assert.equal(mp3Result.byteLength, WAV_HEADER_BYTES + chL.length * 2)
     assert.equal(isRiffWaveBytes(new Uint8Array(await mp3Result.wavBlob.arrayBuffer())), true)
 
-    // 3) Converted WAV exceeding MAX_RECORDING_BYTES (20 MiB) is rejected
-    const oversizeSamples = Math.floor(MAX_RECORDING_BYTES / 2) + 1
-    const hugeChannel = new Float32Array(oversizeSamples)
-    await assert.rejects(
-      () =>
-        decodeAudioFileForImport(
-          mp3File,
-          makeMockDecodeCtx({ channels: [hugeChannel], sampleRate: 96000, duration: 110 }),
-        ),
-      (err: unknown) => err instanceof AudioFileImportError && err.code === 'file-too-large',
+    // 3) Converted WAV >20 MiB is allowed (no byte-size cap on import)
+    const largeSamples = Math.floor((25 * 1024 * 1024) / 2)
+    const largeChannel = new Float32Array(largeSamples)
+    const largeResult = await decodeAudioFileForImport(
+      mp3File,
+      makeMockDecodeCtx({ channels: [largeChannel], sampleRate: 48000, duration: 273 }),
     )
+    assert.ok(largeResult.byteLength > 25 * 1024 * 1024)
+    assert.equal(largeResult.durationSec, 273)
 
-    // 4) Undecodable / corrupt file is rejected with decode-failed
+    // 4) Non-16-bit WAV (e.g. 24-bit PCM) is normalized to 16-bit mono WAV so MP3 auto-compression works
+    const wav24 = new Uint8Array(WAV_HEADER_BYTES + 12)
+    wav24.set(origBytes.subarray(0, WAV_HEADER_BYTES), 0)
+    const wav24View = new DataView(wav24.buffer)
+    wav24View.setUint32(4, 36 + 12, true)
+    wav24View.setUint16(32, 3, true) // blockAlign (1ch * 24bit)
+    wav24View.setUint16(34, 24, true) // bitsPerSample = 24
+    wav24View.setUint32(40, 12, true)
+    const wav24File = new File([wav24], 'hi-res.wav', { type: 'audio/wav' })
+    const wav24Result = await decodeAudioFileForImport(
+      wav24File,
+      makeMockDecodeCtx({ channels: [rawMono], sampleRate: 48000, duration: 1.0 }),
+    )
+    const wav24Out = new Uint8Array(await wav24Result.wavBlob.arrayBuffer())
+    assert.equal(new DataView(wav24Out.buffer).getUint16(34, true), 16)
+
+    // 5) Undecodable / corrupt file is rejected with decode-failed
     await assert.rejects(
       () => decodeAudioFileForImport(wavFile, makeMockDecodeCtx(new Error('EncodingError'))),
       (err: unknown) => err instanceof AudioFileImportError && err.code === 'decode-failed',

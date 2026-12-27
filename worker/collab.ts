@@ -604,10 +604,14 @@ export async function handleCloudForkPublicProject(
   const {
     folderName: _droppedFolderName,
     bandId: _droppedBandId,
+    gitRepoId: _droppedGitRepoId,
+    gitBranchName: _droppedGitBranchName,
     ...parsedWithoutBand
   } = parsed
   void _droppedFolderName
   void _droppedBandId
+  void _droppedGitRepoId
+  void _droppedGitBranchName
 
   const forkedPayload = {
     ...parsedWithoutBand,

@@ -1,6 +1,6 @@
-export const MAX_SINGLE_DB_BYTES = 380 * 1024 * 1024 // 380 MiB (safe ceiling for 500 MB D1 Free)
-export const USER_STORAGE_PER_SHARD_BYTES = 200 * 1024 * 1024 // 200 MiB per active shard
-export const MAX_USER_STORAGE_CAP_BYTES = 1000 * 1024 * 1024 // 1000 MiB per-user cap
+export const MAX_SINGLE_DB_BYTES = 450 * 1024 * 1024 // 450 MiB (safe ceiling for 500 MB D1 Free)
+export const USER_STORAGE_PER_SHARD_BYTES = 450 * 1024 * 1024 // 450 MiB per active shard
+export const MAX_USER_STORAGE_CAP_BYTES = 4500 * 1024 * 1024 // 4.5 GiB per-user cap (10 shards)
 export const CLOUD_GC_GRACE_MS = 5 * 60 * 1000 // 5 minutes
 export const R2_STORAGE_LIMIT_HINT_BYTES = 10 * 1024 * 1024 * 1024 // 10 GiB (R2 Free tier hint)
 
@@ -55,7 +55,7 @@ export function computeUserStorageLimitBytes(activeShardCount: number): number {
 
 /**
  * Pick the bound D1 shard with the largest remaining free space where
- * `usedBytes + incomingBytes <= limitBytes` (default 380 MiB).
+ * `usedBytes + incomingBytes <= limitBytes` (default 450 MiB).
  */
 export function selectBestD1Shard(
   shards: readonly ShardUsageEntry[],

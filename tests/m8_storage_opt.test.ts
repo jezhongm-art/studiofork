@@ -18,6 +18,7 @@ import {
   computeUserStorageLimitBytes,
   extractReferencedRecAssetIdsFromPayloadJson,
   MAX_SINGLE_DB_BYTES,
+  MAX_USER_STORAGE_CAP_BYTES,
   selectBestD1Shard,
 } from '../src/domain/storageQuota.ts'
 import { secondsToTicks } from '../src/domain/timebase.ts'
@@ -57,6 +58,17 @@ function makeMonoSineWavBlob(durationSec: number, sampleRate: number, freqHz = 4
   return new Blob([header, pcm], { type: 'audio/wav' })
 }
 
+function makeStereoSineWavBlob(durationSec: number, sampleRate: number, freqHz = 440): Blob {
+  const totalFrames = Math.round(durationSec * sampleRate)
+  const pcm = new Int16Array(new ArrayBuffer(totalFrames * 4))
+  for (let i = 0; i < totalFrames; i++) {
+    pcm[i * 2] = Math.round(Math.sin((2 * Math.PI * freqHz * i) / sampleRate) * 0.6 * 32767)
+    pcm[i * 2 + 1] = Math.round(Math.cos((2 * Math.PI * freqHz * i) / sampleRate) * 0.6 * 32767)
+  }
+  const header = createWavHeader(pcm.byteLength, sampleRate, 2)
+  return new Blob([header, pcm], { type: 'audio/wav' })
+}
+
 describe('Phase 8A: D1 multi-shard routing & quota', () => {
   it('selects the shard with the largest remaining free space', () => {
     const res = selectBestD1Shard(
@@ -72,11 +84,11 @@ describe('Phase 8A: D1 multi-shard routing & quota', () => {
     assert.equal(res.remainingBytes, MAX_SINGLE_DB_BYTES - 90 * MIB)
   })
 
-  it('skips shards that would exceed 380 MiB and picks an available shard', () => {
+  it('skips shards that would exceed 450 MiB and picks an available shard', () => {
     const res = selectBestD1Shard(
       [
-        { backend: 'd1', usedBytes: 375 * MIB },
-        { backend: 'd1:shard_1', usedBytes: 370 * MIB },
+        { backend: 'd1', usedBytes: 445 * MIB },
+        { backend: 'd1:shard_1', usedBytes: 440 * MIB },
       ],
       10 * MIB,
     )
@@ -85,11 +97,11 @@ describe('Phase 8A: D1 multi-shard routing & quota', () => {
     assert.equal(res.remainingBytes, 0)
   })
 
-  it('returns 507 error when all bound shards would exceed 380 MiB', () => {
+  it('returns 507 error when all bound shards would exceed 450 MiB', () => {
     const res = selectBestD1Shard(
       [
-        { backend: 'd1', usedBytes: 375 * MIB },
-        { backend: 'd1:shard_1', usedBytes: 379 * MIB },
+        { backend: 'd1', usedBytes: 445 * MIB },
+        { backend: 'd1:shard_1', usedBytes: 449 * MIB },
       ],
       10 * MIB,
     )
@@ -97,11 +109,13 @@ describe('Phase 8A: D1 multi-shard routing & quota', () => {
     assert.equal(res.status, 507)
   })
 
-  it('scales user storage limit cleanly with active shard count up to 1000 MiB cap', () => {
-    assert.equal(computeUserStorageLimitBytes(1), 200 * MIB)
-    assert.equal(computeUserStorageLimitBytes(3), 600 * MIB)
-    assert.equal(computeUserStorageLimitBytes(5), 1000 * MIB)
-    assert.equal(computeUserStorageLimitBytes(10), 1000 * MIB)
+  it('scales user storage limit cleanly with active shard count up to 4.5 GiB cap', () => {
+    assert.equal(MAX_SINGLE_DB_BYTES, 450 * MIB)
+    assert.equal(MAX_USER_STORAGE_CAP_BYTES, 4500 * MIB)
+    assert.equal(computeUserStorageLimitBytes(1), 450 * MIB)
+    assert.equal(computeUserStorageLimitBytes(3), 1350 * MIB)
+    assert.equal(computeUserStorageLimitBytes(10), 4500 * MIB)
+    assert.equal(computeUserStorageLimitBytes(12), 4500 * MIB)
   })
 
   it('extracts referenced asset:rec:* IDs from project JSON and falls back safely on malformed JSON', () => {
@@ -223,6 +237,15 @@ describe('Phase 8A: encodeMonoMp3FromWavBlob', () => {
       mp396.byteLength * 4 <= wavBlob.size,
       `Expected 96 kbps MP3 (${mp396.byteLength}) <= 1/4 of WAV (${wavBlob.size})`,
     )
+  })
+
+  it('downmixes 16-bit stereo WAV into mono audio/mpeg MP3', async () => {
+    const stereoWav = makeStereoSineWavBlob(2.0, 44_100, 440)
+    const mp3 = await encodeMonoMp3FromWavBlob(stereoWav, 128)
+    assert.equal(mp3.blob.type, 'audio/mpeg')
+    assert.equal(mp3.byteLength, mp3.blob.size)
+    assert.ok(mp3.byteLength > 1000)
+    assert.ok(mp3.byteLength * 8 <= stereoWav.size)
   })
 
   it('passes existing audio/mpeg blobs through without re-encoding', async () => {

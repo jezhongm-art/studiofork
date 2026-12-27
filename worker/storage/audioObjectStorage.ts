@@ -25,11 +25,11 @@ export {
 }
 
 export const MAX_CHUNK_BYTES = 524_288 as const // 512 KiB
-export const MAX_CHUNKS_PER_ASSET = 40 as const
-export const MAX_ASSET_BYTES = MAX_CHUNK_BYTES * MAX_CHUNKS_PER_ASSET // 20 MiB
-export const MAX_USER_STORAGE_BYTES = computeUserStorageLimitBytes(1) // 200 MiB (scales with shards)
-export const MAX_TOTAL_DB_BYTES = MAX_SINGLE_DB_BYTES // 380 MiB per D1 shard
-export const MAX_INCOMPLETE_ASSETS_PER_USER = 5 as const
+export const MAX_CHUNKS_PER_ASSET = 200 as const
+export const MAX_ASSET_BYTES = MAX_CHUNK_BYTES * MAX_CHUNKS_PER_ASSET // 100 MiB
+export const MAX_USER_STORAGE_BYTES = computeUserStorageLimitBytes(1) // 450 MiB (scales with shards)
+export const MAX_TOTAL_DB_BYTES = MAX_SINGLE_DB_BYTES // 450 MiB per D1 shard
+export const MAX_INCOMPLETE_ASSETS_PER_USER = 20 as const
 export const INCOMPLETE_ASSET_TTL_MS = 60 * 60 * 1000 // 1 hour
 const BACKFILL_BATCH_SIZE = 20
 const BACKFILL_MAX_BATCHES = 500
@@ -223,7 +223,7 @@ async function checkQuotaForAddition(
     return {
       ok: false,
       status: 413,
-      error: '音声アセットのサイズ上限（20 MiB）を超えています。',
+      error: '音声アセットのサイズ上限（100 MiB）を超えています。',
     }
   }
 
@@ -256,7 +256,7 @@ async function checkQuotaForAddition(
       return {
         ok: false,
         status: 507,
-        error: 'クラウドストレージ全体容量上限（380 MiB / シャード）に達しています。',
+        error: 'クラウドストレージ全体容量上限（450 MiB / シャード）に達しています。',
       }
     }
   }
@@ -565,7 +565,7 @@ export async function completeAssetUpload(
     return {
       ok: false,
       status: 413,
-      error: '音声アセットのサイズ上限（20 MiB）を超えています。',
+      error: '音声アセットのサイズ上限（100 MiB）を超えています。',
     }
   }
 
@@ -801,6 +801,12 @@ export async function getCloudStorageUsage(
                 FROM project_audio_assets paa
                 JOIN projects p ON p.id = paa.project_id
                 WHERE paa.asset_id = aa.asset_id AND p.deleted_at IS NULL
+              ) OR EXISTS (
+                SELECT 1
+                FROM commit_audio_assets caa
+                JOIN song_commits sc ON sc.id = caa.commit_id
+                JOIN projects rp ON rp.id = sc.repo_project_id
+                WHERE caa.asset_id = aa.asset_id AND rp.deleted_at IS NULL
               ) THEN 1 ELSE 0 END AS is_referenced
        FROM audio_assets aa
        WHERE aa.owner_id = ?`,
@@ -870,6 +876,13 @@ export async function runCloudStorageGc(
          FROM project_audio_assets paa
          JOIN projects p ON p.id = paa.project_id
          WHERE paa.asset_id = aa.asset_id AND p.deleted_at IS NULL
+       )
+       AND NOT EXISTS (
+         SELECT 1
+         FROM commit_audio_assets caa
+         JOIN song_commits sc ON sc.id = caa.commit_id
+         JOIN projects rp ON rp.id = sc.repo_project_id
+         WHERE caa.asset_id = aa.asset_id AND rp.deleted_at IS NULL
        )`,
   )
     .bind(userId)

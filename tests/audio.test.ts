@@ -351,11 +351,11 @@ describe('wavCodec', () => {
     assert.deepEqual(Array.from(zeroTrimmed.chunks[0]), [1, 2, 3])
   })
 
-  it('caps max recording samples by min(180s, 20MB)', () => {
-    // At 48kHz, 180s = 8,640,000 samples (~17.28 MB) -> time cap wins
-    assert.equal(computeMaxRecordingSamples(48000), 180 * 48000)
+  it('caps max recording samples by min(600s, 100MB)', () => {
+    // At 48kHz, 600s = 28,800,000 samples (~57.6 MB) -> time cap wins
+    assert.equal(computeMaxRecordingSamples(48000), 600 * 48000)
 
-    // At 96kHz, 180s = 17,280,000 samples (~34.56 MB) -> 20 MB byte cap wins
+    // At 96kHz, 600s = 57,600,000 samples (~115.2 MB) -> 100 MB byte cap wins
     const expectedByBytes = Math.floor((MAX_RECORDING_BYTES - WAV_HEADER_BYTES) / 2)
     assert.equal(computeMaxRecordingSamples(96000), expectedByBytes)
   })
