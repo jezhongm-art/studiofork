@@ -86,11 +86,29 @@ export function computeVisibleWaveformSlice(
   }
 }
 
+export function computeChannelPeak(channelData: Float32Array | readonly number[]): number {
+  const len = channelData.length
+  if (len === 0) {
+    return 0
+  }
+  const step = len > 200_000 ? Math.floor(len / 200_000) : 1
+  let maxAbs = 0
+  for (let i = 0; i < len; i += step) {
+    const sample = channelData[i] ?? 0
+    const abs = sample < 0 ? -sample : sample
+    if (abs > maxAbs) {
+      maxAbs = abs
+    }
+  }
+  return maxAbs > 1 ? 1 : maxAbs
+}
+
 export function computePcmColumnMetrics(
   channelData: Float32Array | readonly number[],
   sliceStartRatio: number,
   sliceEndRatio: number,
   columnCount: number,
+  normalizePeak = 1,
 ): PcmColumnMetrics {
   const cols = Math.max(0, Math.floor(Number.isFinite(columnCount) ? columnCount : 0))
   const peaks = new Float32Array(cols)
@@ -109,6 +127,11 @@ export function computePcmColumnMetrics(
     Math.min(totalSamples, Math.ceil(safeEnd * totalSamples)),
   )
   const rangeLength = Math.max(1, rangeEnd - rangeStart)
+
+  const safeNorm =
+    Number.isFinite(normalizePeak) && normalizePeak > 0
+      ? Math.max(0.125, Math.min(1, normalizePeak))
+      : 1
 
   let globalMaxPeak = 0
 
@@ -140,8 +163,9 @@ export function computePcmColumnMetrics(
       globalMaxPeak = peakVal
     }
     const rawRms = count > 0 ? Math.sqrt(sumSq / count) : 0
-    peaks[i] = peakVal
-    rms[i] = Math.min(peakVal, rawRms * 1.35)
+    const peak = Math.min(1, peakVal / safeNorm)
+    peaks[i] = peak
+    rms[i] = Math.min(peak, (rawRms / safeNorm) * 1.45)
   }
 
   if (globalMaxPeak < 0.001) {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
+  computeChannelPeak,
   computePcmColumnMetrics,
   computeVisibleWaveformSlice,
 } from '../src/audio/waveformViewport.ts'
@@ -168,5 +169,38 @@ describe('computePcmColumnMetrics', () => {
       assert.equal(peaks[i], 0)
       assert.equal(rms[i], 0)
     }
+  })
+
+  it('normalizes quiet audio using normalizePeak while preserving silence gaps', () => {
+    const pcm = new Float32Array(3000)
+    pcm.fill(0.2, 0, 1000)
+    pcm.fill(0.0, 1000, 2000)
+    pcm.fill(-0.1, 2000, 3000)
+
+    const { peaks, rms } = computePcmColumnMetrics(pcm, 0, 1, 30, 0.2)
+    for (let i = 0; i < 10; i++) {
+      assert.ok(peaks[i] > 0.99, `expected normalized peak near 1.0 at col ${i}, got ${peaks[i]}`)
+      assert.ok(rms[i] <= peaks[i] + 1e-6)
+    }
+    for (let i = 10; i < 20; i++) {
+      assert.equal(peaks[i], 0, `expected silence peak 0 at col ${i}`)
+      assert.equal(rms[i], 0, `expected silence rms 0 at col ${i}`)
+    }
+    for (let i = 20; i < 30; i++) {
+      assert.ok(Math.abs(peaks[i] - 0.5) < 1e-3, `expected normalized peak near 0.5 at col ${i}, got ${peaks[i]}`)
+      assert.ok(rms[i] <= peaks[i] + 1e-6)
+    }
+  })
+})
+
+describe('computeChannelPeak', () => {
+  it('returns 0 for empty channel data', () => {
+    assert.equal(computeChannelPeak(new Float32Array(0)), 0)
+    assert.equal(computeChannelPeak([]), 0)
+  })
+
+  it('detects max absolute peak for quiet waveforms', () => {
+    const pcm = new Float32Array([0, -0.05, 0.12, -0.2, 0.18])
+    assert.ok(Math.abs(computeChannelPeak(pcm) - 0.2) < 1e-6)
   })
 })

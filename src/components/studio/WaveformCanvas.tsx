@@ -1,6 +1,7 @@
 import { AlertTriangle } from 'lucide-react'
 import { memo, useEffect, useRef, type RefObject } from 'react'
 import {
+  computeChannelPeak,
   computePcmColumnMetrics,
   computeVisibleWaveformSlice,
 } from '../../audio/waveformViewport.ts'
@@ -8,6 +9,7 @@ import type { AssetPeaksStatus } from '../../types/studio.ts'
 
 const MAX_CANVAS_BACKING_WIDTH = 8192
 const VIEWPORT_OVERSCAN_PX = 240
+const audioBufferPeakCache = new WeakMap<AudioBuffer, number>()
 
 export interface WaveformCanvasProps {
   readonly assetId: string | null
@@ -18,6 +20,7 @@ export interface WaveformCanvasProps {
   readonly clipName: string
   readonly startRatio?: number
   readonly endRatio?: number
+  readonly gain?: number
   readonly scrollContainerRef?: RefObject<HTMLElement | null>
   readonly clipLeftPx?: number
   readonly clipWidthPx?: number
@@ -32,6 +35,7 @@ function WaveformCanvasInner({
   clipName,
   startRatio = 0,
   endRatio = 1,
+  gain = 1,
   scrollContainerRef,
   clipLeftPx = 0,
   clipWidthPx,
@@ -43,6 +47,7 @@ function WaveformCanvasInner({
     safeStartRatio,
     Math.min(1, Number.isFinite(endRatio) ? endRatio : 1),
   )
+  const safeGain = Number.isFinite(gain) ? Math.max(0, Math.min(2, gain)) : 1
 
   const hasBuffer = Boolean(audioBuffer && audioBuffer.length > 0)
   const hasPeaks = Boolean(peaks && peaks.length > 0)
@@ -65,6 +70,7 @@ function WaveformCanvasInner({
       sliceEndRatio: number
       height: number
       dpr: number
+      gain: number
     } | null = null
 
     const draw = () => {
@@ -101,7 +107,8 @@ function WaveformCanvasInner({
         lastDrawKey.sliceStartRatio === slice.sliceStartRatio &&
         lastDrawKey.sliceEndRatio === slice.sliceEndRatio &&
         lastDrawKey.height === height &&
-        lastDrawKey.dpr === dpr
+        lastDrawKey.dpr === dpr &&
+        lastDrawKey.gain === safeGain
       ) {
         return
       }
@@ -112,6 +119,7 @@ function WaveformCanvasInner({
         sliceEndRatio: slice.sliceEndRatio,
         height,
         dpr,
+        gain: safeGain,
       }
       const cssDrawWidth = Math.max(1, slice.drawWidthPx)
       const backingCssWidth = Math.max(
@@ -133,25 +141,31 @@ function WaveformCanvasInner({
       context.clearRect(0, 0, backingCssWidth, height)
 
       const centerY = height / 2
-      const maxHalfHeight = Math.max(2, height * 0.44)
+      const maxHalfHeight = Math.max(2, height * 0.48)
       const barStep = 2
       const barWidth = 1
       const barCount = Math.max(1, Math.ceil(backingCssWidth / barStep))
 
       context.fillStyle = color
 
-      if (audioBuffer && audioBuffer.length > 0) {
+      if (safeGain > 0 && audioBuffer && audioBuffer.length > 0) {
         const channelData = audioBuffer.getChannelData(0)
+        let sourcePeak = audioBufferPeakCache.get(audioBuffer)
+        if (sourcePeak === undefined) {
+          sourcePeak = computeChannelPeak(channelData)
+          audioBufferPeakCache.set(audioBuffer, sourcePeak)
+        }
         const { peaks: colPeaks, rms: colRms } = computePcmColumnMetrics(
           channelData,
           slice.sliceStartRatio,
           slice.sliceEndRatio,
           barCount,
+          sourcePeak,
         )
 
         context.globalAlpha = 0.36
         for (let i = 0; i < barCount; i++) {
-          const peakVal = colPeaks[i]
+          const peakVal = Math.min(1, colPeaks[i] * safeGain)
           if (peakVal <= 0.001) continue
           const half = Math.max(1, peakVal * maxHalfHeight)
           context.fillRect(i * barStep, centerY - half, barWidth, half * 2)
@@ -159,12 +173,12 @@ function WaveformCanvasInner({
 
         context.globalAlpha = 0.92
         for (let i = 0; i < barCount; i++) {
-          const rmsVal = colRms[i]
+          const rmsVal = Math.min(1, colRms[i] * safeGain)
           if (rmsVal <= 0.001) continue
           const half = Math.max(1, rmsVal * maxHalfHeight)
           context.fillRect(i * barStep, centerY - half, barWidth, half * 2)
         }
-      } else if (peaks && peaks.length > 0) {
+      } else if (safeGain > 0 && peaks && peaks.length > 0) {
         const startPeakIndex = Math.min(
           peaks.length - 1,
           Math.floor(slice.sliceStartRatio * peaks.length),
@@ -205,8 +219,9 @@ function WaveformCanvasInner({
             maxVal = leftVal + (rightVal - leftVal) * frac
           }
           const shaped = Math.pow(Math.max(0, Math.min(1, maxVal)), 1.4)
-          if (shaped <= 0.001) continue
-          const half = Math.max(1, shaped * maxHalfHeight)
+          const scaled = Math.min(1, shaped * safeGain)
+          if (scaled <= 0.001) continue
+          const half = Math.max(1, scaled * maxHalfHeight)
           context.fillRect(i * barStep, centerY - half, barWidth, half * 2)
         }
       }
@@ -259,6 +274,7 @@ function WaveformCanvasInner({
     color,
     safeStartRatio,
     safeEndRatio,
+    safeGain,
     scrollContainerRef,
     clipLeftPx,
     clipWidthPx,

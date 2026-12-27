@@ -120,9 +120,9 @@
     "semantic_hash": ""
   },
   "src/components/studio/TimelineGrid.tsx": {
-    "mtime": 1798364433.522161,
-    "seen": 1798364531.6657834,
-    "ast_hash": "2dcf74791d259e51c05f963eaec49dd5",
+    "mtime": 1798365234.513124,
+    "seen": 1798365280.1348004,
+    "ast_hash": "af322e24edb43261c61a124aae1b4b8d",
     "semantic_hash": ""
   },
   "src/components/studio/TransportBar.module.css": {
@@ -294,9 +294,9 @@
     "semantic_hash": ""
   },
   "src/state/StudioSessionProvider.tsx": {
-    "mtime": 1798364459.9659488,
-    "seen": 1798364531.680794,
-    "ast_hash": "463aeeeaab82bc0c3be4a782d7faf39e",
+    "mtime": 1798364709.6868188,
+    "seen": 1798365280.146817,
+    "ast_hash": "a665042c02213112eb15c667ece4a761",
     "semantic_hash": ""
   },
   "src/state/projectsContext.ts": {
@@ -474,9 +474,9 @@
     "semantic_hash": ""
   },
   "src/components/studio/WaveformCanvas.tsx": {
-    "mtime": 1798364433.5105958,
-    "seen": 1798364531.6664522,
-    "ast_hash": "f6915c59f47e488f8ac3ac95fa84d012",
+    "mtime": 1798365234.5031273,
+    "seen": 1798365280.1348004,
+    "ast_hash": "20101ef1ad016ea64ea538122f72b3fc",
     "semantic_hash": ""
   },
   "tests/audio.test.ts": {
@@ -1212,15 +1212,15 @@
     "semantic_hash": ""
   },
   "src/audio/waveformViewport.ts": {
-    "mtime": 1798364433.4943087,
-    "seen": 1798364531.6600358,
-    "ast_hash": "d24e007962e31841b36831558aa30bff",
+    "mtime": 1798365234.492625,
+    "seen": 1798365280.129645,
+    "ast_hash": "6ebeded94dcb67a07e19719898e6ec50",
     "semantic_hash": ""
   },
   "tests/waveform_viewport.test.ts": {
-    "mtime": 1798364459.9879396,
-    "seen": 1798364531.6959023,
-    "ast_hash": "1a1309012aa919bb495805210293d899",
+    "mtime": 1798365234.51538,
+    "seen": 1798365280.1477249,
+    "ast_hash": "c49383a09bc69302bb8d2c257121cff6",
     "semantic_hash": ""
   },
   "package-lock.json": {

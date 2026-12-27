@@ -110,6 +110,7 @@ const ClipVisual = memo(function ClipVisual({
   clip,
   color,
   bpm,
+  gain = 1,
   peaksResult,
   audioBuffer,
   scrollContainerRef,
@@ -119,6 +120,7 @@ const ClipVisual = memo(function ClipVisual({
   readonly clip: Clip
   readonly color: string
   readonly bpm: number
+  readonly gain?: number
   readonly peaksResult?: AssetPeaksResult
   readonly audioBuffer?: AudioBuffer | null
   readonly scrollContainerRef?: RefObject<HTMLElement | null>
@@ -164,6 +166,7 @@ const ClipVisual = memo(function ClipVisual({
         clipName={clip.name}
         startRatio={startRatio}
         endRatio={endRatio}
+        gain={gain}
         scrollContainerRef={scrollContainerRef}
         clipLeftPx={clipLeftPx}
         clipWidthPx={clipWidthPx}
@@ -1645,6 +1648,7 @@ export function TimelineGrid({
                           clip={clip}
                           color={track.color}
                           bpm={project.bpm}
+                          gain={track.volume}
                           peaksResult={clip.kind === 'audio' ? getAssetPeaks(clip.assetId) : undefined}
                           audioBuffer={
                             clip.kind === 'audio' ? getAssetAudioBuffer(clip.assetId) : null
