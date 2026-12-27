@@ -11,6 +11,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent,
   type PointerEvent,
+  type RefObject,
 } from 'react'
 import { isTrackAudible } from '../../domain/audible.ts'
 import {
@@ -110,11 +111,19 @@ const ClipVisual = memo(function ClipVisual({
   color,
   bpm,
   peaksResult,
+  audioBuffer,
+  scrollContainerRef,
+  clipLeftPx,
+  clipWidthPx,
 }: {
   readonly clip: Clip
   readonly color: string
   readonly bpm: number
   readonly peaksResult?: AssetPeaksResult
+  readonly audioBuffer?: AudioBuffer | null
+  readonly scrollContainerRef?: RefObject<HTMLElement | null>
+  readonly clipLeftPx?: number
+  readonly clipWidthPx?: number
 }) {
   if (clip.kind === 'pattern' && clip.pattern) {
     const stepCount = Math.max(4, clip.pattern.stepsPerBar)
@@ -149,11 +158,15 @@ const ClipVisual = memo(function ClipVisual({
       <WaveformCanvas
         assetId={clip.assetId}
         peaks={resolved.peaks}
+        audioBuffer={audioBuffer}
         status={resolved.status}
         color={color}
         clipName={clip.name}
         startRatio={startRatio}
         endRatio={endRatio}
+        scrollContainerRef={scrollContainerRef}
+        clipLeftPx={clipLeftPx}
+        clipWidthPx={clipWidthPx}
       />
     )
   }
@@ -237,6 +250,7 @@ export function TimelineGrid({
     transport,
     ui,
     getAssetPeaks,
+    getAssetAudioBuffer,
     togglePlay,
     seek,
     selectTrack,
@@ -1632,6 +1646,12 @@ export function TimelineGrid({
                           color={track.color}
                           bpm={project.bpm}
                           peaksResult={clip.kind === 'audio' ? getAssetPeaks(clip.assetId) : undefined}
+                          audioBuffer={
+                            clip.kind === 'audio' ? getAssetAudioBuffer(clip.assetId) : null
+                          }
+                          scrollContainerRef={scrollContainerRef}
+                          clipLeftPx={leftPx}
+                          clipWidthPx={widthPx}
                         />
                         {fadeInPct > 0 && (
                           <svg

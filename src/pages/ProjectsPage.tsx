@@ -190,7 +190,6 @@ export function ProjectsPage() {
     readonly isCollabEditor: boolean
   } | null>(null)
   const [deletingProjectId, setDeletingProjectId] = useState<string | null>(null)
-  const autoReseededRef = useRef(false)
   const archiveInputRef = useRef<HTMLInputElement | null>(null)
 
   const openChoiceProject = openChoiceProjectId ? (projects[openChoiceProjectId] ?? null) : null
@@ -249,14 +248,6 @@ export function ProjectsPage() {
     }
     return allBandNames
   }, [activeFilter, allBandNames])
-
-  // Regenerate initial seed demos if none exist and storage is writable
-  useEffect(() => {
-    if (hydrated && !isReadOnly && demos.length === 0 && !autoReseededRef.current) {
-      autoReseededRef.current = true
-      resetSeedDemos()
-    }
-  }, [hydrated, isReadOnly, demos.length, resetSeedDemos])
 
   // Preload preview audio engine on idle so first tap on iOS Safari stays synchronous
   useEffect(() => {

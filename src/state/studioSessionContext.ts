@@ -78,6 +78,7 @@ export interface StudioSessionContextValue {
   readonly triggerKeyNoteOff: (noteId: string) => void
   readonly triggerPad: (padIndex: number, velocity?: number) => void
   readonly getAssetPeaks: (assetId: string | null) => AssetPeaksResult
+  readonly getAssetAudioBuffer: (assetId: string | null) => AudioBuffer | null
   readonly getCompressorReduction: (trackId: string) => number
   readonly getMasterMeterLevel: () => MeterLevel
   readonly getTrackMeterLevel: (trackId: string) => MeterLevel

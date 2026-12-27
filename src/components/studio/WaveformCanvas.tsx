@@ -1,27 +1,40 @@
 import { AlertTriangle } from 'lucide-react'
-import { memo, useEffect, useRef } from 'react'
+import { memo, useEffect, useRef, type RefObject } from 'react'
+import {
+  computePcmColumnMetrics,
+  computeVisibleWaveformSlice,
+} from '../../audio/waveformViewport.ts'
 import type { AssetPeaksStatus } from '../../types/studio.ts'
 
 const MAX_CANVAS_BACKING_WIDTH = 8192
+const VIEWPORT_OVERSCAN_PX = 240
 
 export interface WaveformCanvasProps {
   readonly assetId: string | null
   readonly peaks: readonly number[] | null
+  readonly audioBuffer?: AudioBuffer | null
   readonly status: AssetPeaksStatus
   readonly color: string
   readonly clipName: string
   readonly startRatio?: number
   readonly endRatio?: number
+  readonly scrollContainerRef?: RefObject<HTMLElement | null>
+  readonly clipLeftPx?: number
+  readonly clipWidthPx?: number
 }
 
 function WaveformCanvasInner({
   assetId,
   peaks,
+  audioBuffer = null,
   status,
   color,
   clipName,
   startRatio = 0,
   endRatio = 1,
+  scrollContainerRef,
+  clipLeftPx = 0,
+  clipWidthPx,
 }: WaveformCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -31,8 +44,11 @@ function WaveformCanvasInner({
     Math.min(1, Number.isFinite(endRatio) ? endRatio : 1),
   )
 
+  const hasBuffer = Boolean(audioBuffer && audioBuffer.length > 0)
+  const hasPeaks = Boolean(peaks && peaks.length > 0)
+
   useEffect(() => {
-    if (status !== 'ready' || !peaks || peaks.length === 0) {
+    if (status === 'missing' || (!hasBuffer && (status !== 'ready' || !hasPeaks))) {
       return
     }
     const container = containerRef.current
@@ -41,91 +57,212 @@ function WaveformCanvasInner({
       return
     }
 
-    const draw = () => {
-      const width = Math.max(1, Math.floor(container.clientWidth))
-      const height = Math.max(1, Math.floor(container.clientHeight))
-      const dpr = Math.min(window.devicePixelRatio || 1, 2)
-      const drawWidth = Math.max(1, Math.min(width, Math.floor(MAX_CANVAS_BACKING_WIDTH / dpr)))
-      const isStretched = width > drawWidth
+    let rafId: number | null = null
+    let lastDrawKey: {
+      offsetPx: number
+      drawWidthPx: number
+      sliceStartRatio: number
+      sliceEndRatio: number
+      height: number
+      dpr: number
+    } | null = null
 
-      canvas.width = Math.floor(drawWidth * dpr)
+    const draw = () => {
+      const containerWidth = Math.max(1, Math.floor(container.clientWidth))
+      const height = Math.max(1, Math.floor(container.clientHeight))
+      const effectiveClipWidth =
+        clipWidthPx !== undefined && Number.isFinite(clipWidthPx) && clipWidthPx > 0
+          ? clipWidthPx
+          : containerWidth
+      const scrollEl = scrollContainerRef?.current ?? null
+      const viewportLeftPx = scrollEl ? scrollEl.scrollLeft : 0
+      const viewportWidthPx =
+        scrollEl && scrollEl.clientWidth > 0 ? scrollEl.clientWidth : effectiveClipWidth
+
+      const slice = computeVisibleWaveformSlice({
+        clipLeftPx,
+        clipWidthPx: effectiveClipWidth,
+        viewportLeftPx,
+        viewportWidthPx,
+        overscanPx: VIEWPORT_OVERSCAN_PX,
+        startRatio: safeStartRatio,
+        endRatio: safeEndRatio,
+      })
+
+      if (!slice.isVisible || slice.drawWidthPx <= 0) {
+        return
+      }
+
+      const dpr = Math.min(window.devicePixelRatio || 1, 2)
+      if (
+        lastDrawKey &&
+        lastDrawKey.offsetPx === slice.offsetPx &&
+        lastDrawKey.drawWidthPx === slice.drawWidthPx &&
+        lastDrawKey.sliceStartRatio === slice.sliceStartRatio &&
+        lastDrawKey.sliceEndRatio === slice.sliceEndRatio &&
+        lastDrawKey.height === height &&
+        lastDrawKey.dpr === dpr
+      ) {
+        return
+      }
+      lastDrawKey = {
+        offsetPx: slice.offsetPx,
+        drawWidthPx: slice.drawWidthPx,
+        sliceStartRatio: slice.sliceStartRatio,
+        sliceEndRatio: slice.sliceEndRatio,
+        height,
+        dpr,
+      }
+      const cssDrawWidth = Math.max(1, slice.drawWidthPx)
+      const backingCssWidth = Math.max(
+        1,
+        Math.min(Math.ceil(cssDrawWidth), Math.floor(MAX_CANVAS_BACKING_WIDTH / dpr)),
+      )
+
+      canvas.width = Math.floor(backingCssWidth * dpr)
       canvas.height = Math.floor(height * dpr)
-      canvas.style.width = `${width}px`
+      canvas.style.width = `${cssDrawWidth}px`
       canvas.style.height = `${height}px`
+      canvas.style.transform = `translate3d(${slice.offsetPx}px, 0, 0)`
 
       const context = canvas.getContext('2d')
       if (!context) {
         return
       }
       context.setTransform(dpr, 0, 0, dpr, 0, 0)
-      context.clearRect(0, 0, drawWidth, height)
-
-      const startPeakIndex = Math.min(
-        peaks.length - 1,
-        Math.floor(safeStartRatio * peaks.length),
-      )
-      const endPeakIndex = Math.max(
-        startPeakIndex + 1,
-        Math.min(peaks.length, Math.ceil(safeEndRatio * peaks.length)),
-      )
-      const sliceLength = Math.max(1, endPeakIndex - startPeakIndex)
+      context.clearRect(0, 0, backingCssWidth, height)
 
       const centerY = height / 2
       const maxHalfHeight = Math.max(2, height * 0.44)
       const barStep = 2
-      const barWidth = isStretched ? 2 : 1
-      const barCount = Math.max(1, Math.ceil(drawWidth / barStep))
+      const barWidth = 1
+      const barCount = Math.max(1, Math.ceil(backingCssWidth / barStep))
 
       context.fillStyle = color
-      context.globalAlpha = 0.82
 
-      for (let i = 0; i < barCount; i++) {
-        let maxVal = 0
-        if (sliceLength >= barCount) {
-          const peakIdx =
-            startPeakIndex +
-            Math.min(sliceLength - 1, Math.floor((i * sliceLength) / barCount))
-          const endIdx = Math.min(
-            endPeakIndex,
-            Math.max(
-              peakIdx + 1,
-              startPeakIndex + Math.floor(((i + 1) * sliceLength) / barCount),
-            ),
-          )
-          for (let j = peakIdx; j < endIdx && j < peaks.length; j++) {
-            const val = peaks[j]
-            if (val > maxVal) {
-              maxVal = val
-            }
-          }
-        } else {
-          const pos = barCount === 1 ? 0 : (i * (sliceLength - 1)) / (barCount - 1)
-          const leftIdx = startPeakIndex + Math.floor(pos)
-          const rightIdx = Math.min(endPeakIndex - 1, leftIdx + 1)
-          const frac = pos - Math.floor(pos)
-          const leftVal = peaks[leftIdx] ?? 0
-          const rightVal = peaks[rightIdx] ?? leftVal
-          maxVal = leftVal + (rightVal - leftVal) * frac
+      if (audioBuffer && audioBuffer.length > 0) {
+        const channelData = audioBuffer.getChannelData(0)
+        const { peaks: colPeaks, rms: colRms } = computePcmColumnMetrics(
+          channelData,
+          slice.sliceStartRatio,
+          slice.sliceEndRatio,
+          barCount,
+        )
+
+        context.globalAlpha = 0.36
+        for (let i = 0; i < barCount; i++) {
+          const peakVal = colPeaks[i]
+          if (peakVal <= 0.001) continue
+          const half = Math.max(1, peakVal * maxHalfHeight)
+          context.fillRect(i * barStep, centerY - half, barWidth, half * 2)
         }
-        const half = Math.max(1, maxVal * maxHalfHeight)
-        context.fillRect(i * barStep, centerY - half, barWidth, half * 2)
+
+        context.globalAlpha = 0.92
+        for (let i = 0; i < barCount; i++) {
+          const rmsVal = colRms[i]
+          if (rmsVal <= 0.001) continue
+          const half = Math.max(1, rmsVal * maxHalfHeight)
+          context.fillRect(i * barStep, centerY - half, barWidth, half * 2)
+        }
+      } else if (peaks && peaks.length > 0) {
+        const startPeakIndex = Math.min(
+          peaks.length - 1,
+          Math.floor(slice.sliceStartRatio * peaks.length),
+        )
+        const endPeakIndex = Math.max(
+          startPeakIndex + 1,
+          Math.min(peaks.length, Math.ceil(slice.sliceEndRatio * peaks.length)),
+        )
+        const sliceLength = Math.max(1, endPeakIndex - startPeakIndex)
+
+        context.globalAlpha = 0.82
+        for (let i = 0; i < barCount; i++) {
+          let maxVal = 0
+          if (sliceLength >= barCount) {
+            const peakIdx =
+              startPeakIndex +
+              Math.min(sliceLength - 1, Math.floor((i * sliceLength) / barCount))
+            const endIdx = Math.min(
+              endPeakIndex,
+              Math.max(
+                peakIdx + 1,
+                startPeakIndex + Math.floor(((i + 1) * sliceLength) / barCount),
+              ),
+            )
+            for (let j = peakIdx; j < endIdx && j < peaks.length; j++) {
+              const val = peaks[j]
+              if (val > maxVal) {
+                maxVal = val
+              }
+            }
+          } else {
+            const pos = barCount === 1 ? 0 : (i * (sliceLength - 1)) / (barCount - 1)
+            const leftIdx = startPeakIndex + Math.floor(pos)
+            const rightIdx = Math.min(endPeakIndex - 1, leftIdx + 1)
+            const frac = pos - Math.floor(pos)
+            const leftVal = peaks[leftIdx] ?? 0
+            const rightVal = peaks[rightIdx] ?? leftVal
+            maxVal = leftVal + (rightVal - leftVal) * frac
+          }
+          const shaped = Math.pow(Math.max(0, Math.min(1, maxVal)), 1.4)
+          if (shaped <= 0.001) continue
+          const half = Math.max(1, shaped * maxHalfHeight)
+          context.fillRect(i * barStep, centerY - half, barWidth, half * 2)
+        }
       }
 
-      context.globalAlpha = 0.28
-      context.fillRect(0, centerY - 0.5, drawWidth, 1)
+      context.globalAlpha = 0.25
+      context.fillRect(0, centerY - 0.5, backingCssWidth, 1)
+    }
+
+    const scheduleDraw = () => {
+      if (rafId !== null) {
+        return
+      }
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null
+        draw()
+      })
     }
 
     draw()
 
+    const scrollEl = scrollContainerRef?.current ?? null
+    if (scrollEl) {
+      scrollEl.addEventListener('scroll', scheduleDraw, { passive: true })
+    }
+
+    let observer: ResizeObserver | null = null
     if (typeof ResizeObserver === 'function') {
-      const observer = new ResizeObserver(draw)
+      observer = new ResizeObserver(scheduleDraw)
       observer.observe(container)
-      return () => {
-        observer.disconnect()
+      if (scrollEl) {
+        observer.observe(scrollEl)
       }
     }
-    return undefined
-  }, [status, peaks, color, safeStartRatio, safeEndRatio])
+
+    return () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId)
+      }
+      if (scrollEl) {
+        scrollEl.removeEventListener('scroll', scheduleDraw)
+      }
+      observer?.disconnect()
+    }
+  }, [
+    status,
+    peaks,
+    audioBuffer,
+    hasBuffer,
+    hasPeaks,
+    color,
+    safeStartRatio,
+    safeEndRatio,
+    scrollContainerRef,
+    clipLeftPx,
+    clipWidthPx,
+  ])
 
   if (status === 'missing') {
     return (
@@ -153,7 +290,7 @@ function WaveformCanvasInner({
     )
   }
 
-  if (status === 'loading' || !peaks || peaks.length === 0) {
+  if (!hasBuffer && (status === 'loading' || !hasPeaks)) {
     return (
       <div
         data-waveform-status="loading"
@@ -189,7 +326,6 @@ function WaveformCanvasInner({
         minHeight: 0,
         width: '100%',
         overflow: 'hidden',
-        padding: '2px 0',
       }}
     >
       <canvas
@@ -199,7 +335,13 @@ function WaveformCanvasInner({
         data-slice-start={safeStartRatio.toFixed(3)}
         data-slice-end={safeEndRatio.toFixed(3)}
         aria-hidden="true"
-        style={{ display: 'block', width: '100%', height: '100%' }}
+        style={{
+          position: 'absolute',
+          top: 0,
+          left: 0,
+          pointerEvents: 'none',
+          display: 'block',
+        }}
       />
     </div>
   )

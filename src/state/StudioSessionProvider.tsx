@@ -126,6 +126,8 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
   const [copiedClip, setCopiedClip] = useState<CopiedClipState | null>(null)
   const [midiStatus, setMidiStatus] = useState<WebMidiStatus>(() => createInitialWebMidiStatus())
   const [peaksMap, setPeaksMap] = useState<Readonly<Record<string, AssetPeaksResult>>>({})
+  const [buffersMap, setBuffersMap] = useState<Readonly<Record<string, AudioBuffer>>>({})
+  const decodeCtxRef = useRef<OfflineAudioContext | null>(null)
   const [autoPitchStatusByTrack, setAutoPitchStatusByTrack] = useState<
     Readonly<Record<string, AutoPitchTrackStatus>>
   >({})
@@ -689,6 +691,69 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
     }
   }, [assetStore, project.tracks])
 
+  // Lazy-decode AudioBuffers for high-resolution PCM waveform rendering (StrictMode-safe)
+  useEffect(() => {
+    if (typeof OfflineAudioContext === 'undefined') {
+      return undefined
+    }
+    let active = true
+    const assetIds = new Set<string>()
+    for (const track of project.tracks) {
+      for (const clip of track.clips) {
+        if (clip.kind === 'audio' && clip.assetId) {
+          assetIds.add(clip.assetId)
+        }
+      }
+    }
+    if (assetIds.size === 0) {
+      queueMicrotask(() => {
+        if (!active) return
+        setBuffersMap((prev) => (Object.keys(prev).length === 0 ? prev : {}))
+      })
+      return () => {
+        active = false
+      }
+    }
+    queueMicrotask(() => {
+      if (!active) return
+      setBuffersMap((prev) => {
+        let changed = false
+        const next: Record<string, AudioBuffer> = {}
+        for (const [id, buffer] of Object.entries(prev)) {
+          if (assetIds.has(id)) {
+            next[id] = buffer
+          } else {
+            changed = true
+          }
+        }
+        return changed ? next : prev
+      })
+    })
+    if (!decodeCtxRef.current) {
+      decodeCtxRef.current = new OfflineAudioContext(1, 1, 44100)
+    }
+    const decodeCtx = decodeCtxRef.current
+    for (const assetId of assetIds) {
+      void assetStore
+        .getAudioBuffer(assetId, decodeCtx)
+        .then((buffer) => {
+          if (!active || !buffer) return
+          setBuffersMap((prev) => {
+            if (prev[assetId] === buffer) {
+              return prev
+            }
+            return { ...prev, [assetId]: buffer }
+          })
+        })
+        .catch(() => {
+          // Keep peaks fallback on decode failure
+        })
+    }
+    return () => {
+      active = false
+    }
+  }, [assetStore, project.tracks])
+
   // Auto-commit recording only when transitioning from playing -> stopped (e.g. MAX_PROJECT_TICKS reached)
   useEffect(() => {
     return transport.subscribe(() => {
@@ -1161,6 +1226,16 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       return peaksMap[assetId] ?? { status: 'loading', peaks: null }
     },
     [peaksMap],
+  )
+
+  const getAssetAudioBuffer = useCallback(
+    (assetId: string | null): AudioBuffer | null => {
+      if (!assetId) {
+        return null
+      }
+      return buffersMap[assetId] ?? null
+    },
+    [buffersMap],
   )
 
   const seek = useCallback(
@@ -1714,6 +1789,7 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       triggerKeyNoteOff,
       triggerPad,
       getAssetPeaks,
+      getAssetAudioBuffer,
       getCompressorReduction,
       getMasterMeterLevel,
       getTrackMeterLevel,
@@ -1792,6 +1868,7 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       triggerKeyNoteOff,
       triggerPad,
       getAssetPeaks,
+      getAssetAudioBuffer,
       getCompressorReduction,
       getMasterMeterLevel,
       getTrackMeterLevel,

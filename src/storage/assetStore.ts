@@ -10,7 +10,7 @@ import { DEFAULT_GC_GRACE_MS, REC_ASSET_PREFIX, selectOrphanRecAssets } from './
 export const ASSET_DB_NAME = 'studiofork-assets-v1' as const
 export const ASSET_DB_VERSION = 1 as const
 export const RECORDINGS_STORE_NAME = 'recordings' as const
-const MAX_REC_BUFFER_CACHE_BYTES = 64 * 1024 * 1024 // 64 MB LRU cap
+const MAX_REC_BUFFER_CACHE_BYTES = 256 * 1024 * 1024 // 256 MB LRU cap
 
 export type AssetStoreErrorCode = 'quota' | 'security' | 'unavailable' | 'unknown'
 

@@ -102,15 +102,15 @@
     "semantic_hash": ""
   },
   "src/components/studio/RightDrawer.module.css": {
-    "mtime": 1798209564.479076,
-    "seen": 1798210076.3961022,
-    "ast_hash": "4c9f06a3a035662e6bce2dbbf3598af2",
+    "mtime": 1798361475.9978998,
+    "seen": 1798361839.122711,
+    "ast_hash": "e3f316e16dba9aef2a2b8d0874f5f067",
     "semantic_hash": ""
   },
   "src/components/studio/RightDrawer.tsx": {
-    "mtime": 1798311089.9833968,
-    "seen": 1798311164.2634933,
-    "ast_hash": "a86395eae0452cb7bc3cb798c2ecf450",
+    "mtime": 1798361475.9879062,
+    "seen": 1798361839.122711,
+    "ast_hash": "55d27210301a2678b657fe37f1abf40d",
     "semantic_hash": ""
   },
   "src/components/studio/TimelineGrid.module.css": {
@@ -126,15 +126,15 @@
     "semantic_hash": ""
   },
   "src/components/studio/TransportBar.module.css": {
-    "mtime": 1798358859.6602314,
-    "seen": 1798358927.6890385,
-    "ast_hash": "847b53c66abbdcae2f125e8a0d54e4ca",
+    "mtime": 1798361514.1671164,
+    "seen": 1798361839.122711,
+    "ast_hash": "f7c535bc6cb8d9a1e51e8b39fc484cd1",
     "semantic_hash": ""
   },
   "src/components/studio/TransportBar.tsx": {
-    "mtime": 1798311762.7209778,
-    "seen": 1798312198.9480445,
-    "ast_hash": "ab61a8b5b93e2ed79dfa34b933167b7f",
+    "mtime": 1798361514.1477625,
+    "seen": 1798361839.122711,
+    "ast_hash": "33cf7de54fcf23e3ba6acc824cfb05de",
     "semantic_hash": ""
   },
   "src/components/studio/dock/InstrumentPanel.module.css": {
@@ -252,21 +252,21 @@
     "semantic_hash": ""
   },
   "src/pages/HomePage.tsx": {
-    "mtime": 1798214991.6050916,
-    "seen": 1798215263.1581037,
-    "ast_hash": "482020a178766797053a88c3ffa97394",
+    "mtime": 1798361514.1854327,
+    "seen": 1798361839.1417062,
+    "ast_hash": "ad148b92fb764774ff8d29da36efe929",
     "semantic_hash": ""
   },
   "src/pages/ProjectsPage.module.css": {
-    "mtime": 1798311089.9575946,
-    "seen": 1798311164.2734945,
-    "ast_hash": "351dd50837fd1dff08b207535371944a",
+    "mtime": 1798361514.2015066,
+    "seen": 1798361839.1417062,
+    "ast_hash": "8710af60c1d270e414a838d0b1441fd6",
     "semantic_hash": ""
   },
   "src/pages/ProjectsPage.tsx": {
-    "mtime": 1798311089.9492006,
-    "seen": 1798311164.2734945,
-    "ast_hash": "42b84dfccb5c42af65240e0e2a78949c",
+    "mtime": 1798361514.1930077,
+    "seen": 1798361839.1417062,
+    "ast_hash": "0495605cf71a5eef794425d3168fe96b",
     "semantic_hash": ""
   },
   "src/pages/StudioPage.module.css": {
@@ -276,9 +276,9 @@
     "semantic_hash": ""
   },
   "src/pages/StudioPage.tsx": {
-    "mtime": 1798311762.7462997,
-    "seen": 1798312198.9580219,
-    "ast_hash": "7675ff0978030bf4a04ca98921500f4e",
+    "mtime": 1798361558.404241,
+    "seen": 1798361839.1417062,
+    "ast_hash": "8b41e0eb018bc456a0b8ac75f06f13d3",
     "semantic_hash": ""
   },
   "src/pwa/registerPwa.ts": {
@@ -330,9 +330,9 @@
     "semantic_hash": "cdaaae21e7a4363232e46220b79d6f12"
   },
   "src/types/studio.ts": {
-    "mtime": 1798360691.1792707,
-    "seen": 1798361044.3319616,
-    "ast_hash": "158d976fb6354162447bc331c3de2484",
+    "mtime": 1798363458.5391,
+    "seen": 1798363536.1665566,
+    "ast_hash": "fe6b8ca3a0fd70d4c5604e6737caa084",
     "semantic_hash": ""
   },
   "tests/domain.test.ts": {
@@ -366,9 +366,9 @@
     "semantic_hash": ""
   },
   "vite.config.ts": {
-    "mtime": 1798275515.667483,
-    "seen": 1798275749.9854577,
-    "ast_hash": "df6d4a7bcc6b46bd2e2dd817b100ca55",
+    "mtime": 1798361558.3848662,
+    "seen": 1798361839.1506994,
+    "ast_hash": "861841439f2c8bac6099cdcd0cce7b37",
     "semantic_hash": ""
   },
   ".claude/CLAUDE.md": {
@@ -450,9 +450,9 @@
     "semantic_hash": ""
   },
   "src/audio/peaks.ts": {
-    "mtime": 1797734111.027153,
-    "seen": 1797734281.5811653,
-    "ast_hash": "addc9255d4eeea642b2b68dd0bb2b82b",
+    "mtime": 1798363458.5549464,
+    "seen": 1798363536.1337314,
+    "ast_hash": "8ac7ab2baa0bc19440bc5df0cd9d1ecd",
     "semantic_hash": ""
   },
   "src/audio/scheduler.ts": {
@@ -474,9 +474,9 @@
     "semantic_hash": ""
   },
   "src/components/studio/WaveformCanvas.tsx": {
-    "mtime": 1798276623.9975002,
-    "seen": 1798277145.4572635,
-    "ast_hash": "6f75efdf7d0fc4bf3c9a8bb7afde2e50",
+    "mtime": 1798363458.5910604,
+    "seen": 1798363536.151435,
+    "ast_hash": "91574a5139833d4b4eb8c8d206b3d849",
     "semantic_hash": ""
   },
   "tests/audio.test.ts": {
@@ -774,9 +774,9 @@
     "semantic_hash": ""
   },
   "src/domain/collab.ts": {
-    "mtime": 1798121755.7847176,
-    "seen": 1798121841.0867105,
-    "ast_hash": "0ce114645b6e7802977aadc5cabc8d12",
+    "mtime": 1798363482.5133252,
+    "seen": 1798363536.1585476,
+    "ast_hash": "776a566f6f2020e36eeabfda357bc34f",
     "semantic_hash": ""
   },
   "src/domain/stemSplitterDsp.ts": {
@@ -906,9 +906,9 @@
     "semantic_hash": ""
   },
   "tests/m7_editing_export.test.ts": {
-    "mtime": 1798309663.7264433,
-    "seen": 1798309701.5716424,
-    "ast_hash": "62635865bf8e4834b42c4838942f3340",
+    "mtime": 1798363458.603966,
+    "seen": 1798363536.1685278,
+    "ast_hash": "1e37fa7c75b621c98ae0e60514e4a4f4",
     "semantic_hash": ""
   },
   "tests/m7_recording_amp.test.ts": {
@@ -1032,9 +1032,9 @@
     "semantic_hash": ""
   },
   "src/audio/audioFileImport.ts": {
-    "mtime": 1798360315.252249,
-    "seen": 1798360384.5871606,
-    "ast_hash": "9aef15826d0497f1bd23bc2fe834edd2",
+    "mtime": 1798363458.576291,
+    "seen": 1798363536.1337314,
+    "ast_hash": "9be6a2875312039e7405d503943b2f84",
     "semantic_hash": ""
   },
   "src/audio/monoInputMixer.ts": {
@@ -1176,15 +1176,39 @@
     "semantic_hash": ""
   },
   "tests/m10_band_git.test.ts": {
-    "mtime": 1798360853.4030364,
-    "seen": 1798361044.3319616,
-    "ast_hash": "8d1179f0d939fc053c23beaf3d4f0912",
+    "mtime": 1798362364.5105557,
+    "seen": 1798363536.167418,
+    "ast_hash": "aaf5431b82631c743e7da199d1493b13",
     "semantic_hash": ""
   },
   "worker/routes/git.ts": {
-    "mtime": 1798360910.366445,
-    "seen": 1798361044.336889,
-    "ast_hash": "679c40936377d099fee144bc4e12475e",
+    "mtime": 1798361355.48331,
+    "seen": 1798361839.151716,
+    "ast_hash": "710d21eab425dd2f9b8f0fda60ce9189",
+    "semantic_hash": ""
+  },
+  "src/components/bands/BandReposSection.module.css": {
+    "mtime": 1798361514.090111,
+    "seen": 1798361839.122711,
+    "ast_hash": "5ef080ff95760ea2bf11ea95f68d6990",
+    "semantic_hash": ""
+  },
+  "src/components/bands/BandReposSection.tsx": {
+    "mtime": 1798361514.052505,
+    "seen": 1798361839.122711,
+    "ast_hash": "96bc4efda7594b317bbb4ffcdc1107e8",
+    "semantic_hash": ""
+  },
+  "src/components/studio/drawer/GitWorkflowTab.module.css": {
+    "mtime": 1798361475.9387176,
+    "seen": 1798361839.122711,
+    "ast_hash": "783b1ce47c04d6ce10473eed0d7b9692",
+    "semantic_hash": ""
+  },
+  "src/components/studio/drawer/GitWorkflowTab.tsx": {
+    "mtime": 1798362332.313165,
+    "seen": 1798363536.1565492,
+    "ast_hash": "eb73b697bfeebc30de076c3a329fb9f1",
     "semantic_hash": ""
   },
   "package-lock.json": {

@@ -39,6 +39,7 @@
     "src/audio/scheduler.ts",
     "src/audio/meterAnalyser.ts",
     "src/audio/peaks.ts",
+    "src/audio/waveformViewport.ts",
     "src/audio/wavCodec.ts",
     "src/audio/midiExport.ts",
     "src/audio/exportCodec.ts",
