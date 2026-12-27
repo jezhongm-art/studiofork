@@ -35,9 +35,9 @@
     // 3. 該当ブロックのコメントを解除し database_id を記入して `npm run deploy`
     // -----------------------------------------------------------------------
     ,{ "binding": "DB_AUDIO_2", "database_name": "studiofork-audio-2", "database_id": "132a4f29-36df-4509-bd44-5e799eb9564e", "migrations_dir": "migrations_shard" }
-    // ,{ "binding": "DB_AUDIO_3", "database_name": "studiofork-audio-3", "database_id": "<YOUR_DB_AUDIO_3_ID>", "migrations_dir": "migrations_shard" }
-    // ,{ "binding": "DB_AUDIO_4", "database_name": "studiofork-audio-4", "database_id": "<YOUR_DB_AUDIO_4_ID>", "migrations_dir": "migrations_shard" }
-    // ,{ "binding": "DB_AUDIO_5", "database_name": "studiofork-audio-5", "database_id": "<YOUR_DB_AUDIO_5_ID>", "migrations_dir": "migrations_shard" }
+    ,{ "binding": "DB_AUDIO_3", "database_name": "studiofork-audio-3", "database_id": "312ded96-8444-4673-862d-b1d578befe15", "migrations_dir": "migrations_shard" }
+    ,{ "binding": "DB_AUDIO_4", "database_name": "studiofork-audio-4", "database_id": "87d653a7-4db2-4a18-940a-241cf3d99027", "migrations_dir": "migrations_shard" }
+    ,{ "binding": "DB_AUDIO_5", "database_name": "studiofork-audio-5", "database_id": "52a3ca80-f6b9-4c47-8102-5f3ef44aee93", "migrations_dir": "migrations_shard" }
     // ,{ "binding": "DB_AUDIO_6", "database_name": "studiofork-audio-6", "database_id": "<YOUR_DB_AUDIO_6_ID>", "migrations_dir": "migrations_shard" }
     // ,{ "binding": "DB_AUDIO_7", "database_name": "studiofork-audio-7", "database_id": "<YOUR_DB_AUDIO_7_ID>", "migrations_dir": "migrations_shard" }
     // ,{ "binding": "DB_AUDIO_8", "database_name": "studiofork-audio-8", "database_id": "<YOUR_DB_AUDIO_8_ID>", "migrations_dir": "migrations_shard" }
