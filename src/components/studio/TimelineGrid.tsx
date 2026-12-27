@@ -282,7 +282,7 @@ export function TimelineGrid({
   const [editingTrackId, setEditingTrackId] = useState<string | null>(null)
   const [editingTrackName, setEditingTrackName] = useState('')
   const [colorPickerTrackId, setColorPickerTrackId] = useState<string | null>(null)
-  const [playheadSnapMode, setPlayheadSnapMode] = useState<'smooth' | 'bar'>('smooth')
+  const [playheadSnapMode, setPlayheadSnapMode] = useState<'smooth' | 'beat'>('smooth')
   const renameCancelledRef = useRef(false)
   const [fileDropState, setFileDropState] = useState<{
     readonly targetTrackId: string | null
@@ -407,7 +407,7 @@ export function TimelineGrid({
   }
 
   const getPlayheadSnapGrid = (shiftKey: boolean): number | null =>
-    (playheadSnapMode === 'bar' ? !shiftKey : shiftKey) ? ticksPerBar : null
+    (playheadSnapMode === 'beat' ? !shiftKey : shiftKey) ? ticksPerBeat : null
 
   const abortRulerScrub = () => {
     if (rulerBlurHandlerRef.current) {
@@ -1393,16 +1393,16 @@ export function TimelineGrid({
           <div className={styles.cornerActions}>
             <button
               type="button"
-              className={`${styles.snapToggleBtn} ${playheadSnapMode === 'bar' ? styles.snapToggleBtnActive : ''}`}
+              className={`${styles.snapToggleBtn} ${playheadSnapMode === 'beat' ? styles.snapToggleBtnActive : ''}`}
               onClick={() =>
-                setPlayheadSnapMode((prev) => (prev === 'bar' ? 'smooth' : 'bar'))
+                setPlayheadSnapMode((prev) => (prev === 'beat' ? 'smooth' : 'beat'))
               }
-              aria-pressed={playheadSnapMode === 'bar'}
+              aria-pressed={playheadSnapMode === 'beat'}
               data-testid="playhead-snap-toggle"
-              title="再生位置スナップ: 小節ごと / スムーズ切替"
+              title="再生位置スナップ: 拍ごと / スムーズ切替"
             >
               <Magnet size={13} aria-hidden="true" />
-              <span>{playheadSnapMode === 'bar' ? '小節' : '自由'}</span>
+              <span>{playheadSnapMode === 'beat' ? '拍' : '自由'}</span>
             </button>
             <button
               type="button"
@@ -1447,7 +1447,7 @@ export function TimelineGrid({
           onDoubleClick={handleRulerDoubleClick}
           role="slider"
           aria-label="タイムラインルーラー（クリック・ドラッグでシーク、ダブルクリックで再生）"
-          title="クリック/ドラッグで再生位置を移動（小節スナップ/スムーズ切替可・Shiftで一時反転）"
+          title="クリック/ドラッグで再生位置を移動（拍スナップ/スムーズ切替可・Shiftで一時反転）"
           aria-valuemin={0}
           aria-valuemax={totalTicks}
           tabIndex={0}
