@@ -80,7 +80,7 @@ function AuthModalContent({ onClose }: { readonly onClose: () => void }) {
         <p className={styles.hint}>
           {mode === 'login'
             ? '曲や録音をクラウドに保存して、ほかの端末でも編集できます。'
-            : 'ユーザー名（3〜24 文字の英数字・_・-）とパスワード（8 文字以上）で無料アカウントを作成します。'}
+            : 'ユーザー名（3〜24 文字の英数字・_・-）とパスワード（8 文字以上）で無料アカウントを作成します。パスワードはブラウザやスマホに保存してください（忘れた場合は管理者へ連絡）。'}
         </p>
 
         <label className={styles.field}>
@@ -112,6 +112,12 @@ function AuthModalContent({ onClose }: { readonly onClose: () => void }) {
             required
           />
         </label>
+
+        {mode === 'login' && (
+          <p className={styles.hint}>
+            パスワードを忘れた場合はバンド管理者へ再設定を依頼してください。
+          </p>
+        )}
 
         {error && (
           <p className={styles.errorBox} role="alert">

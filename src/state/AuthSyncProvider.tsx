@@ -39,6 +39,7 @@ import {
 import { useProjects } from './projectsContext.ts'
 
 const PUSH_DEBOUNCE_MS = 1500
+const VISIBILITY_SYNC_COOLDOWN_MS = 30_000
 const PENDING_DELETES_KEY_PREFIX = 'studiofork:v1:pending_deletes'
 const CLOUD_PROJECT_OWNERS_KEY = 'studiofork:v1:cloud_project_owners'
 
@@ -214,6 +215,7 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
   const bandsRef = useRef(bands)
   const syncInFlightRef = useRef(false)
   const pendingPushRef = useRef(false)
+  const lastVisibilitySyncAtRef = useRef(0)
   const pushDirtyProjectsRef = useRef<() => Promise<void>>(async () => {})
   const lastSyncedUpdatedAtRef = useRef<Map<string, number>>(new Map())
   const uploadedAssetIdsRef = useRef<Set<string>>(new Set())
@@ -652,7 +654,7 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
     }
   }, [user, hydrated, syncNow])
 
-  // Auto-sync when returning online
+  // Auto-sync when returning online or when tab becomes visible
   useEffect(() => {
     const onOnline = () => {
       if (userRef.current) {
@@ -664,11 +666,32 @@ export function AuthSyncProvider({ children }: AuthSyncProviderProps) {
         setSyncStatus('offline')
       }
     }
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') {
+        return
+      }
+      if (
+        !userRef.current ||
+        !isBrowserOnline() ||
+        syncInFlightRef.current ||
+        Object.keys(conflictRef.current).length > 0
+      ) {
+        return
+      }
+      const now = Date.now()
+      if (now - lastVisibilitySyncAtRef.current < VISIBILITY_SYNC_COOLDOWN_MS) {
+        return
+      }
+      lastVisibilitySyncAtRef.current = now
+      void syncNow()
+    }
     window.addEventListener('online', onOnline)
     window.addEventListener('offline', onOffline)
+    document.addEventListener('visibilitychange', onVisibilityChange)
     return () => {
       window.removeEventListener('online', onOnline)
       window.removeEventListener('offline', onOffline)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
     }
   }, [syncNow])
 

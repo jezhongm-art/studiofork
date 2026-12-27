@@ -34,7 +34,7 @@
     // 2. `npx wrangler d1 execute studiofork-audio-N --remote --file=migrations_shard/0001_shard_chunks.sql`
     // 3. 該当ブロックのコメントを解除し database_id を記入して `npm run deploy`
     // -----------------------------------------------------------------------
-    // ,{ "binding": "DB_AUDIO_2", "database_name": "studiofork-audio-2", "database_id": "<YOUR_DB_AUDIO_2_ID>", "migrations_dir": "migrations_shard" }
+    ,{ "binding": "DB_AUDIO_2", "database_name": "studiofork-audio-2", "database_id": "132a4f29-36df-4509-bd44-5e799eb9564e", "migrations_dir": "migrations_shard" }
     // ,{ "binding": "DB_AUDIO_3", "database_name": "studiofork-audio-3", "database_id": "<YOUR_DB_AUDIO_3_ID>", "migrations_dir": "migrations_shard" }
     // ,{ "binding": "DB_AUDIO_4", "database_name": "studiofork-audio-4", "database_id": "<YOUR_DB_AUDIO_4_ID>", "migrations_dir": "migrations_shard" }
     // ,{ "binding": "DB_AUDIO_5", "database_name": "studiofork-audio-5", "database_id": "<YOUR_DB_AUDIO_5_ID>", "migrations_dir": "migrations_shard" }

@@ -319,6 +319,9 @@ export function CollabForkTab() {
           </p>
         ) : (
           <>
+            <p className={styles.bodyText}>
+              複数人で同時に編集するときは『Git』タブで自分のブランチを作って作業し、PRでマージすると上書き競合を防げます。
+            </p>
             {isOwner && (
               <div className={styles.inviteControls}>
                 <button
