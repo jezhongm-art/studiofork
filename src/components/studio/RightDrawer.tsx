@@ -30,13 +30,14 @@ const GitWorkflowTab = lazy(() =>
 interface DrawerTabDefinition {
   readonly id: DrawerTab
   readonly label: string
+  readonly title?: string
   readonly icon: ComponentType<{ readonly size?: number; readonly 'aria-hidden'?: boolean }>
 }
 
 const DRAWER_TABS: readonly DrawerTabDefinition[] = [
   { id: 'loops', label: 'ループ', icon: AudioLines },
   { id: 'collab', label: '共同制作', icon: GitFork },
-  { id: 'git', label: 'Git', icon: GitBranch },
+  { id: 'git', label: '履歴・提案', title: 'バージョン管理（Git）', icon: GitBranch },
 ]
 
 const MOBILE_SHEET_CLOSE_THRESHOLD_DVH = 22
@@ -303,7 +304,7 @@ export function RightDrawer({
               className={styles.railBtn}
               onClick={() => setActiveDrawerTab(tab.id)}
               aria-label={`${tab.label} ドロワーを開く`}
-              title={tab.label}
+              title={tab.title ?? tab.label}
             >
               <Icon size={18} aria-hidden={true} />
               <span>{tab.label}</span>
@@ -328,6 +329,7 @@ export function RightDrawer({
                   aria-selected={selected}
                   aria-controls={`drawer-panel-${tab.id}`}
                   className={`${styles.tabBtn} ${selected ? styles.tabBtnActive : ''}`}
+                  title={tab.title}
                   onClick={() => setActiveDrawerTab(tab.id)}
                 >
                   <Icon size={14} aria-hidden={true} />
@@ -374,7 +376,7 @@ export function RightDrawer({
             {ui.activeDrawerTab === 'git' && (
               <Suspense
                 fallback={
-                  <div className={styles.loadingFallback}>Git パネルを読み込んでいます…</div>
+                  <div className={styles.loadingFallback}>履歴・提案パネルを読み込んでいます…</div>
                 }
               >
                 <GitWorkflowTab

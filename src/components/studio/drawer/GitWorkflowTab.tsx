@@ -7,19 +7,32 @@ import {
   GitCommitHorizontal,
   GitMerge,
   GitPullRequest,
+  Headphones,
   History,
   Loader2,
   LogIn,
   MessageSquare,
+  Pause,
+  Play,
   Plus,
   RefreshCw,
   RotateCcw,
+  Square,
   Trash2,
   UploadCloud,
   XCircle,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+} from 'react'
 import { useNavigate } from 'react-router-dom'
+import { usePrAbPreview } from '../../../audio/usePrAbPreview.ts'
 import {
   CloudApiError,
   closeSongPr,
@@ -89,11 +102,11 @@ function verdictLabel(verdict: SongPrVerdict): string {
 function prStatusLabel(status: 'open' | 'merged' | 'closed'): string {
   switch (status) {
     case 'merged':
-      return 'Merged'
+      return '採用済み'
     case 'closed':
-      return 'Closed'
+      return '見送り'
     default:
-      return 'Open'
+      return '確認中'
   }
 }
 
@@ -108,7 +121,7 @@ export function GitWorkflowTab({
 }: GitWorkflowTabProps = {}) {
   const navigate = useNavigate()
   const { projects, isReadOnly, flushNow } = useProjects()
-  const { project, setNotice } = useStudioSession()
+  const { project, transport, setNotice } = useStudioSession()
   const { user, openAuthModal, syncNow, enableProjectCloudSync } = useAuthSync()
 
   const repoId = project.gitRepoId ?? project.id
@@ -158,6 +171,52 @@ export function GitWorkflowTab({
   const [confirmClosePr, setConfirmClosePr] = useState(false)
   const [closePrBusy, setClosePrBusy] = useState(false)
 
+  const handleBeforeAbPlay = useCallback(() => {
+    const snap = transport.getSnapshot()
+    if (snap.isPlaying && !snap.isRecording) {
+      transport.pause()
+    }
+  }, [transport])
+
+  const abPreview = usePrAbPreview({
+    prId: selectedPrId,
+    baseSnapshot: prDetail?.baseProject ?? null,
+    headSnapshot: prDetail?.headProject ?? null,
+    onBeforePlay: handleBeforeAbPlay,
+  })
+  const { stop: stopAbPreview } = abPreview
+
+  useEffect(() => {
+    if (subTab !== 'detail') {
+      stopAbPreview()
+    }
+  }, [subTab, stopAbPreview])
+
+  const handleSeekTrackClick = (event: MouseEvent<HTMLDivElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect()
+    if (rect.width <= 0) return
+    const ratio = (event.clientX - rect.left) / rect.width
+    abPreview.seekByRatio(ratio)
+  }
+
+  const handleSeekTrackKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const widthText = abPreview.progressBarRef.current?.style.width ?? '0%'
+    const currentRatio = (Number.parseFloat(widthText) || 0) / 100
+    if (event.key === 'ArrowRight') {
+      event.preventDefault()
+      abPreview.seekByRatio(currentRatio + 0.05)
+    } else if (event.key === 'ArrowLeft') {
+      event.preventDefault()
+      abPreview.seekByRatio(currentRatio - 0.05)
+    } else if (event.key === 'Home') {
+      event.preventDefault()
+      abPreview.seekByRatio(0)
+    } else if (event.key === 'End') {
+      event.preventDefault()
+      abPreview.seekByRatio(1)
+    }
+  }
+
   const loadOverview = useCallback(
     async (allowSyncRetry = false) => {
       if (!canUseGit) {
@@ -182,7 +241,7 @@ export function GitWorkflowTab({
             setErrorMsg(
               retryError instanceof Error
                 ? retryError.message
-                : 'Git 情報の読み込みに失敗しました。',
+                : '履歴・提案データの読み込みに失敗しました。',
             )
             return
           }
@@ -190,7 +249,7 @@ export function GitWorkflowTab({
         setErrorMsg(
           error instanceof Error
             ? error.message
-            : 'Git 情報の読み込みに失敗しました。',
+            : '履歴・提案データの読み込みに失敗しました。',
         )
       } finally {
         setLoading(false)
@@ -225,7 +284,7 @@ export function GitWorkflowTab({
         )
       } catch (error) {
         setErrorMsg(
-          error instanceof Error ? error.message : 'PR 詳細の読み込みに失敗しました。',
+          error instanceof Error ? error.message : '提案詳細の読み込みに失敗しました。',
         )
       } finally {
         setPrDetailLoading(false)
@@ -269,7 +328,7 @@ export function GitWorkflowTab({
       setErrorMsg(res.error ?? 'クラウド同期の有効化に失敗しました。')
       return
     }
-    setNotice('クラウド同期を ON にしました。Git ワークフローを利用できます。')
+    setNotice('クラウド同期を ON にしました。アレンジ分岐・履歴・採用提案を利用できます。')
   }
 
   const handleCheckoutBranch = async (branchName: string, workingProjectId: string | null) => {
@@ -284,7 +343,7 @@ export function GitWorkflowTab({
       }
       navigate(`/studio/${workingProjectId}?drawer=git`)
     } catch (error) {
-      setErrorMsg(error instanceof Error ? error.message : 'ブランチ切替に失敗しました。')
+      setErrorMsg(error instanceof Error ? error.message : 'アレンジの切替に失敗しました。')
     } finally {
       setCheckoutBusy(null)
     }
@@ -309,10 +368,10 @@ export function GitWorkflowTab({
       })
       await syncNow()
       setNewBranchName('')
-      setNotice(`ブランチ「${created.branch.name}」を作成し切り替えました。`)
+      setNotice(`アレンジ「${created.branch.name}」を作成し切り替えました。`)
       navigate(`/studio/${created.workingProjectId}?drawer=git`)
     } catch (error) {
-      setErrorMsg(error instanceof Error ? error.message : 'ブランチの作成に失敗しました。')
+      setErrorMsg(error instanceof Error ? error.message : 'アレンジの作成に失敗しました。')
     } finally {
       setBranchBusy(false)
     }
@@ -326,7 +385,7 @@ export function GitWorkflowTab({
       await deleteSongBranch(repoId, branchName)
       setConfirmDeleteBranch(null)
       await syncNow()
-      setNotice(`ブランチ「${branchName}」を削除しました。`)
+      setNotice(`アレンジ「${branchName}」を削除しました。`)
       if (branchName === currentBranch) {
         const defaultBranch = overview?.branches.find((b) => b.isDefault)
         const targetId = defaultBranch?.workingProjectId ?? repoId
@@ -335,7 +394,7 @@ export function GitWorkflowTab({
       }
       await loadOverview()
     } catch (error) {
-      setErrorMsg(error instanceof Error ? error.message : 'ブランチの削除に失敗しました。')
+      setErrorMsg(error instanceof Error ? error.message : 'アレンジの削除に失敗しました。')
     } finally {
       setDeletingBranch(null)
     }
@@ -359,10 +418,10 @@ export function GitWorkflowTab({
         message: valid.value,
       })
       setCommitMessage('')
-      setNotice(`コミットを保存しました: ${valid.value}`)
+      setNotice(`履歴に記録を保存しました: ${valid.value}`)
       await loadOverview()
     } catch (error) {
-      setErrorMsg(error instanceof Error ? error.message : 'コミットの保存に失敗しました。')
+      setErrorMsg(error instanceof Error ? error.message : '履歴の保存に失敗しました。')
     } finally {
       setCommitBusy(false)
     }
@@ -379,10 +438,10 @@ export function GitWorkflowTab({
       })
       await syncNow()
       setConfirmRevertId(null)
-      setNotice(`履歴へ復元しました（${res.commit.message}）`)
+      setNotice(`この時点の音源へ戻しました（${res.commit.message}）`)
       await loadOverview()
     } catch (error) {
-      setErrorMsg(error instanceof Error ? error.message : '履歴の復元に失敗しました。')
+      setErrorMsg(error instanceof Error ? error.message : '過去の履歴への復元に失敗しました。')
     } finally {
       setRevertingId(null)
     }
@@ -414,11 +473,11 @@ export function GitWorkflowTab({
       })
       setPrTitle('')
       setPrDescription('')
-      setNotice(`PR #${created.pullRequest.prNumber} を作成しました。`)
+      setNotice(`取り込み提案 #${created.pullRequest.prNumber} を作成しました。`)
       await loadOverview()
       await openPrDetail(created.pullRequest.id)
     } catch (error) {
-      setErrorMsg(error instanceof Error ? error.message : 'PR の作成に失敗しました。')
+      setErrorMsg(error instanceof Error ? error.message : '取り込み提案の作成に失敗しました。')
     } finally {
       setPrCreateBusy(false)
     }
@@ -470,7 +529,7 @@ export function GitWorkflowTab({
       })
       await syncNow()
       setConfirmMerge(false)
-      setNotice(`PR #${res.pullRequest.prNumber} をマージしました。`)
+      setNotice(`提案 #${res.pullRequest.prNumber} を本編に採用しました。`)
       await Promise.all([openPrDetail(selectedPrId), loadOverview()])
     } catch (error) {
       setConfirmMerge(false)
@@ -480,7 +539,7 @@ export function GitWorkflowTab({
         )
         await Promise.all([openPrDetail(selectedPrId), loadOverview()])
       } else {
-        setErrorMsg(error instanceof Error ? error.message : 'マージに失敗しました。')
+        setErrorMsg(error instanceof Error ? error.message : '本編への採用に失敗しました。')
       }
     } finally {
       setMergeBusy(false)
@@ -494,10 +553,10 @@ export function GitWorkflowTab({
     try {
       const closed = await closeSongPr(repoId, selectedPrId)
       setConfirmClosePr(false)
-      setNotice(`PR #${closed.prNumber} をクローズしました。`)
+      setNotice(`提案 #${closed.prNumber} を見送りにしました。`)
       await Promise.all([openPrDetail(selectedPrId), loadOverview()])
     } catch (error) {
-      setErrorMsg(error instanceof Error ? error.message : 'PR のクローズに失敗しました。')
+      setErrorMsg(error instanceof Error ? error.message : '見送り処理に失敗しました。')
     } finally {
       setClosePrBusy(false)
     }
@@ -509,10 +568,10 @@ export function GitWorkflowTab({
         <section className={styles.section}>
           <div className={styles.sectionHeader}>
             <GitBranch size={15} aria-hidden="true" className={styles.icon} />
-            <h3 className={styles.sectionTitle}>Git ブランチ・履歴・PR</h3>
+            <h3 className={styles.sectionTitle}>アレンジ分岐・履歴・採用提案</h3>
           </div>
           <p className={styles.bodyText}>
-            ログインすると、楽曲のブランチ分岐・コミット履歴の復元・トラック単位のチェリーピックマージ（PR）が使えます。
+            ログインすると、別アレンジの作成・過去の保存履歴への復元・聴き比べしながらトラック単位で本編へ採用する機能が使えます。
           </p>
           <button
             type="button"
@@ -521,7 +580,7 @@ export function GitWorkflowTab({
             data-testid="git-login-btn"
           >
             <LogIn size={15} aria-hidden="true" />
-            <span>ログインして Git を使う</span>
+            <span>ログインして履歴・提案を使う</span>
           </button>
         </section>
       </div>
@@ -537,7 +596,7 @@ export function GitWorkflowTab({
             <h3 className={styles.sectionTitle}>スターターデモ曲</h3>
           </div>
           <p className={styles.bodyText}>
-            スターターデモは Git 管理の対象外です。「共同制作」タブの「このプロジェクトを Fork」で複製するとブランチや PR を利用できます。
+            スターターデモは履歴・提案機能の対象外です。「共同制作」タブの「このプロジェクトを Fork」で複製すると、アレンジ分岐や採用提案を利用できます。
           </p>
         </section>
       </div>
@@ -553,7 +612,7 @@ export function GitWorkflowTab({
             <h3 className={styles.sectionTitle}>ローカル専用の曲</h3>
           </div>
           <p className={styles.bodyText}>
-            現在この曲はローカル専用モードです。クラウド同期を ON にするとブランチ・コミット・PR ワークフローが有効になります。
+            現在この曲はローカル専用モードです。クラウド同期を ON にすると、アレンジ分岐・保存履歴・本編への採用提案が有効になります。
           </p>
           <button
             type="button"
@@ -585,7 +644,7 @@ export function GitWorkflowTab({
   return (
     <div className={styles.panel} data-testid="git-tab-panel">
       <div className={styles.topBar}>
-        <div className={styles.branchCurrentPill} title={`現在のブランチ: ${currentBranch}`}>
+        <div className={styles.branchCurrentPill} title={`現在のアレンジ: ${currentBranch}`}>
           <GitBranch size={13} aria-hidden="true" />
           <span className={styles.branchCurrentText}>{currentBranch}</span>
         </div>
@@ -599,7 +658,7 @@ export function GitWorkflowTab({
             }
           }}
           disabled={loading}
-          aria-label="Git 情報を再読み込み"
+          aria-label="履歴・提案を再読み込み"
         >
           <RefreshCw
             size={13}
@@ -610,7 +669,7 @@ export function GitWorkflowTab({
         </button>
       </div>
 
-      <div className={styles.subTabs} role="tablist" aria-label="Git 機能切替">
+      <div className={styles.subTabs} role="tablist" aria-label="履歴・提案機能切替">
         <button
           type="button"
           role="tab"
@@ -620,7 +679,7 @@ export function GitWorkflowTab({
           data-testid="git-subtab-branches"
         >
           <History size={13} aria-hidden="true" />
-          <span>ブランチ・履歴</span>
+          <span>アレンジ・履歴</span>
         </button>
         <button
           type="button"
@@ -631,7 +690,7 @@ export function GitWorkflowTab({
           data-testid="git-subtab-prs"
         >
           <GitPullRequest size={13} aria-hidden="true" />
-          <span>PR</span>
+          <span>採用提案</span>
           {openPrCount > 0 && (
             <span className={`${styles.countBadge} tabular-nums`}>{openPrCount}</span>
           )}
@@ -646,7 +705,7 @@ export function GitWorkflowTab({
             data-testid="git-subtab-detail"
           >
             <GitMerge size={13} aria-hidden="true" />
-            <span>PR詳細</span>
+            <span>提案詳細</span>
           </button>
         )}
       </div>
@@ -660,11 +719,11 @@ export function GitWorkflowTab({
 
       {subTab === 'branches' && (
         <>
-          <section className={styles.section} aria-label="ブランチ一覧と新規作成">
+          <section className={styles.section} aria-label="アレンジ一覧と新規作成">
             <div className={styles.sectionHeader}>
               <GitBranch size={14} aria-hidden="true" className={styles.icon} />
               <h3 className={styles.sectionTitle}>
-                ブランチ（{overview?.branches.length ?? 0}）
+                アレンジ（別案）（{overview?.branches.length ?? 0}）
               </h3>
             </div>
 
@@ -693,13 +752,13 @@ export function GitWorkflowTab({
                           }
                           title={
                             isCurrent
-                              ? '現在作業中のブランチ'
-                              : `${b.name} へ切り替え (Checkout)`
+                              ? '現在作業中のアレンジ'
+                              : `${b.name} へ切り替え`
                           }
                           data-testid={`git-branch-item-${b.name}`}
                         >
                           <span className={styles.branchName}>{b.name}</span>
-                          {b.isDefault && <span className={styles.defaultTag}>既定</span>}
+                          {b.isDefault && <span className={styles.defaultTag}>本編</span>}
                           {isCurrent && <span className={styles.currentTag}>現在</span>}
                         </button>
 
@@ -710,7 +769,7 @@ export function GitWorkflowTab({
                             onClick={() =>
                               setConfirmDeleteBranch(isConfirming ? null : b.name)
                             }
-                            aria-label={`ブランチ ${b.name} を削除`}
+                            aria-label={`アレンジ ${b.name} を削除`}
                             data-testid={`git-branch-delete-btn-${b.name}`}
                           >
                             <Trash2 size={13} aria-hidden="true" />
@@ -722,10 +781,10 @@ export function GitWorkflowTab({
                         <div
                           className={styles.inlineConfirm}
                           role="alertdialog"
-                          aria-label={`ブランチ ${b.name} の削除確認`}
+                          aria-label={`アレンジ ${b.name} の削除確認`}
                         >
                           <span className={styles.confirmLabel}>
-                            「{b.name}」を削除しますか？
+                            アレンジ「{b.name}」を削除しますか？
                           </span>
                           <div className={styles.confirmBtns}>
                             <button
@@ -754,7 +813,7 @@ export function GitWorkflowTab({
               </ul>
             ) : (
               <p className={styles.mutedText}>
-                {loading ? '読み込み中…' : 'ブランチ情報を取得しています。'}
+                {loading ? '読み込み中…' : 'アレンジ情報を取得しています。'}
               </p>
             )}
 
@@ -767,9 +826,9 @@ export function GitWorkflowTab({
                 value={newBranchName}
                 maxLength={MAX_BRANCH_NAME_LENGTH}
                 onChange={(e) => setNewBranchName(e.target.value)}
-                placeholder="例: feat/guitar-solo"
+                placeholder="例: chorus-guitar-v2"
                 className={styles.textInput}
-                aria-label="新規ブランチ名"
+                aria-label="新しいアレンジ名"
                 disabled={branchBusy || isReadOnly}
                 data-testid="git-new-branch-input"
               />
@@ -789,10 +848,10 @@ export function GitWorkflowTab({
             </form>
           </section>
 
-          <section className={styles.section} aria-label="コミット保存">
+          <section className={styles.section} aria-label="履歴に記録">
             <div className={styles.sectionHeader}>
               <GitCommitHorizontal size={14} aria-hidden="true" className={styles.icon} />
-              <h3 className={styles.sectionTitle}>変更をコミット保存</h3>
+              <h3 className={styles.sectionTitle}>今の状態を履歴に記録</h3>
             </div>
             <form
               className={styles.stackForm}
@@ -805,7 +864,7 @@ export function GitWorkflowTab({
                 onChange={(e) => setCommitMessage(e.target.value)}
                 placeholder="例: リードギターのソロテイクを追加"
                 className={styles.textInput}
-                aria-label="コミットメッセージ"
+                aria-label="記録メモ"
                 disabled={commitBusy || isReadOnly}
                 data-testid="git-commit-msg-input"
               />
@@ -820,16 +879,16 @@ export function GitWorkflowTab({
                 ) : (
                   <Check size={14} aria-hidden="true" />
                 )}
-                <span>{commitBusy ? '同期して保存中…' : `${currentBranch} にコミット`}</span>
+                <span>{commitBusy ? '同期して保存中…' : `${currentBranch} に記録を保存`}</span>
               </button>
             </form>
           </section>
 
-          <section className={styles.section} aria-label="コミット履歴">
+          <section className={styles.section} aria-label="保存履歴">
             <div className={styles.sectionHeader}>
               <History size={14} aria-hidden="true" className={styles.icon} />
               <h3 className={styles.sectionTitle}>
-                コミット履歴（{overview?.commits.length ?? 0}）
+                保存履歴（{overview?.commits.length ?? 0}）
               </h3>
             </div>
 
@@ -858,7 +917,7 @@ export function GitWorkflowTab({
                             data-testid={`git-revert-btn-${commit.id}`}
                           >
                             <RotateCcw size={12} aria-hidden="true" />
-                            <span>この時点へ戻す</span>
+                            <span>この時点の音源に戻す</span>
                           </button>
                         </div>
                       )}
@@ -867,10 +926,10 @@ export function GitWorkflowTab({
                         <div
                           className={styles.inlineConfirm}
                           role="alertdialog"
-                          aria-label="コミット復元確認"
+                          aria-label="履歴からの復元確認"
                         >
                           <span className={styles.confirmLabel}>
-                            「{currentBranch}」をこの時点へ非破壊リバートしますか？
+                            「{currentBranch}」をこの時点の音源に戻しますか？（履歴は残ります）
                           </span>
                           <div className={styles.confirmBtns}>
                             <button
@@ -887,7 +946,7 @@ export function GitWorkflowTab({
                               onClick={() => void handleRevertCommit(commit.id)}
                               disabled={revertingId !== null}
                             >
-                              {revertingId === commit.id ? '復元中…' : '復元する'}
+                              {revertingId === commit.id ? '復元中…' : '戻す'}
                             </button>
                           </div>
                         </div>
@@ -897,7 +956,7 @@ export function GitWorkflowTab({
                 })}
               </ul>
             ) : (
-              <p className={styles.mutedText}>まだコミット履歴がありません。</p>
+              <p className={styles.mutedText}>まだ保存履歴がありません。</p>
             )}
           </section>
         </>
@@ -906,11 +965,11 @@ export function GitWorkflowTab({
       {subTab === 'prs' && (
         <>
           {!isDefaultBranch && (
-            <section className={styles.section} aria-label="新規プルリクエスト作成">
+            <section className={styles.section} aria-label="本編へ取り込む提案を作成">
               <div className={styles.sectionHeader}>
                 <GitPullRequest size={14} aria-hidden="true" className={styles.icon} />
                 <h3 className={styles.sectionTitle}>
-                  PR を作成（{currentBranch} → {defaultBranchName}）
+                  本編へ取り込む提案を作成（{currentBranch} → {defaultBranchName}）
                 </h3>
               </div>
               <form
@@ -922,9 +981,9 @@ export function GitWorkflowTab({
                   value={prTitle}
                   maxLength={MAX_PR_TITLE_LENGTH}
                   onChange={(e) => setPrTitle(e.target.value)}
-                  placeholder="PR タイトル（例: ギターソロとサビのハモリを追加）"
+                  placeholder="提案タイトル（例: ギターソロとサビのハモリを追加）"
                   className={styles.textInput}
-                  aria-label="PR タイトル"
+                  aria-label="提案タイトル"
                   disabled={prCreateBusy || isReadOnly}
                   data-testid="git-pr-title-input"
                 />
@@ -935,7 +994,7 @@ export function GitWorkflowTab({
                   placeholder="変更点のメモ（任意）"
                   rows={2}
                   className={styles.textArea}
-                  aria-label="PR 説明"
+                  aria-label="提案の説明"
                   disabled={prCreateBusy || isReadOnly}
                   data-testid="git-pr-desc-input"
                 />
@@ -950,17 +1009,17 @@ export function GitWorkflowTab({
                   ) : (
                     <GitPullRequest size={14} aria-hidden="true" />
                   )}
-                  <span>{prCreateBusy ? '作成中…' : 'プルリクエストを作成'}</span>
+                  <span>{prCreateBusy ? '作成中…' : '取り込み提案を作成'}</span>
                 </button>
               </form>
             </section>
           )}
 
-          <section className={styles.section} aria-label="プルリクエスト一覧">
+          <section className={styles.section} aria-label="取り込み提案一覧">
             <div className={styles.sectionHeader}>
               <GitPullRequest size={14} aria-hidden="true" className={styles.icon} />
               <h3 className={styles.sectionTitle}>
-                プルリクエスト（{overview?.pullRequests.length ?? 0}）
+                取り込み提案（{overview?.pullRequests.length ?? 0}）
               </h3>
             </div>
 
@@ -1006,7 +1065,7 @@ export function GitWorkflowTab({
               </ul>
             ) : (
               <p className={styles.mutedText}>
-                まだプルリクエストはありません。作業ブランチを作成すると {defaultBranchName} 向けに PR を提案できます。
+                まだ取り込み提案はありません。別アレンジを作成すると {defaultBranchName}（本編）へ取り込みを提案できます。
               </p>
             )}
           </section>
@@ -1018,19 +1077,22 @@ export function GitWorkflowTab({
           <button
             type="button"
             className={styles.backToPrListBtn}
-            onClick={() => setSubTab('prs')}
+            onClick={() => {
+              abPreview.stop()
+              setSubTab('prs')
+            }}
           >
             <ArrowLeft size={13} aria-hidden="true" />
-            <span>PR 一覧へ戻る</span>
+            <span>提案一覧へ戻る</span>
           </button>
 
           {prDetailLoading || !prDetail ? (
             <div className={styles.section}>
-              <p className={styles.mutedText}>PR 詳細を読み込んでいます…</p>
+              <p className={styles.mutedText}>提案の詳細を読み込んでいます…</p>
             </div>
           ) : (
             <>
-              <section className={styles.section} aria-label="PR 概要">
+              <section className={styles.section} aria-label="提案の概要">
                 <div className={styles.prRowTop}>
                   <span className={`${styles.prNumber} tabular-nums`}>
                     #{prDetail.pullRequest.prNumber}
@@ -1057,10 +1119,120 @@ export function GitWorkflowTab({
                 )}
               </section>
 
-              <section className={styles.section} aria-label="音楽 Diff">
+              <section
+                className={styles.section}
+                aria-label="A/B 聴き比べ"
+                data-testid="pr-ab-preview"
+              >
+                <div className={styles.sectionHeader}>
+                  <Headphones size={14} aria-hidden="true" className={styles.icon} />
+                  <h3 className={styles.sectionTitle}>A/B 聴き比べ</h3>
+                </div>
+
+                {abPreview.canPlayBase || abPreview.canPlayHead ? (
+                  <>
+                    <div className={styles.abBtnGrid}>
+                      <button
+                        type="button"
+                        className={`${styles.abBtn} ${
+                          abPreview.activeSide === 'base' ? styles.abBtnActive : ''
+                        }`}
+                        onClick={() => abPreview.playOrSwitch('base')}
+                        disabled={!abPreview.canPlayBase || abPreview.loadingSide === 'base'}
+                        aria-pressed={abPreview.activeSide === 'base'}
+                        title={`A: 現在の本編 (${prDetail.pullRequest.targetBranch})`}
+                        data-testid="pr-ab-play-base"
+                      >
+                        {abPreview.loadingSide === 'base' ? (
+                          <Loader2 size={14} aria-hidden="true" className={styles.spinIcon} />
+                        ) : abPreview.activeSide === 'base' ? (
+                          <Pause size={14} aria-hidden="true" />
+                        ) : (
+                          <Play size={14} aria-hidden="true" />
+                        )}
+                        <span className={styles.abBtnLabel}>
+                          A: 現在の本編 ({prDetail.pullRequest.targetBranch})
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        className={`${styles.abBtn} ${
+                          abPreview.activeSide === 'head' ? styles.abBtnActive : ''
+                        }`}
+                        onClick={() => abPreview.playOrSwitch('head')}
+                        disabled={!abPreview.canPlayHead || abPreview.loadingSide === 'head'}
+                        aria-pressed={abPreview.activeSide === 'head'}
+                        title={`B: 提案アレンジ (${prDetail.pullRequest.sourceBranch})`}
+                        data-testid="pr-ab-play-head"
+                      >
+                        {abPreview.loadingSide === 'head' ? (
+                          <Loader2 size={14} aria-hidden="true" className={styles.spinIcon} />
+                        ) : abPreview.activeSide === 'head' ? (
+                          <Pause size={14} aria-hidden="true" />
+                        ) : (
+                          <Play size={14} aria-hidden="true" />
+                        )}
+                        <span className={styles.abBtnLabel}>
+                          B: 提案アレンジ ({prDetail.pullRequest.sourceBranch})
+                        </span>
+                      </button>
+                    </div>
+
+                    <div className={styles.abTransportRow}>
+                      <div
+                        role="slider"
+                        tabIndex={0}
+                        aria-label="聴き比べ再生位置"
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={0}
+                        aria-valuetext="クリックまたは左右キーで再生位置を移動"
+                        className={styles.abSeekTrack}
+                        onClick={handleSeekTrackClick}
+                        onKeyDown={handleSeekTrackKeyDown}
+                        data-testid="pr-ab-seek-bar"
+                      >
+                        <div className={styles.abSeekRail}>
+                          <div
+                            ref={abPreview.progressBarRef}
+                            className={styles.abSeekFill}
+                          />
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className={styles.abStopBtn}
+                        onClick={abPreview.stop}
+                        disabled={abPreview.activeSide === null && abPreview.loadingSide === null}
+                        aria-label="聴き比べ再生を停止"
+                        title="停止"
+                        data-testid="pr-ab-stop"
+                      >
+                        <Square size={12} aria-hidden="true" />
+                      </button>
+                    </div>
+
+                    <p className={styles.abHint}>
+                      再生中に A / B を押すと、同じ位置から瞬時に聴き比べできます。
+                    </p>
+                    {abPreview.error && (
+                      <p className={styles.errorText} role="alert">
+                        {abPreview.error}
+                      </p>
+                    )}
+                  </>
+                ) : (
+                  <p className={styles.mutedText}>
+                    この提案の聴き比べ用データはまだ利用できません。
+                  </p>
+                )}
+              </section>
+
+              <section className={styles.section} aria-label="変更内容（差分）">
                 <div className={styles.sectionHeader}>
                   <GitMerge size={14} aria-hidden="true" className={styles.icon} />
-                  <h3 className={styles.sectionTitle}>変更差分（音楽 Diff）</h3>
+                  <h3 className={styles.sectionTitle}>変更内容（差分）</h3>
                 </div>
 
                 <div className={styles.diffMetaList}>
@@ -1224,13 +1396,13 @@ export function GitWorkflowTab({
               </section>
 
               {prDetail.pullRequest.status === 'open' && !isReadOnly && (
-                <section className={styles.section} aria-label="マージ操作">
+                <section className={styles.section} aria-label="本編への採用">
                   <div className={styles.sectionHeader}>
                     <GitMerge size={14} aria-hidden="true" className={styles.icon} />
-                    <h3 className={styles.sectionTitle}>マージ</h3>
+                    <h3 className={styles.sectionTitle}>本編への採用</h3>
                   </div>
 
-                  <div className={styles.mergeModeGroup} role="radiogroup" aria-label="マージ方式">
+                  <div className={styles.mergeModeGroup} role="radiogroup" aria-label="採用方式">
                     <label className={styles.radioRow}>
                       <input
                         type="radio"
@@ -1239,7 +1411,7 @@ export function GitWorkflowTab({
                         onChange={() => setMergeMode('cherry-pick')}
                         data-testid="git-merge-mode-cherry-pick"
                       />
-                      <span>選択トラックだけマージ（チェリーピック）</span>
+                      <span>欲しいトラックだけ選んで採用</span>
                     </label>
                     <label className={styles.radioRow}>
                       <input
@@ -1249,7 +1421,7 @@ export function GitWorkflowTab({
                         onChange={() => setMergeMode('full')}
                         data-testid="git-merge-mode-full"
                       />
-                      <span>ブランチ全体をマージ</span>
+                      <span>このアレンジをまるごと採用</span>
                     </label>
                   </div>
 
@@ -1301,9 +1473,7 @@ export function GitWorkflowTab({
                         data-testid="git-pr-merge-btn"
                       >
                         <GitMerge size={14} aria-hidden="true" />
-                        <span>
-                          {prDetail.pullRequest.targetBranch} へマージ
-                        </span>
+                        <span>本編に採用する</span>
                       </button>
                       <button
                         type="button"
@@ -1313,19 +1483,19 @@ export function GitWorkflowTab({
                         data-testid="git-pr-close-btn"
                       >
                         <XCircle size={14} aria-hidden="true" />
-                        <span>Close</span>
+                        <span>見送る</span>
                       </button>
                     </div>
                   ) : (
                     <div
                       className={styles.inlineConfirm}
                       role="alertdialog"
-                      aria-label="PR マージ実行確認"
+                      aria-label="本編への採用確認"
                     >
                       <span className={styles.confirmLabel}>
                         {mergeMode === 'cherry-pick'
-                          ? `選択した ${selectedTrackIds.length} トラックを ${prDetail.pullRequest.targetBranch} へマージしますか？`
-                          : `${prDetail.pullRequest.sourceBranch} 全体を ${prDetail.pullRequest.targetBranch} へマージしますか？`}
+                          ? `選択した ${selectedTrackIds.length} トラックを ${prDetail.pullRequest.targetBranch}（本編）に採用しますか？`
+                          : `${prDetail.pullRequest.sourceBranch} 全体を ${prDetail.pullRequest.targetBranch}（本編）に採用しますか？`}
                       </span>
                       <div className={styles.confirmBtns}>
                         <button
@@ -1343,7 +1513,7 @@ export function GitWorkflowTab({
                           disabled={mergeBusy}
                           data-testid="git-pr-merge-confirm-btn"
                         >
-                          {mergeBusy ? 'マージ中…' : 'マージを実行'}
+                          {mergeBusy ? '採用中…' : '本編に採用する'}
                         </button>
                       </div>
                     </div>
@@ -1353,10 +1523,10 @@ export function GitWorkflowTab({
                     <div
                       className={styles.inlineConfirm}
                       role="alertdialog"
-                      aria-label="PR クローズ確認"
+                      aria-label="提案の見送り確認"
                     >
                       <span className={styles.confirmLabel}>
-                        マージせずに PR #{prDetail.pullRequest.prNumber} を閉じますか？
+                        採用せずに提案 #{prDetail.pullRequest.prNumber} を見送りますか？
                       </span>
                       <div className={styles.confirmBtns}>
                         <button
@@ -1373,7 +1543,7 @@ export function GitWorkflowTab({
                           onClick={() => void handleClosePr()}
                           disabled={closePrBusy}
                         >
-                          {closePrBusy ? '処理中…' : 'PR を閉じる'}
+                          {closePrBusy ? '処理中…' : '見送る'}
                         </button>
                       </div>
                     </div>

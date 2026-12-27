@@ -1255,6 +1255,8 @@ export async function handleGetPrDetail(
     baseTracks: baseProject.tracks.map(toDiffTrackEntry),
     headTracks: headProject.tracks.map(toDiffTrackEntry),
     reviews,
+    baseProject,
+    headProject,
   }
 
   return jsonResponse(detail)

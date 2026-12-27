@@ -205,6 +205,8 @@ export interface SongPrDetailResponse {
   readonly baseTracks: readonly SongDiffTrackEntry[]
   readonly headTracks: readonly SongDiffTrackEntry[]
   readonly reviews: readonly SongPrReviewInfo[]
+  readonly baseProject?: SongProjectSnapshot
+  readonly headProject?: SongProjectSnapshot
 }
 
 export function validateBranchName(raw: unknown): SongGitValidationResult {
@@ -532,4 +534,27 @@ export function mergeSongProjects<T extends SongProjectSnapshot>(
     tracks: mergedTracks,
     ...(nextMastering ? { mastering: nextMastering } : {}),
   } as unknown as T
+}
+
+export function clampUnitRatio(ratio: number): number {
+  if (!Number.isFinite(ratio)) return 0
+  return Math.min(1, Math.max(0, ratio))
+}
+
+export function clampAbSwitchTick(currentTick: number, targetTotalTicks: number): number {
+  const safeTotal = Math.max(1, Math.floor(targetTotalTicks))
+  if (!Number.isFinite(currentTick) || currentTick <= 0) return 0
+  const maxTick = Math.max(0, safeTotal - 1)
+  return Math.min(maxTick, Math.round(currentTick))
+}
+
+export function resolveAbSeekTick(ratio: number, totalTicks: number): number {
+  const safeTotal = Math.max(1, Math.floor(totalTicks))
+  return Math.round(clampUnitRatio(ratio) * safeTotal)
+}
+
+export function computeAbProgressPercent(tick: number, totalTicks: number): number {
+  if (!Number.isFinite(tick) || tick <= 0) return 0
+  const safeTotal = Math.max(1, totalTicks)
+  return Math.min(100, Math.max(0, (tick / safeTotal) * 100))
 }

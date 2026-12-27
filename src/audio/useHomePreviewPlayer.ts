@@ -44,7 +44,7 @@ export function computePreviewTotalTicks(project: Project): number {
   return Math.max(project.loop.endTick, maxClipEndTick, 1)
 }
 
-function resolvePreviewLoop(project: Project, totalTicks: number): LoopRange {
+export function resolvePreviewLoop(project: Project, totalTicks: number): LoopRange {
   if (project.loop.enabled && project.loop.endTick > project.loop.startTick) {
     return project.loop
   }

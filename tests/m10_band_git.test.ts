@@ -2,9 +2,13 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { forkProject } from '../src/domain/fork.ts'
 import {
+  clampAbSwitchTick,
+  clampUnitRatio,
+  computeAbProgressPercent,
   computeSongDiff,
   isValidPrVerdict,
   mergeSongProjects,
+  resolveAbSeekTick,
   validateBranchName,
   validateCommitMessage,
   validatePrDescription,
@@ -313,6 +317,12 @@ interface MockGitHandlers {
     repoId: string,
     user: { readonly id: string; readonly username: string },
     request: Request,
+    env: { readonly DB: unknown },
+  ) => Promise<Response>
+  readonly handleGetPrDetail: (
+    repoId: string,
+    prId: string,
+    user: { readonly id: string; readonly username: string },
     env: { readonly DB: unknown },
   ) => Promise<Response>
   readonly handleMergePr: (
@@ -631,4 +641,127 @@ test('M10 handleListBandRepos aggregates multiple repos in at most 4 data querie
   assert.equal(body.repos[1].branchCount, 1)
   assert.equal(body.repos[1].openPrCount, 0)
   assert.equal(body.repos[1].latestCommit, null)
+})
+
+test('M10 handleGetPrDetail includes baseProject and headProject snapshots', async () => {
+  const { handleGetPrDetail } = await loadGitHandlers()
+  const baseProj = makeProject({
+    id: 'repo-main',
+    gitRepoId: 'repo-main',
+    gitBranchName: 'main',
+    bpm: 120,
+  })
+  const headProj = makeProject({
+    id: 'repo-feat',
+    gitRepoId: 'repo-main',
+    gitBranchName: 'chorus-guitar-v2',
+    bpm: 126,
+  })
+
+  const { env } = makeMockEnv((sql, args) => {
+    if (sql.includes('AS my_role')) {
+      return {
+        first: {
+          owner_id: 'u1',
+          owner_username: 'alice',
+          version: 1,
+          updated_at: 2000,
+          my_role: 'owner',
+        },
+      }
+    }
+    if (sql.includes('FROM projects') && sql.includes('deleted_at IS NULL')) {
+      const id = String(args[0])
+      if (id === 'repo-feat') return { first: { payload_json: JSON.stringify(headProj) } }
+      return {
+        first: {
+          id: 'repo-main',
+          owner_id: 'u1',
+          band_id: 'band-1',
+          title: baseProj.title,
+          bpm: baseProj.bpm,
+          updated_at: 2000,
+          version: 1,
+          payload_json: JSON.stringify(baseProj),
+          git_repo_id: 'repo-main',
+          git_branch_name: 'main',
+        },
+      }
+    }
+    if (sql.includes('FROM song_pull_requests pr')) {
+      return {
+        first: {
+          id: 'pr-ab-1',
+          pr_number: 3,
+          repo_project_id: 'repo-main',
+          source_branch: 'chorus-guitar-v2',
+          target_branch: 'main',
+          title: 'サビギター追加',
+          description: 'A/Bテスト用',
+          status: 'open',
+          author_id: 'u1',
+          author_username: 'alice',
+          merged_by: null,
+          merged_by_username: null,
+          merge_commit_id: null,
+          review_count: 0,
+          approve_count: 0,
+          created_at: 1000,
+          updated_at: 1000,
+          merged_at: null,
+        },
+      }
+    }
+    if (sql.includes('FROM song_branches')) {
+      const branchName = String(args[1])
+      return {
+        first: {
+          working_project_id: branchName === 'main' ? 'repo-main' : 'repo-feat',
+          head_commit_id: 'c0',
+        },
+      }
+    }
+    if (sql.includes('FROM song_pr_reviews')) {
+      return { all: [] }
+    }
+    return {}
+  })
+
+  const res = await handleGetPrDetail('repo-main', 'pr-ab-1', { id: 'u1', username: 'alice' }, env)
+  assert.equal(res.status, 200)
+  const payload = (await res.json()) as {
+    pullRequest: { prNumber: number }
+    diff: { bpmChanged: { from: number; to: number } | null }
+    baseProject?: { id: string; bpm: number }
+    headProject?: { id: string; bpm: number }
+  }
+  assert.equal(payload.pullRequest.prNumber, 3)
+  assert.deepEqual(payload.diff.bpmChanged, { from: 120, to: 126 })
+  assert.equal(payload.baseProject?.id, 'repo-main')
+  assert.equal(payload.baseProject?.bpm, 120)
+  assert.equal(payload.headProject?.id, 'repo-feat')
+  assert.equal(payload.headProject?.bpm, 126)
+})
+
+test('PR A/B preview helpers clamp switch ticks, ratios, and progress percentages safely', () => {
+  assert.equal(clampUnitRatio(-0.5), 0)
+  assert.equal(clampUnitRatio(0.42), 0.42)
+  assert.equal(clampUnitRatio(1.8), 1)
+  assert.equal(clampUnitRatio(Number.NaN), 0)
+  assert.equal(clampUnitRatio(Number.POSITIVE_INFINITY), 0)
+
+  assert.equal(clampAbSwitchTick(1920, 7680), 1920)
+  assert.equal(clampAbSwitchTick(9000, 3840), 3839)
+  assert.equal(clampAbSwitchTick(-100, 3840), 0)
+  assert.equal(clampAbSwitchTick(Number.NaN, 3840), 0)
+  assert.equal(clampAbSwitchTick(50, 0), 0)
+
+  assert.equal(resolveAbSeekTick(0.5, 7680), 3840)
+  assert.equal(resolveAbSeekTick(2, 7680), 7680)
+  assert.equal(resolveAbSeekTick(-1, 7680), 0)
+
+  assert.equal(computeAbProgressPercent(1920, 7680), 25)
+  assert.equal(computeAbProgressPercent(9999, 7680), 100)
+  assert.equal(computeAbProgressPercent(-10, 7680), 0)
+  assert.equal(computeAbProgressPercent(Number.NaN, 7680), 0)
 })
