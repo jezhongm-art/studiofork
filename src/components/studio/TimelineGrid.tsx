@@ -1,4 +1,4 @@
-import { Plus } from 'lucide-react'
+import { Magnet, Plus } from 'lucide-react'
 import {
   memo,
   useCallback,
@@ -282,6 +282,7 @@ export function TimelineGrid({
   const [editingTrackId, setEditingTrackId] = useState<string | null>(null)
   const [editingTrackName, setEditingTrackName] = useState('')
   const [colorPickerTrackId, setColorPickerTrackId] = useState<string | null>(null)
+  const [playheadSnapMode, setPlayheadSnapMode] = useState<'smooth' | 'bar'>('smooth')
   const renameCancelledRef = useRef(false)
   const [fileDropState, setFileDropState] = useState<{
     readonly targetTrackId: string | null
@@ -394,16 +395,19 @@ export function TimelineGrid({
     return transport.subscribeFrame(updatePosition)
   }, [transport, ui.pxPerBeat, project.bpm, project.timeSignature, hasTracks])
 
-  const getTickFromClientX = (clientX: number, free: boolean): number => {
+  const getTickFromClientX = (clientX: number, snapGridTicks: number | null): number => {
     const rect = rulerCellRef.current?.getBoundingClientRect()
     if (!rect) {
       return 0
     }
     const offsetX = Math.max(0, Math.min(timelineWidthPx, clientX - rect.left))
     const rawTick = pxToTicks(offsetX, ui.pxPerBeat)
-    const snapped = free ? rawTick : snapTicks(rawTick, TICKS_PER_SIXTEENTH)
+    const snapped = snapGridTicks !== null ? snapTicks(rawTick, snapGridTicks) : rawTick
     return Math.min(totalTicks, Math.max(0, snapped))
   }
+
+  const getPlayheadSnapGrid = (shiftKey: boolean): number | null =>
+    (playheadSnapMode === 'bar' ? !shiftKey : shiftKey) ? ticksPerBar : null
 
   const abortRulerScrub = () => {
     if (rulerBlurHandlerRef.current) {
@@ -455,7 +459,7 @@ export function TimelineGrid({
       transport.pause()
     }
 
-    const nextTick = getTickFromClientX(event.clientX, event.shiftKey)
+    const nextTick = getTickFromClientX(event.clientX, getPlayheadSnapGrid(event.shiftKey))
     lastScrubTickRef.current = nextTick
     seek(nextTick)
   }
@@ -464,7 +468,7 @@ export function TimelineGrid({
     if (!isScrubbingRef.current || scrubPointerIdRef.current !== event.pointerId) {
       return
     }
-    const nextTick = getTickFromClientX(event.clientX, event.shiftKey)
+    const nextTick = getTickFromClientX(event.clientX, getPlayheadSnapGrid(event.shiftKey))
     lastScrubTickRef.current = nextTick
     seek(nextTick)
   }
@@ -484,7 +488,7 @@ export function TimelineGrid({
     scrubPointerIdRef.current = null
     delete event.currentTarget.dataset.scrubbing
 
-    const finalTick = lastScrubTickRef.current ?? getTickFromClientX(event.clientX, event.shiftKey)
+    const finalTick = lastScrubTickRef.current ?? getTickFromClientX(event.clientX, getPlayheadSnapGrid(event.shiftKey))
     lastScrubTickRef.current = null
     seek(finalTick)
 
@@ -498,7 +502,7 @@ export function TimelineGrid({
     if (isInputLocked) {
       return
     }
-    const nextTick = getTickFromClientX(event.clientX, event.shiftKey)
+    const nextTick = getTickFromClientX(event.clientX, getPlayheadSnapGrid(event.shiftKey))
     seek(nextTick)
     if (!transport.getSnapshot().isPlaying) {
       togglePlay()
@@ -1287,7 +1291,7 @@ export function TimelineGrid({
       return
     }
     event.dataTransfer.dropEffect = 'copy'
-    const dropTick = getTickFromClientX(event.clientX, false)
+    const dropTick = getTickFromClientX(event.clientX, TICKS_PER_SIXTEENTH)
     const itemCount = event.dataTransfer.items?.length ?? 0
     const isMultiFile = itemCount > 1
     const targetEl = event.target instanceof HTMLElement ? event.target : null
@@ -1338,7 +1342,7 @@ export function TimelineGrid({
     if (files.length === 0) {
       return
     }
-    const dropTick = getTickFromClientX(event.clientX, false)
+    const dropTick = getTickFromClientX(event.clientX, TICKS_PER_SIXTEENTH)
     const targetEl = event.target instanceof HTMLElement ? event.target : null
     const laneEl = targetEl?.closest<HTMLElement>('[data-drop-track-id]')
     const targetTrackId =
@@ -1386,15 +1390,30 @@ export function TimelineGrid({
         {/* Top-left sticky corner */}
         <div ref={cornerCellRef} className={styles.cornerCell}>
           <span className={styles.trackCount}>{project.tracks.length} トラック</span>
-          <button
-            type="button"
-            className={styles.addTrackBtn}
-            onClick={() => openModal('newTrack')}
-            aria-label="新規トラックを追加"
-          >
-            <Plus size={15} aria-hidden="true" />
-            <span>追加</span>
-          </button>
+          <div className={styles.cornerActions}>
+            <button
+              type="button"
+              className={`${styles.snapToggleBtn} ${playheadSnapMode === 'bar' ? styles.snapToggleBtnActive : ''}`}
+              onClick={() =>
+                setPlayheadSnapMode((prev) => (prev === 'bar' ? 'smooth' : 'bar'))
+              }
+              aria-pressed={playheadSnapMode === 'bar'}
+              data-testid="playhead-snap-toggle"
+              title="再生位置スナップ: 小節ごと / スムーズ切替"
+            >
+              <Magnet size={13} aria-hidden="true" />
+              <span>{playheadSnapMode === 'bar' ? '小節' : '自由'}</span>
+            </button>
+            <button
+              type="button"
+              className={styles.addTrackBtn}
+              onClick={() => openModal('newTrack')}
+              aria-label="新規トラックを追加"
+            >
+              <Plus size={15} aria-hidden="true" />
+              <span>追加</span>
+            </button>
+          </div>
           <div
             role="separator"
             aria-orientation="vertical"
@@ -1428,6 +1447,7 @@ export function TimelineGrid({
           onDoubleClick={handleRulerDoubleClick}
           role="slider"
           aria-label="タイムラインルーラー（クリック・ドラッグでシーク、ダブルクリックで再生）"
+          title="クリック/ドラッグで再生位置を移動（小節スナップ/スムーズ切替可・Shiftで一時反転）"
           aria-valuemin={0}
           aria-valuemax={totalTicks}
           tabIndex={0}

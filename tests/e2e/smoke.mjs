@@ -279,7 +279,22 @@ async function runViewportSuite(browser, baseUrl, cspHeader, profile) {
     await assertNoHorizontalOverflow(page, `${profile.name} after-open-as-is`)
     await collectCspViolations(`${profile.name} /projects->studio`)
 
-    // 3a. Studio Play / Stop
+    // 3a. Playhead snap toggle (smooth <-> bar)
+    const snapToggleBtn = page.getByTestId('playhead-snap-toggle')
+    await snapToggleBtn.waitFor({ state: 'visible', timeout: 5000 })
+    if ((await snapToggleBtn.getAttribute('aria-pressed')) !== 'false') {
+      throw new Error(`${profile.name}: playhead-snap-toggle 初期 aria-pressed が false ではありません`)
+    }
+    await snapToggleBtn.click()
+    if ((await snapToggleBtn.getAttribute('aria-pressed')) !== 'true') {
+      throw new Error(`${profile.name}: playhead-snap-toggle クリック後の aria-pressed が true になりませんでした`)
+    }
+    await snapToggleBtn.click()
+    if ((await snapToggleBtn.getAttribute('aria-pressed')) !== 'false') {
+      throw new Error(`${profile.name}: playhead-snap-toggle 再クリック後の aria-pressed が false になりませんでした`)
+    }
+
+    // 3b. Studio Play / Stop
     const playBtn = page.locator('button[aria-label="再生"]').first()
     await playBtn.waitFor({ state: 'visible', timeout: 5000 })
     await playBtn.click()
