@@ -2,6 +2,7 @@ import {
   AudioWaveform,
   ChevronDown,
   ChevronUp,
+  Copy,
   Drum,
   Headphones,
   Music2,
@@ -51,6 +52,7 @@ export interface TrackHeaderRowProps {
   readonly onToggleColorPicker: (trackId: string) => void
   readonly onSelectTrackColor: (trackId: string, color: string) => void
   readonly onReorderTrack: (trackId: string, direction: 'up' | 'down') => void
+  readonly onDuplicateTrack: (track: Track) => void
   readonly onOpenTrackFx: (trackId: string, category?: FxCategory) => void
   readonly onToggleAutomation: (trackId: string) => void
   readonly onRequestDelete: (trackId: string) => void
@@ -91,6 +93,7 @@ export const TrackHeaderRow = memo(function TrackHeaderRow({
   onToggleColorPicker,
   onSelectTrackColor,
   onReorderTrack,
+  onDuplicateTrack,
   onOpenTrackFx,
   onToggleAutomation,
   onRequestDelete,
@@ -392,6 +395,17 @@ export const TrackHeaderRow = memo(function TrackHeaderRow({
             data-testid={`track-au-btn-${track.id}`}
           >
             Au
+          </button>
+          <button
+            type="button"
+            className={`${styles.fxBadgeBtn} ${styles.duplicateTrackIconBtn}`}
+            disabled={isReadOnly || isInputLocked}
+            onClick={() => onDuplicateTrack(track)}
+            title={`${track.name} を複製（FX・AutoPitch・設定ごとコピー）`}
+            aria-label={`${track.name} トラックを複製`}
+            data-testid={`track-duplicate-btn-${track.id}`}
+          >
+            <Copy size={12} aria-hidden="true" />
           </button>
           <button
             type="button"

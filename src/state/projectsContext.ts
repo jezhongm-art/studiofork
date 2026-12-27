@@ -57,6 +57,9 @@ export interface ProjectsContextValue {
   readonly renameTrack: (projectId: string, trackId: string, name: string) => void
   readonly setTrackColor: (projectId: string, trackId: string, color: string) => void
   readonly reorderTrack: (projectId: string, trackId: string, direction: 'up' | 'down') => void
+  readonly duplicateTrack: (projectId: string, trackId: string) => string | null
+  readonly clearAllSolo: (projectId: string) => void
+  readonly clearAllMute: (projectId: string) => void
   readonly toggleMute: (projectId: string, trackId: string) => void
   readonly toggleSolo: (projectId: string, trackId: string) => void
   readonly toggleArm: (projectId: string, trackId: string) => void

@@ -19,6 +19,7 @@ import {
 import { sanitizeBandId } from './band.ts'
 import { sanitizeFolderName, sanitizeProjectTitle } from './bandFolder.ts'
 import { moveClipToTick, normalizeClipFades, splitClipAtTick } from './clipEdit.ts'
+import { cloneTrack, formatDuplicateTrackName } from './fork.ts'
 import { mergeTrackFxPatch, type TrackFxPatch } from './fx.ts'
 import {
   countProjectMidiNotes,
@@ -364,6 +365,24 @@ export type ProjectAction =
       readonly projectId: string
       readonly trackId: string
       readonly direction: 'up' | 'down'
+      readonly now: number
+    }
+  | {
+      readonly type: 'CLEAR_ALL_SOLO'
+      readonly projectId: string
+      readonly now: number
+    }
+  | {
+      readonly type: 'CLEAR_ALL_MUTE'
+      readonly projectId: string
+      readonly now: number
+    }
+  | {
+      readonly type: 'DUPLICATE_TRACK'
+      readonly projectId: string
+      readonly trackId: string
+      readonly newTrackId?: string
+      readonly idFactory?: () => string
       readonly now: number
     }
 
@@ -1239,6 +1258,52 @@ export function projectReducer(
         const tracks = [...project.tracks]
         const [moved] = tracks.splice(idx, 1)
         tracks.splice(targetIdx, 0, moved)
+        return {
+          ...project,
+          tracks,
+        }
+      })
+    }
+
+    case 'CLEAR_ALL_SOLO': {
+      return updateProject(state, action.projectId, action.now, (project) => {
+        if (!project.tracks.some((track) => track.solo)) {
+          return project
+        }
+        return {
+          ...project,
+          tracks: project.tracks.map((track) => (track.solo ? { ...track, solo: false } : track)),
+        }
+      })
+    }
+
+    case 'CLEAR_ALL_MUTE': {
+      return updateProject(state, action.projectId, action.now, (project) => {
+        if (!project.tracks.some((track) => track.muted)) {
+          return project
+        }
+        return {
+          ...project,
+          tracks: project.tracks.map((track) => (track.muted ? { ...track, muted: false } : track)),
+        }
+      })
+    }
+
+    case 'DUPLICATE_TRACK': {
+      return updateProject(state, action.projectId, action.now, (project) => {
+        const idx = project.tracks.findIndex((track) => track.id === action.trackId)
+        if (idx < 0) {
+          return project
+        }
+        const source = project.tracks[idx]
+        const duplicated = cloneTrack(source, {
+          ...(action.idFactory ? { idFactory: action.idFactory } : {}),
+          ...(action.newTrackId ? { trackId: action.newTrackId } : {}),
+          name: formatDuplicateTrackName(source.name),
+          preserveMonitor: false,
+        })
+        const tracks = [...project.tracks]
+        tracks.splice(idx + 1, 0, duplicated)
         return {
           ...project,
           tracks,

@@ -407,6 +407,7 @@
 }
 
 .mainArea {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   grid-template-rows: minmax(0, 1fr);
@@ -414,6 +415,97 @@
   min-height: 0;
   min-width: 0;
   overflow: hidden;
+}
+
+.countInOverlay {
+  position: absolute;
+  inset: 0;
+  z-index: 35;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  user-select: none;
+}
+
+@keyframes countInPulse {
+  0% {
+    transform: scale(1.16);
+    opacity: 0.96;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 0.86;
+  }
+}
+
+.countInCard {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: clamp(148px, 26vw, 224px);
+  padding: 20px 28px;
+  border-radius: 24px;
+  background: rgba(14, 16, 21, 0.72);
+  border: 2px solid rgba(96, 226, 194, 0.55);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55), 0 0 32px rgba(96, 226, 194, 0.22);
+  backdrop-filter: blur(6px);
+  animation: countInPulse 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.countInAccent {
+  border-color: rgba(239, 68, 68, 0.78);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.6), 0 0 38px rgba(239, 68, 68, 0.32);
+}
+
+.countInLabel {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.18em;
+  color: var(--text-secondary);
+}
+
+.countInNumber {
+  font-size: clamp(72px, 14vw, 132px);
+  font-weight: 900;
+  line-height: 0.95;
+  color: var(--text-primary);
+  text-shadow: 0 4px 20px rgba(0, 0, 0, 0.65);
+}
+
+.countInAccent .countInNumber {
+  color: #fca5a5;
+}
+
+.countInDots {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.countInDot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.countInDotPassed {
+  background: rgba(96, 226, 194, 0.5);
+}
+
+.countInDotActive {
+  background: var(--accent-primary);
+  box-shadow: 0 0 10px rgba(96, 226, 194, 0.9);
+  transform: scale(1.2);
+}
+
+.countInAccent .countInDotActive {
+  background: #ef4444;
+  box-shadow: 0 0 10px rgba(239, 68, 68, 0.9);
 }
 
 .mobileActionBar {

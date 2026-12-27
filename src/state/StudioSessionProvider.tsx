@@ -826,6 +826,16 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
     [audioEngine],
   )
 
+  const getMasterMeterLevel = useCallback(
+    () => audioEngine.getMasterMeterLevel(),
+    [audioEngine],
+  )
+
+  const getTrackMeterLevel = useCallback(
+    (trackId: string) => audioEngine.getTrackMeterLevel(trackId),
+    [audioEngine],
+  )
+
   // Unmount cleanup: invalidate session generation & synchronously release mic tracks ONLY (never commit async on unmount)
   useEffect(() => {
     const unsubAutoPitch = audioEngine.subscribeAutoPitchStatus((statusMap) => {
@@ -1705,6 +1715,8 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       triggerPad,
       getAssetPeaks,
       getCompressorReduction,
+      getMasterMeterLevel,
+      getTrackMeterLevel,
       autoPitchStatusByTrack,
       namStatusByTrack,
       openTrackFx,
@@ -1781,6 +1793,8 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       triggerPad,
       getAssetPeaks,
       getCompressorReduction,
+      getMasterMeterLevel,
+      getTrackMeterLevel,
       autoPitchStatusByTrack,
       namStatusByTrack,
       openTrackFx,

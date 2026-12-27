@@ -10,6 +10,7 @@ import type {
   DrawerTab,
   FxCategory,
   InputChannelMode,
+  MeterLevel,
   MobileOverlay,
   NamTrackStatus,
   Project,
@@ -78,6 +79,8 @@ export interface StudioSessionContextValue {
   readonly triggerPad: (padIndex: number, velocity?: number) => void
   readonly getAssetPeaks: (assetId: string | null) => AssetPeaksResult
   readonly getCompressorReduction: (trackId: string) => number
+  readonly getMasterMeterLevel: () => MeterLevel
+  readonly getTrackMeterLevel: (trackId: string) => MeterLevel
   readonly autoPitchStatusByTrack: Readonly<Record<string, AutoPitchTrackStatus>>
   readonly namStatusByTrack: Readonly<Record<string, NamTrackStatus>>
   readonly openTrackFx: (trackId: string, category?: FxCategory) => void

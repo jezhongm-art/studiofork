@@ -1,6 +1,7 @@
 import {
   Activity,
   AlertTriangle,
+  ChevronDown,
   ChevronLeft,
   Circle,
   Cloud,
@@ -30,6 +31,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import { Link } from 'react-router-dom'
 import { MASTERING_PRESETS } from '../../domain/aiMastering.ts'
 import { isTrackAudible } from '../../domain/audible.ts'
+import { peakToMeterRatio } from '../../domain/automation.ts'
 import { collectBandFolders, MAX_PROJECT_TITLE_LENGTH } from '../../domain/bandFolder.ts'
 import {
   clampBpm,
@@ -95,6 +97,9 @@ export function TransportBar() {
     toggleRecord,
     toggleMetronome,
     toggleCountIn,
+    metronomeVolume,
+    setMetronomeVolume,
+    getMasterMeterLevel,
     subscribeMicLevel,
     manualLatencyOffsetMs,
     resumeAudio,
@@ -115,6 +120,7 @@ export function TransportBar() {
   const [titleDraft, setTitleDraft] = useState<string | null>(null)
   const [loopStartDraft, setLoopStartDraft] = useState<string | null>(null)
   const [loopEndDraft, setLoopEndDraft] = useState<string | null>(null)
+  const [metronomeVolOpen, setMetronomeVolOpen] = useState(false)
 
   const cloudBandById = useMemo(
     () => new Map(bands.map((b) => [b.id, b])),
@@ -149,6 +155,9 @@ export function TransportBar() {
   const barBeatRef = useRef<HTMLSpanElement>(null)
   const timecodeRef = useRef<HTMLSpanElement>(null)
   const micLevelFillRef = useRef<HTMLDivElement>(null)
+  const masterMeterMaskRef = useRef<HTMLDivElement>(null)
+  const masterMeterClipRef = useRef<HTMLButtonElement>(null)
+  const metronomeClusterRef = useRef<HTMLDivElement>(null)
 
   const displayedBpm = bpmDraft ?? String(project.bpm)
   const isCommitting = snapshot.phase === 'committing'
@@ -164,6 +173,8 @@ export function TransportBar() {
     (track) => track.kind === 'audio' && track.monitorEnabled === true,
   )
   const hasMonitoredAudio = monitoredAudioTracks.length > 0
+  const isMasterMeterActive =
+    snapshot.isPlaying || snapshot.phase === 'countIn' || hasMonitoredAudio
   const hasMutedMonitoredAudio = monitoredAudioTracks.some(
     (track) => !isTrackAudible(track, project.tracks),
   )
@@ -229,6 +240,68 @@ export function TransportBar() {
     updateLevel(0)
     return subscribeMicLevel(updateLevel)
   }, [subscribeMicLevel])
+
+  // Direct DOM ref updates for realtime master output meter (0 React re-renders, 0 rAF when stopped)
+  useEffect(() => {
+    const resetMasterMeter = () => {
+      if (masterMeterMaskRef.current) {
+        masterMeterMaskRef.current.style.transform = 'scaleX(1)'
+        masterMeterMaskRef.current.dataset.level = '0.000'
+      }
+    }
+
+    if (!isMasterMeterActive) {
+      resetMasterMeter()
+      return undefined
+    }
+
+    let rafId = 0
+    let smoothed = 0
+    const tick = () => {
+      const level = getMasterMeterLevel()
+      const target = peakToMeterRatio(level.peak)
+      smoothed = Math.max(target, smoothed * 0.86)
+      if (smoothed < 0.002) smoothed = 0
+      if (masterMeterMaskRef.current) {
+        masterMeterMaskRef.current.style.transform = `scaleX(${1 - smoothed})`
+        masterMeterMaskRef.current.dataset.level = smoothed.toFixed(3)
+      }
+      if (level.clipped && masterMeterClipRef.current) {
+        masterMeterClipRef.current.dataset.clipped = 'true'
+      }
+      rafId = window.requestAnimationFrame(tick)
+    }
+
+    rafId = window.requestAnimationFrame(tick)
+    return () => {
+      window.cancelAnimationFrame(rafId)
+      resetMasterMeter()
+    }
+  }, [isMasterMeterActive, getMasterMeterLevel])
+
+  // Close metronome volume popover on outside pointerdown or Escape
+  useEffect(() => {
+    if (!metronomeVolOpen) return undefined
+    const onPointerDown = (event: PointerEvent) => {
+      if (
+        metronomeClusterRef.current &&
+        !metronomeClusterRef.current.contains(event.target as Node)
+      ) {
+        setMetronomeVolOpen(false)
+      }
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setMetronomeVolOpen(false)
+      }
+    }
+    window.addEventListener('pointerdown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [metronomeVolOpen])
 
   const commitBpm = (raw: string) => {
     setBpmDraft(null)
@@ -629,18 +702,62 @@ export function TransportBar() {
             <Repeat size={15} aria-hidden="true" />
           </button>
 
-          <button
-            type="button"
-            className={`${styles.transportBtn} ${styles.optionBtn} ${
-              snapshot.metronomeEnabled ? styles.loopBtnActive : ''
-            }`}
-            onClick={toggleMetronome}
-            title="メトロノームを切替"
-            aria-label="メトロノームを切替"
-            aria-pressed={snapshot.metronomeEnabled}
-          >
-            <Activity size={15} aria-hidden="true" />
-          </button>
+          <div ref={metronomeClusterRef} className={styles.metronomeCluster}>
+            <button
+              type="button"
+              className={`${styles.transportBtn} ${styles.optionBtn} ${
+                snapshot.metronomeEnabled ? styles.loopBtnActive : ''
+              }`}
+              onClick={toggleMetronome}
+              title="メトロノームを切替"
+              aria-label="メトロノームを切替"
+              aria-pressed={snapshot.metronomeEnabled}
+            >
+              <Activity size={15} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className={`${styles.metronomeVolTrigger} ${
+                metronomeVolOpen ? styles.loopBtnActive : ''
+              }`}
+              onClick={() => setMetronomeVolOpen((prev) => !prev)}
+              title={`メトロノーム音量（現在 ${Math.round(metronomeVolume * 100)}%）`}
+              aria-label="メトロノーム音量を調整"
+              aria-expanded={metronomeVolOpen}
+              data-testid="metronome-volume-toggle"
+            >
+              <ChevronDown size={13} aria-hidden="true" />
+            </button>
+            {metronomeVolOpen && (
+              <div
+                className={styles.metronomePopover}
+                role="dialog"
+                aria-label="メトロノーム音量調整"
+                data-testid="metronome-volume-popover"
+              >
+                <div className={styles.metronomePopoverHeader}>
+                  <span className={styles.metronomePopoverTitle}>クリック音量</span>
+                  <span
+                    className={`${styles.metronomePopoverValue} tabular-nums`}
+                    data-testid="transport-metronome-volume-value"
+                  >
+                    {Math.round(metronomeVolume * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={metronomeVolume}
+                  onChange={(e) => setMetronomeVolume(Number(e.target.value))}
+                  className={styles.metronomePopoverSlider}
+                  aria-label="メトロノーム音量"
+                  data-testid="transport-metronome-volume-slider"
+                />
+              </div>
+            )}
+          </div>
 
           <button
             type="button"
@@ -834,6 +951,32 @@ export function TransportBar() {
               })}
             </select>
           </div>
+        </div>
+
+        <div className={styles.masterMeterGroup} aria-label="マスター出力レベル">
+          <span className={styles.masterMeterLabel}>OUT</span>
+          <div className={styles.masterMeterTrack} aria-hidden="true">
+            <div
+              ref={masterMeterMaskRef}
+              className={styles.masterMeterMask}
+              data-level="0.000"
+              data-testid="master-meter-fill"
+            />
+          </div>
+          <button
+            ref={masterMeterClipRef}
+            type="button"
+            className={styles.masterClipBtn}
+            data-clipped="false"
+            onClick={(e) => {
+              e.currentTarget.dataset.clipped = 'false'
+            }}
+            title="0 dBFS クリッピング警告（クリックでクリア）"
+            aria-label="マスター 0 dBFS クリップ警告をクリア"
+            data-testid="master-meter-clip"
+          >
+            CLIP
+          </button>
         </div>
       </div>
 

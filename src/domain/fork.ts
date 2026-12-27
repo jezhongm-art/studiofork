@@ -11,9 +11,12 @@ import { sanitizeBandId } from './band.ts'
 import { sanitizeFolderName } from './bandFolder.ts'
 import { createId } from './uuid.ts'
 
-function cloneNotes(notes: readonly MidiNote[]): readonly MidiNote[] {
+function cloneNotes(
+  notes: readonly MidiNote[],
+  idFactory: () => string,
+): readonly MidiNote[] {
   return notes.map((note) => ({
-    id: createId(),
+    id: idFactory(),
     startTick: note.startTick,
     durationTicks: note.durationTicks,
     pitch: note.pitch,
@@ -21,21 +24,27 @@ function cloneNotes(notes: readonly MidiNote[]): readonly MidiNote[] {
   }))
 }
 
-function cloneAutomationLane(lane: AutomationLane): AutomationLane {
+function cloneAutomationLane(
+  lane: AutomationLane,
+  idFactory: () => string,
+): AutomationLane {
   return {
     enabled: lane.enabled,
     points: lane.points.map((point) => ({
-      id: createId(),
+      id: idFactory(),
       tick: point.tick,
       value: point.value,
     })),
   }
 }
 
-function cloneAutomation(automation: TrackAutomation): TrackAutomation {
+function cloneAutomation(
+  automation: TrackAutomation,
+  idFactory: () => string,
+): TrackAutomation {
   return {
-    ...(automation.volume ? { volume: cloneAutomationLane(automation.volume) } : {}),
-    ...(automation.pan ? { pan: cloneAutomationLane(automation.pan) } : {}),
+    ...(automation.volume ? { volume: cloneAutomationLane(automation.volume, idFactory) } : {}),
+    ...(automation.pan ? { pan: cloneAutomationLane(automation.pan, idFactory) } : {}),
   }
 }
 
@@ -50,16 +59,16 @@ function clonePattern(pattern: StepPattern): StepPattern {
   }
 }
 
-function cloneClip(clip: Clip): Clip {
+function cloneClip(clip: Clip, idFactory: () => string): Clip {
   return {
-    id: createId(),
+    id: idFactory(),
     kind: clip.kind,
     name: clip.name,
     startTick: clip.startTick,
     durationTicks: clip.durationTicks,
     assetId: clip.assetId,
     ...(clip.pattern ? { pattern: clonePattern(clip.pattern) } : {}),
-    ...(clip.notes ? { notes: cloneNotes(clip.notes) } : {}),
+    ...(clip.notes ? { notes: cloneNotes(clip.notes, idFactory) } : {}),
     ...(clip.durationSec !== undefined ? { durationSec: clip.durationSec } : {}),
     ...(clip.sourceOffsetSec !== undefined ? { sourceOffsetSec: clip.sourceOffsetSec } : {}),
     ...(clip.sourceTotalDurationSec !== undefined
@@ -72,10 +81,26 @@ function cloneClip(clip: Clip): Clip {
   }
 }
 
-function cloneTrack(track: Track): Track {
+export interface CloneTrackOptions {
+  readonly idFactory?: () => string
+  readonly trackId?: string
+  readonly name?: string
+  readonly preserveMonitor?: boolean
+}
+
+export function formatDuplicateTrackName(name: string): string {
+  const suffix = ' (Copy)'
+  const trimmed = name.trim() || 'Track'
+  const maxBase = 48 - suffix.length
+  return `${trimmed.slice(0, maxBase).trimEnd()}${suffix}`
+}
+
+export function cloneTrack(track: Track, options: CloneTrackOptions = {}): Track {
+  const idFactory = options.idFactory ?? createId
+  const preserveMonitor = options.preserveMonitor ?? true
   return {
-    id: createId(),
-    name: track.name,
+    id: options.trackId ?? idFactory(),
+    name: options.name ?? track.name,
     kind: track.kind,
     color: track.color,
     volume: track.volume,
@@ -83,7 +108,9 @@ function cloneTrack(track: Track): Track {
     muted: track.muted,
     solo: track.solo,
     armed: false,
-    ...(track.kind === 'audio' && track.monitorEnabled === true ? { monitorEnabled: true } : {}),
+    ...(preserveMonitor && track.kind === 'audio' && track.monitorEnabled === true
+      ? { monitorEnabled: true }
+      : {}),
     fx: {
       fxEnabled: track.fx.fxEnabled,
       autoPitchEnabled: track.fx.autoPitchEnabled,
@@ -100,8 +127,8 @@ function cloneTrack(track: Track): Track {
       ...(track.fx.delay ? { delay: { ...track.fx.delay } } : {}),
       ...(track.fx.reverb ? { reverb: { ...track.fx.reverb } } : {}),
     },
-    ...(track.automation ? { automation: cloneAutomation(track.automation) } : {}),
-    clips: track.clips.map(cloneClip),
+    ...(track.automation ? { automation: cloneAutomation(track.automation, idFactory) } : {}),
+    clips: track.clips.map((clip) => cloneClip(clip, idFactory)),
   }
 }
 
@@ -129,7 +156,7 @@ export function forkProject(source: Project, now: number): Project {
       startTick: source.loop.startTick,
       endTick: source.loop.endTick,
     },
-    tracks: source.tracks.map(cloneTrack),
+    tracks: source.tracks.map((track) => cloneTrack(track)),
     ...(source.mastering
       ? {
           mastering: {

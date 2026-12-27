@@ -440,6 +440,11 @@ export interface AssetPeaksResult {
 
 export type InputChannelMode = 'auto-mono' | 'ch1' | 'ch2'
 
+export interface MeterLevel {
+  readonly peak: number // linear peak amplitude (0..1+)
+  readonly clipped: boolean // true when peak hits >= 0 dBFS (~0.995)
+}
+
 export interface AudioEnginePort {
   syncProject(project: Project): void
   getAudioContext(): AudioContext | null
@@ -471,6 +476,8 @@ export interface AudioEnginePort {
     listener: (statuses: ReadonlyMap<string, NamTrackStatus>) => void,
   ): () => void
   getCompressorReduction(trackId: string): number
+  getMasterMeterLevel(): MeterLevel
+  getTrackMeterLevel(trackId: string): MeterLevel
   dispose(): void
 }
 

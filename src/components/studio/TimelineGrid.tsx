@@ -68,6 +68,7 @@ interface ClipDragSession {
   readonly startClientY: number
   readonly origStartTick: number
   readonly effectiveDurationTicks: number
+  readonly tooltipY: number
   readonly siblingClips: readonly SiblingClipRange[]
   readonly prevElementTouchAction: string
   readonly prevContainerTouchAction: string
@@ -88,6 +89,20 @@ function triggerHaptic(ms: number) {
   } catch {
     // Ignore when haptics are unavailable or blocked
   }
+}
+
+function formatDragBarBeat(
+  tick: number,
+  timeSignature: { readonly numerator: number; readonly denominator: number },
+): string {
+  const safeTick = Math.max(0, Math.round(tick))
+  const tpb = getTicksPerBar(timeSignature)
+  const tpBeat = getTicksPerBeat(timeSignature)
+  const bar = Math.floor(safeTick / tpb) + 1
+  const remBar = safeTick % tpb
+  const beat = Math.floor(remBar / tpBeat) + 1
+  const sub = Math.floor((remBar % tpBeat) / TICKS_PER_SIXTEENTH)
+  return sub > 0 ? `${bar}:${beat}.${sub + 1}` : `${bar}:${beat}`
 }
 
 const ClipVisual = memo(function ClipVisual({
@@ -206,6 +221,7 @@ export function TimelineGrid({
     renameTrack,
     setTrackColor,
     reorderTrack,
+    duplicateTrack,
     moveClip,
     toggleMute,
     toggleSolo,
@@ -261,8 +277,10 @@ export function TimelineGrid({
   const cornerCellRef = useRef<HTMLDivElement>(null)
   const rulerCellRef = useRef<HTMLDivElement>(null)
   const playheadRef = useRef<HTMLDivElement>(null)
+  const playheadOverlayRef = useRef<HTMLDivElement>(null)
   const rulerHandleRef = useRef<HTMLDivElement>(null)
   const snapGuideRef = useRef<HTMLDivElement>(null)
+  const dragTooltipRef = useRef<HTMLDivElement>(null)
   const isScrubbingRef = useRef(false)
   const scrubPointerIdRef = useRef<number | null>(null)
   const rulerBlurHandlerRef = useRef<(() => void) | null>(null)
@@ -679,6 +697,16 @@ export function TimelineGrid({
     (trackId: string, direction: 'up' | 'down') => reorderTrack(project.id, trackId, direction),
     [project.id, reorderTrack],
   )
+  const handleDuplicateTrack = useCallback(
+    (track: Track) => {
+      const newId = duplicateTrack(project.id, track.id)
+      if (newId) {
+        selectTrack(newId)
+        setNotice(`トラック「${track.name}」を複製しました`)
+      }
+    },
+    [project.id, duplicateTrack, selectTrack, setNotice],
+  )
   const handleResetHeaderWidth = useCallback(() => {
     onCommitTrackHeaderWidth?.(null)
   }, [onCommitTrackHeaderWidth])
@@ -737,6 +765,23 @@ export function TimelineGrid({
     }
   }
 
+  const updateDragTooltip = (
+    session: ClipDragSession,
+    targetTick: number,
+    snappedKind: 'none' | 'playhead' | 'clip-edge' | 'grid',
+  ) => {
+    const tooltip = dragTooltipRef.current
+    if (!tooltip) return
+    const x = Math.min(
+      Math.max(4, ticksToPx(targetTick, ui.pxPerBeat)),
+      Math.max(4, timelineWidthPx - 56),
+    )
+    tooltip.textContent = formatDragBarBeat(targetTick, project.timeSignature)
+    tooltip.style.transform = `translate3d(${x}px, ${session.tooltipY}px, 0)`
+    tooltip.dataset.active = 'true'
+    tooltip.dataset.snapKind = snappedKind
+  }
+
   const cleanupClipDragSession = (session: ClipDragSession) => {
     if (session.longPressTimerId !== null) {
       window.clearTimeout(session.longPressTimerId)
@@ -759,6 +804,10 @@ export function TimelineGrid({
     session.element.style.transform = ''
     delete session.element.dataset.dragging
     delete session.element.dataset.snapKind
+    if (dragTooltipRef.current) {
+      delete dragTooltipRef.current.dataset.active
+      delete dragTooltipRef.current.dataset.snapKind
+    }
     clearSnapFeedback()
   }
 
@@ -815,9 +864,10 @@ export function TimelineGrid({
     session.lastTargetTick = result.tick
     const dxPx =
       ticksToPx(result.tick, ui.pxPerBeat) - ticksToPx(session.origStartTick, ui.pxPerBeat)
-    session.element.style.transform = `translate3d(${dxPx}px, -2px, 0)`
+    session.element.style.transform = `translate3d(${dxPx}px, -4px, 0) scale(1.02)`
     session.element.dataset.snapKind = result.snappedKind
     updateSnapFeedback(result.snappedKind, result.guideTick)
+    updateDragTooltip(session, result.tick, result.snappedKind)
 
     const nextSnapKey =
       result.snappedKind === 'none'
@@ -864,6 +914,10 @@ export function TimelineGrid({
 
     const isTouch = event.pointerType === 'touch'
     const element = event.currentTarget
+    const laneEl = element.parentElement
+    const overlayTop = playheadOverlayRef.current?.offsetTop ?? 0
+    const laneTop = laneEl ? laneEl.offsetTop - overlayTop : 0
+    const tooltipY = laneTop >= 28 ? laneTop - 26 : laneTop + 4
     const session: ClipDragSession = {
       pointerId: event.pointerId,
       isTouch,
@@ -874,6 +928,7 @@ export function TimelineGrid({
       startClientY: event.clientY,
       origStartTick: clip.startTick,
       effectiveDurationTicks,
+      tooltipY,
       siblingClips,
       prevElementTouchAction: element.style.touchAction,
       prevContainerTouchAction: scrollContainerRef.current?.style.touchAction ?? '',
@@ -928,7 +983,8 @@ export function TimelineGrid({
           // ignore if pointer capture unavailable
         }
         session.element.dataset.dragging = 'true'
-        session.element.style.transform = 'translate3d(0px, -2px, 0)'
+        session.element.style.transform = 'translate3d(0px, -4px, 0) scale(1.02)'
+        updateDragTooltip(session, session.origStartTick, 'none')
         triggerHaptic(14)
       }, TOUCH_LONG_PRESS_MS)
     }
@@ -1449,6 +1505,7 @@ export function TimelineGrid({
                 onToggleColorPicker={handleToggleColorPicker}
                 onSelectTrackColor={handleSelectTrackColor}
                 onReorderTrack={handleReorderTrack}
+                onDuplicateTrack={handleDuplicateTrack}
                 onOpenTrackFx={openTrackFx}
                 onToggleAutomation={toggleAutomationOverlay}
                 onRequestDelete={requestDeleteTrack}
@@ -1651,6 +1708,7 @@ export function TimelineGrid({
         {/* Playhead & magnetic snap guide overlay across all track lanes (stays below sticky track header z=20) */}
         {project.tracks.length > 0 && (
           <div
+            ref={playheadOverlayRef}
             className={styles.playheadOverlay}
             style={{ gridRow: `2 / ${project.tracks.length + 2}` }}
             aria-hidden="true"
@@ -1659,6 +1717,11 @@ export function TimelineGrid({
               ref={snapGuideRef}
               className={styles.snapGuide}
               data-testid="timeline-snap-guide"
+            />
+            <div
+              ref={dragTooltipRef}
+              className={`${styles.dragPositionTooltip} tabular-nums`}
+              data-testid="clip-drag-tooltip"
             />
             {fileDropState && (
               <div

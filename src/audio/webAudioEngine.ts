@@ -56,6 +56,7 @@ import {
   type AudioTransportPort,
   type InputChannelMode,
   type LoopRange,
+  type MeterLevel,
   type NamTrackStatus,
   type Project,
   type ProjectMasteringSettings,
@@ -67,6 +68,14 @@ import {
   type TransportPhase,
   type TransportPort,
 } from '../types/studio.ts'
+import {
+  createStereoMeterTap,
+  disconnectMeterTap,
+  readMonoMeterLevel,
+  readStereoMeterLevel,
+  ZERO_METER_LEVEL,
+  type StereoMeterTap,
+} from './meterAnalyser.ts'
 import { createAutoPitchClient } from './autoPitchClient.ts'
 import {
   collectScheduledEvents,
@@ -117,6 +126,7 @@ interface TrackBus {
   readonly autoGain: GainNode
   readonly gain: GainNode
   readonly panner: StereoPannerNode
+  readonly analyser: AnalyserNode | null
   activeBranch: FxChainHandle
   readonly drainingBranches: Set<DrainingBranch>
   lastMixKey: string
@@ -196,6 +206,18 @@ export function createWebAudioEngine({
   let masterGain: GainNode | null = null
   let masterDryGain: GainNode | null = null
   let masterPreLimiter: GainNode | null = null
+  let masterMeterTap: StereoMeterTap | null = null
+  const meterScratch = new Float32Array(256)
+
+  function createMeterAnalyser(audioCtx: AudioContext): AnalyserNode | null {
+    if (typeof audioCtx.createAnalyser !== 'function') {
+      return null
+    }
+    const analyser = audioCtx.createAnalyser()
+    analyser.fftSize = 256
+    analyser.smoothingTimeConstant = 0
+    return analyser
+  }
   let normalLimiterPathGain: GainNode | null = null
   let lowLatencyPathGain: GainNode | null = null
   let softClipLimiter: WaveShaperNode | null = null
@@ -610,7 +632,14 @@ export function createWebAudioEngine({
     }
     bus.drainingBranches.clear()
     disposeFxChain(bus.activeBranch)
-    disconnectNodes([bus.fxInput, bus.fxOutput, bus.autoGain, bus.gain, bus.panner])
+    disconnectNodes([
+      bus.fxInput,
+      bus.fxOutput,
+      bus.autoGain,
+      bus.gain,
+      bus.panner,
+      ...(bus.analyser ? [bus.analyser] : []),
+    ])
   }
 
   function applyAutomationOps(
@@ -876,6 +905,7 @@ export function createWebAudioEngine({
         const autoGain = audioCtx.createGain()
         const gain = audioCtx.createGain()
         const panner = audioCtx.createStereoPanner()
+        const analyser = createMeterAnalyser(audioCtx)
         fxInput.gain.setValueAtTime(1, now)
         fxOutput.gain.setValueAtTime(1, now)
         autoGain.gain.setValueAtTime(
@@ -910,6 +940,9 @@ export function createWebAudioEngine({
         autoGain.connect(gain)
         gain.connect(panner)
         panner.connect(masterGain)
+        if (analyser) {
+          panner.connect(analyser)
+        }
 
         bus = {
           fxInput,
@@ -917,6 +950,7 @@ export function createWebAudioEngine({
           autoGain,
           gain,
           panner,
+          analyser,
           activeBranch,
           drainingBranches: new Set(),
           lastMixKey: mixKey,
@@ -1230,6 +1264,7 @@ export function createWebAudioEngine({
 
       const nextMasterPreLimiter = created.createGain()
       nextMasterPreLimiter.gain.setValueAtTime(1, created.currentTime)
+      const nextMasterMeterTap = createStereoMeterTap(created, nextMasterPreLimiter)
 
       const initialLowLatency = isLowLatencyMonitorActive()
       lastLowLatencyActive = initialLowLatency
@@ -1267,6 +1302,7 @@ export function createWebAudioEngine({
       masterGain = nextMaster
       masterDryGain = nextMasterDry
       masterPreLimiter = nextMasterPreLimiter
+      masterMeterTap = nextMasterMeterTap
       normalLimiterPathGain = nextNormalPath
       lowLatencyPathGain = nextLowLatencyPath
       softClipLimiter = nextSoftClip
@@ -2071,6 +2107,7 @@ export function createWebAudioEngine({
           masterDryGain?.disconnect()
           masterGain?.disconnect()
           masterPreLimiter?.disconnect()
+          disconnectMeterTap(masterMeterTap)
           normalLimiterPathGain?.disconnect()
           lowLatencyPathGain?.disconnect()
           softClipLimiter?.disconnect()
@@ -2086,6 +2123,7 @@ export function createWebAudioEngine({
         masterGain = null
         masterDryGain = null
         masterPreLimiter = null
+        masterMeterTap = null
         normalLimiterPathGain = null
         lowLatencyPathGain = null
         softClipLimiter = null
@@ -2300,6 +2338,15 @@ export function createWebAudioEngine({
       }
       const value = comp.reduction
       return Number.isFinite(value) ? value : 0
+    },
+
+    getMasterMeterLevel(): MeterLevel {
+      return readStereoMeterLevel(ctx?.state, masterMeterTap, meterScratch)
+    },
+
+    getTrackMeterLevel(trackId: string): MeterLevel {
+      const bus = trackBuses.get(trackId)
+      return bus ? readMonoMeterLevel(ctx?.state, bus.analyser, meterScratch) : ZERO_METER_LEVEL
     },
 
     dispose(): void {

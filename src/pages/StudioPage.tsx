@@ -340,6 +340,23 @@ function StudioWorkspace() {
       }
 
       if (
+        event.key.toLowerCase() === 's' &&
+        !event.repeat &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        !hasOpenDialog &&
+        !isEditableElement(event.target) &&
+        !isReadOnly &&
+        !isInputLocked &&
+        selectedClipEntry !== null
+      ) {
+        event.preventDefault()
+        splitSelectedClipAtPlayhead()
+        return
+      }
+
+      if (
         event.key === '?' &&
         !event.ctrlKey &&
         !event.metaKey &&
@@ -455,6 +472,7 @@ function StudioWorkspace() {
     copiedClip,
     copySelectedClip,
     pasteCopiedClip,
+    splitSelectedClipAtPlayhead,
     undoProject,
     redoProject,
     project.id,
@@ -938,6 +956,40 @@ function StudioWorkspace() {
             onPreviewTrackRowHeight={previewTrackRowHeight}
             onCommitTrackRowHeight={commitTrackRowHeight}
           />
+          {snapshot.phase === 'countIn' && (
+            <div
+              className={styles.countInOverlay}
+              aria-hidden="true"
+              data-testid="count-in-overlay"
+            >
+              <div
+                key={snapshot.countInBeat ?? 1}
+                className={`${styles.countInCard} ${
+                  (snapshot.countInBeat ?? 1) === 1 ? styles.countInAccent : ''
+                }`}
+              >
+                <span className={styles.countInLabel}>COUNT IN</span>
+                <span className={`${styles.countInNumber} tabular-nums`} data-testid="count-in-number">
+                  {snapshot.countInBeat ?? 1}
+                </span>
+                <div className={styles.countInDots}>
+                  {Array.from({ length: Math.max(1, project.timeSignature.numerator) }, (_, i) => {
+                    const beatNum = i + 1
+                    const active = beatNum === (snapshot.countInBeat ?? 1)
+                    const passed = beatNum < (snapshot.countInBeat ?? 1)
+                    return (
+                      <span
+                        key={beatNum}
+                        className={`${styles.countInDot} ${
+                          active ? styles.countInDotActive : passed ? styles.countInDotPassed : ''
+                        }`}
+                      />
+                    )
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
           <RightDrawer
             drawerWidthPx={studioLayout.drawerWidthPx}
             mobileSheetHeightDvh={studioLayout.mobileSheetHeightDvh}
@@ -1093,6 +1145,10 @@ function StudioWorkspace() {
                 <kbd>Ctrl/Cmd</kbd> + <kbd>Shift</kbd> + <kbd>Z</kbd> / <kbd>Y</kbd>
               </dt>
               <dd className={styles.shortcutDesc}>操作をやり直す（Redo）</dd>
+            </div>
+            <div className={styles.shortcutRow}>
+              <dt className={styles.shortcutKeys}><kbd>S</kbd></dt>
+              <dd className={styles.shortcutDesc}>選択クリップを現在の再生位置で分割（カット）</dd>
             </div>
             <div className={styles.shortcutRow}>
               <dt className={styles.shortcutKeys}>

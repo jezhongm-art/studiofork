@@ -2,6 +2,7 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Copy,
   Grid3x3,
   Headphones,
   Piano,
@@ -477,6 +478,7 @@ export function TrackDetailSheet() {
     renameTrack,
     setTrackColor,
     reorderTrack,
+    duplicateTrack,
     toggleMute,
     toggleSolo,
     toggleArm,
@@ -490,11 +492,13 @@ export function TrackDetailSheet() {
     transport,
     ui,
     autoPitchStatusByTrack,
+    selectTrack,
     requestDeleteTrack,
     openTrackFx,
     openTrackAutomation,
     toggleTrackMonitor,
     setMobileOverlay,
+    setNotice,
   } = useStudioSession()
 
   const snapshot = useSyncExternalStore(
@@ -841,6 +845,24 @@ export function TrackDetailSheet() {
             編集する
           </button>
         </div>
+
+        <button
+          type="button"
+          className={styles.sheetDuplicateTrackBtn}
+          disabled={isReadOnly || isInputLocked}
+          onClick={() => {
+            const newId = duplicateTrack(project.id, track.id)
+            if (newId) {
+              selectTrack(newId)
+              setNotice(`トラック「${track.name}」を複製しました`)
+            }
+          }}
+          aria-label={`${track.name} トラックを複製`}
+          data-testid="mobile-track-duplicate-btn"
+        >
+          <Copy size={16} aria-hidden="true" />
+          <span>このトラックを複製</span>
+        </button>
 
         <button
           type="button"

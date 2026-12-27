@@ -665,6 +665,26 @@
     opacity: 0.38;
   }
 
+  .sheetDuplicateTrackBtn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    width: 100%;
+    min-height: 44px;
+    padding: 0 var(--space-3);
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--accent-primary-border);
+    background-color: var(--accent-primary-soft);
+    color: var(--text-primary);
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+
+  .sheetDuplicateTrackBtn:disabled {
+    opacity: 0.4;
+  }
+
   .sheetDeleteTrackBtn {
     display: inline-flex;
     align-items: center;

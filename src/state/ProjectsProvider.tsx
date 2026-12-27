@@ -433,6 +433,33 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
     [],
   )
 
+  const duplicateTrack = useCallback((projectId: string, trackId: string): string | null => {
+    if (readOnlyRef.current) return null
+    const project = projectsRef.current[projectId]
+    if (!project || !project.tracks.some((track) => track.id === trackId)) {
+      return null
+    }
+    const newTrackId = createId()
+    dispatch({
+      type: 'DUPLICATE_TRACK',
+      projectId,
+      trackId,
+      newTrackId,
+      now: Date.now(),
+    })
+    return newTrackId
+  }, [])
+
+  const clearAllSolo = useCallback((projectId: string) => {
+    if (readOnlyRef.current) return
+    dispatch({ type: 'CLEAR_ALL_SOLO', projectId, now: Date.now() })
+  }, [])
+
+  const clearAllMute = useCallback((projectId: string) => {
+    if (readOnlyRef.current) return
+    dispatch({ type: 'CLEAR_ALL_MUTE', projectId, now: Date.now() })
+  }, [])
+
   const toggleMute = useCallback((projectId: string, trackId: string) => {
     if (readOnlyRef.current) return
     dispatch({ type: 'TOGGLE_MUTE', projectId, trackId, now: Date.now() })
@@ -930,6 +957,9 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
       renameTrack,
       setTrackColor,
       reorderTrack,
+      duplicateTrack,
+      clearAllSolo,
+      clearAllMute,
       toggleMute,
       toggleSolo,
       toggleArm,
@@ -990,6 +1020,9 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
       renameTrack,
       setTrackColor,
       reorderTrack,
+      duplicateTrack,
+      clearAllSolo,
+      clearAllMute,
       toggleMute,
       toggleSolo,
       toggleArm,

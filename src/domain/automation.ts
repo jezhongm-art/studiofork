@@ -38,6 +38,28 @@ export function formatPan(pan: number): string {
   return rounded < 0 ? `L${Math.abs(rounded)}` : `R${rounded}`
 }
 
+const METER_FLOOR_DB = -48
+
+export function formatVolumeDb(volume: number): string {
+  const safe = Number.isFinite(volume) ? Math.min(1, Math.max(0, volume)) : 0
+  if (safe <= 0.0001) {
+    return '-∞ dB'
+  }
+  const db = 20 * Math.log10(safe)
+  if (Math.abs(db) < 0.05) {
+    return '0.0 dB'
+  }
+  return `${db.toFixed(1)} dB`
+}
+
+export function peakToMeterRatio(peak: number): number {
+  if (!Number.isFinite(peak) || peak <= 0.0001) {
+    return 0
+  }
+  const db = 20 * Math.log10(peak)
+  return Math.min(1, Math.max(0, (db - METER_FLOOR_DB) / -METER_FLOOR_DB))
+}
+
 export function getDefaultAutomationValue(laneKind: AutomationLaneKind): number {
   return laneKind === 'volume' ? 1 : 0
 }

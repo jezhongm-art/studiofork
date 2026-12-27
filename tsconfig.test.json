@@ -37,6 +37,7 @@
     "src/storage/externalStoragePort.ts",
     "src/storage/assetGc.ts",
     "src/audio/scheduler.ts",
+    "src/audio/meterAnalyser.ts",
     "src/audio/peaks.ts",
     "src/audio/wavCodec.ts",
     "src/audio/midiExport.ts",

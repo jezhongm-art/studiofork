@@ -1,5 +1,15 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import {
+  createStereoMeterTap,
+  disconnectMeterTap,
+  METER_CLIP_THRESHOLD,
+  readMonoMeterLevel,
+  readStereoMeterLevel,
+  ZERO_METER_LEVEL,
+  type MeterAnalyserLike,
+  type MeterNodeLike,
+} from '../src/audio/meterAnalyser.ts'
 import { computePeaksFromSamples } from '../src/audio/peaks.ts'
 import { collectScheduledEvents } from '../src/audio/scheduler.ts'
 import {
@@ -445,5 +455,137 @@ describe('assetGc', () => {
 
     const orphans = selectOrphanRecAssets(records, referencedIds, pendingIds, now, DEFAULT_GC_GRACE_MS)
     assert.deepEqual(orphans, ['asset:rec:orphan-old'])
+  })
+})
+
+describe('meterAnalyser', () => {
+  function makeMockAnalyser(samples: readonly number[]) {
+    let disconnected = false
+    const node: MeterAnalyserLike = {
+      fftSize: 256,
+      smoothingTimeConstant: 1,
+      getFloatTimeDomainData(out) {
+        out.fill(0)
+        for (let i = 0; i < samples.length && i < out.length; i += 1) {
+          out[i] = samples[i]
+        }
+      },
+      disconnect() {
+        disconnected = true
+      },
+    }
+    return {
+      node,
+      isDisconnected: () => disconnected,
+    }
+  }
+
+  function makeMockStereoCtx(left: readonly number[], right: readonly number[]) {
+    const l = makeMockAnalyser(left)
+    const r = makeMockAnalyser(right)
+    const analysers = [l.node, r.node]
+    let createCount = 0
+    let splitterDisconnected = false
+    const splitterConnections: Array<{ dest: unknown; outIdx?: number; inIdx?: number }> = []
+    const splitter: MeterNodeLike = {
+      connect(dest, outIdx, inIdx) {
+        splitterConnections.push({ dest, outIdx, inIdx })
+        return dest
+      },
+      disconnect() {
+        splitterDisconnected = true
+      },
+    }
+    const sourceConnections: unknown[] = []
+    const source: MeterNodeLike = {
+      connect(dest) {
+        sourceConnections.push(dest)
+        return dest
+      },
+    }
+    const ctx = {
+      createAnalyser: () => analysers[createCount++],
+      createChannelSplitter: () => splitter,
+    }
+    return {
+      ctx,
+      source,
+      l,
+      r,
+      splitter,
+      sourceConnections,
+      splitterConnections,
+      isSplitterDisconnected: () => splitterDisconnected,
+    }
+  }
+
+  it('returns zero for silence and detects normal peak accurately', () => {
+    const scratch = new Float32Array(256)
+    const silent = makeMockStereoCtx([0, 0], [0, 0])
+    const silentTap = createStereoMeterTap(silent.ctx, silent.source)
+    assert.deepEqual(readStereoMeterLevel('running', silentTap, scratch), ZERO_METER_LEVEL)
+
+    const normal = makeMockStereoCtx([0.25, -0.5], [0.1, 0.3])
+    const normalTap = createStereoMeterTap(normal.ctx, normal.source)
+    const level = readStereoMeterLevel('running', normalTap, scratch)
+    assert.equal(level.peak, 0.5)
+    assert.equal(level.clipped, false)
+  })
+
+  it('detects hard-panned full-scale clipping without 6 dB drop', () => {
+    const scratch = new Float32Array(256)
+    const hardPan = makeMockStereoCtx([1.0], [0.0])
+    const tap = createStereoMeterTap(hardPan.ctx, hardPan.source)
+    assert.ok(tap)
+    assert.equal(hardPan.splitterConnections.length, 2)
+    assert.equal(hardPan.splitterConnections[0].outIdx, 0)
+    assert.equal(hardPan.splitterConnections[1].outIdx, 1)
+
+    const level = readStereoMeterLevel('running', tap, scratch)
+    assert.equal(level.peak, 1.0)
+    assert.equal(level.clipped, true)
+    assert.equal(METER_CLIP_THRESHOLD, 0.995)
+  })
+
+  it('returns ZERO_METER_LEVEL immediately when ctxState is not running', () => {
+    const scratch = new Float32Array(256)
+    const hot = makeMockStereoCtx([1.0], [1.0])
+    const tap = createStereoMeterTap(hot.ctx, hot.source)
+    assert.deepEqual(readStereoMeterLevel('suspended', tap, scratch), ZERO_METER_LEVEL)
+    assert.deepEqual(readStereoMeterLevel('interrupted', tap, scratch), ZERO_METER_LEVEL)
+    assert.deepEqual(readStereoMeterLevel(undefined, tap, scratch), ZERO_METER_LEVEL)
+    assert.deepEqual(readMonoMeterLevel('suspended', hot.l.node, scratch), ZERO_METER_LEVEL)
+    assert.deepEqual(readMonoMeterLevel('interrupted', hot.l.node, scratch), ZERO_METER_LEVEL)
+    assert.deepEqual(readMonoMeterLevel('running', hot.l.node, scratch), {
+      peak: 1.0,
+      clipped: true,
+    })
+  })
+
+  it('falls back safely when createAnalyser or createChannelSplitter is unavailable', () => {
+    const scratch = new Float32Array(256)
+    const source: MeterNodeLike = { connect: (d) => d }
+    assert.equal(createStereoMeterTap({}, source), null)
+
+    const mono = makeMockAnalyser([0.5])
+    const tap = createStereoMeterTap({ createAnalyser: () => mono.node }, source)
+    assert.ok(tap)
+    assert.equal(tap.splitter, null)
+    assert.equal(tap.analyserR, null)
+    assert.deepEqual(readStereoMeterLevel('running', tap, scratch), {
+      peak: 0.5,
+      clipped: false,
+    })
+  })
+
+  it('disconnects splitter and both analyser nodes on disconnectMeterTap', () => {
+    const mock = makeMockStereoCtx([0], [0])
+    const tap = createStereoMeterTap(mock.ctx, mock.source)
+    assert.ok(tap)
+    disconnectMeterTap(tap)
+    assert.equal(mock.isSplitterDisconnected(), true)
+    assert.equal(mock.l.isDisconnected(), true)
+    assert.equal(mock.r.isDisconnected(), true)
+    assert.doesNotThrow(() => disconnectMeterTap(null))
   })
 })

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { isTrackAudible } from '../src/domain/audible.ts'
+import { formatVolumeDb, peakToMeterRatio } from '../src/domain/automation.ts'
 import { forkProject } from '../src/domain/fork.ts'
 import { initialProjectsState, projectReducer } from '../src/domain/projectReducer.ts'
 import {
@@ -872,5 +873,166 @@ describe('projectReducer (DELETE_PROJECT)', () => {
       projectId: p1.id,
     })
     assert.equal(deletedAgain, deleted)
+  })
+})
+
+describe('projectReducer (CLEAR_ALL_SOLO, CLEAR_ALL_MUTE, DUPLICATE_TRACK) & dB helpers', () => {
+  it('clears all solos and mutes idempotently and supports undo', () => {
+    const now = 1_700_000_000_000
+    const base = createSeedProjects(now)[SEED_DEMO_IDS[0]]
+    let state = projectReducer(initialProjectsState, {
+      type: 'HYDRATE_PROJECTS',
+      projects: { [base.id]: base },
+      loadStatus: 'ok',
+    })
+
+    // Idempotent when nothing is soloed or muted
+    const noSoloChange = projectReducer(state, {
+      type: 'CLEAR_ALL_SOLO',
+      projectId: base.id,
+      now: now + 1,
+    })
+    assert.equal(noSoloChange, state)
+
+    const noMuteChange = projectReducer(state, {
+      type: 'CLEAR_ALL_MUTE',
+      projectId: base.id,
+      now: now + 2,
+    })
+    assert.equal(noMuteChange, state)
+
+    // Solo two tracks and mute two tracks
+    state = projectReducer(state, {
+      type: 'TOGGLE_SOLO',
+      projectId: base.id,
+      trackId: base.tracks[0].id,
+      now: now + 10,
+    })
+    state = projectReducer(state, {
+      type: 'TOGGLE_SOLO',
+      projectId: base.id,
+      trackId: base.tracks[1].id,
+      now: now + 20,
+    })
+    state = projectReducer(state, {
+      type: 'TOGGLE_MUTE',
+      projectId: base.id,
+      trackId: base.tracks[1].id,
+      now: now + 30,
+    })
+    state = projectReducer(state, {
+      type: 'TOGGLE_MUTE',
+      projectId: base.id,
+      trackId: base.tracks[2].id,
+      now: now + 40,
+    })
+
+    const clearedSolo = projectReducer(state, {
+      type: 'CLEAR_ALL_SOLO',
+      projectId: base.id,
+      now: now + 50,
+    })
+    assert.equal(clearedSolo.projects[base.id].tracks.some((t) => t.solo), false)
+    assert.equal(clearedSolo.projects[base.id].tracks.filter((t) => t.muted).length, 2)
+
+    const clearedMute = projectReducer(clearedSolo, {
+      type: 'CLEAR_ALL_MUTE',
+      projectId: base.id,
+      now: now + 60,
+    })
+    assert.equal(clearedMute.projects[base.id].tracks.some((t) => t.muted), false)
+
+    // Undo restores muted tracks
+    const undoneMute = projectReducer(clearedMute, {
+      type: 'UNDO_PROJECT',
+      projectId: base.id,
+      now: now + 70,
+    })
+    assert.equal(undoneMute.projects[base.id].tracks.filter((t) => t.muted).length, 2)
+  })
+
+  it('duplicates a track directly below with deep-copied FX/AutoPitch/color and fresh clip IDs sharing assetId', () => {
+    const now = 1_700_000_000_000
+    const base = createSeedProjects(now)[SEED_DEMO_IDS[0]]
+    const sourceTrack = base.tracks[2]
+    const customized = {
+      ...base,
+      tracks: base.tracks.map((track, idx) =>
+        idx === 2
+          ? {
+              ...track,
+              color: '#f43f5e',
+              volume: 0.65,
+              pan: -0.35,
+              armed: true,
+              monitorEnabled: true,
+              fx: {
+                fxEnabled: true,
+                autoPitchEnabled: true,
+                eq: { enabled: true, lowDb: 2.5, midDb: -1.5, highDb: 3 },
+                autoPitch: { key: 2, scale: 'minor' as const, amount: 85 },
+              },
+            }
+          : track,
+      ),
+    }
+
+    let state = projectReducer(initialProjectsState, {
+      type: 'HYDRATE_PROJECTS',
+      projects: { [customized.id]: customized },
+      loadStatus: 'ok',
+    })
+
+    // Missing trackId is a no-op
+    const unchanged = projectReducer(state, {
+      type: 'DUPLICATE_TRACK',
+      projectId: customized.id,
+      trackId: 'missing-track-id',
+      now: now + 10,
+    })
+    assert.equal(unchanged, state)
+
+    let seq = 0
+    state = projectReducer(state, {
+      type: 'DUPLICATE_TRACK',
+      projectId: customized.id,
+      trackId: sourceTrack.id,
+      newTrackId: 'dup-track-1',
+      idFactory: () => `dup-id-${++seq}`,
+      now: now + 20,
+    })
+
+    const nextTracks = state.projects[customized.id].tracks
+    assert.equal(nextTracks.length, customized.tracks.length + 1)
+    const orig = nextTracks[2]
+    const copy = nextTracks[3]
+    assert.equal(copy.id, 'dup-track-1')
+    assert.equal(copy.name, `${orig.name} (Copy)`)
+    assert.equal(copy.color, '#f43f5e')
+    assert.equal(copy.volume, 0.65)
+    assert.equal(copy.pan, -0.35)
+    assert.equal(copy.armed, false)
+    assert.equal(copy.monitorEnabled, undefined)
+    assert.deepEqual(copy.fx, orig.fx)
+    assert.notEqual(copy.fx, orig.fx)
+    assert.notEqual(copy.fx.eq, orig.fx.eq)
+    assert.notEqual(copy.fx.autoPitch, orig.fx.autoPitch)
+    assert.equal(copy.clips.length, orig.clips.length)
+    for (let i = 0; i < orig.clips.length; i += 1) {
+      assert.notEqual(copy.clips[i].id, orig.clips[i].id)
+      assert.equal(copy.clips[i].assetId, orig.clips[i].assetId)
+      assert.equal(copy.clips[i].startTick, orig.clips[i].startTick)
+    }
+  })
+
+  it('formats volume in dB and maps peak amplitudes to meter ratios', () => {
+    assert.equal(formatVolumeDb(1), '0.0 dB')
+    assert.equal(formatVolumeDb(0.5), '-6.0 dB')
+    assert.equal(formatVolumeDb(0), '-∞ dB')
+    assert.equal(formatVolumeDb(0.00005), '-∞ dB')
+    assert.equal(peakToMeterRatio(0), 0)
+    assert.equal(peakToMeterRatio(1), 1)
+    assert.equal(peakToMeterRatio(1.4), 1)
+    assert.ok(peakToMeterRatio(0.25) > 0.7 && peakToMeterRatio(0.25) < 0.8)
   })
 })
