@@ -1,0 +1,443 @@
+import assert from 'node:assert/strict'
+import { describe, it } from 'node:test'
+import { createMicRecorder } from '../src/audio/micRecorder.ts'
+import {
+  abortNativeRecording,
+  getNativeInputLevels,
+  isIosNativeAudioAvailable,
+  listNativeAudioInputs,
+  startNativeMonitor,
+  startNativeRecording,
+  stopNativeMonitor,
+  stopNativeRecording,
+} from '../src/audio/nativeAudioInput.ts'
+import { createWavHeader } from '../src/audio/wavCodec.ts'
+
+function withMockCapacitor(
+  value: unknown,
+  fn: () => Promise<void> | void,
+): Promise<void> {
+  const g = globalThis as { Capacitor?: unknown }
+  const hadOwn = Object.prototype.hasOwnProperty.call(g, 'Capacitor')
+  const original = g.Capacitor
+  if (value === undefined) {
+    delete g.Capacitor
+  } else {
+    Object.defineProperty(g, 'Capacitor', {
+      configurable: true,
+      writable: true,
+      value,
+    })
+  }
+  return Promise.resolve()
+    .then(fn)
+    .finally(() => {
+      if (hadOwn) {
+        Object.defineProperty(g, 'Capacitor', {
+          configurable: true,
+          writable: true,
+          value: original,
+        })
+      } else {
+        delete g.Capacitor
+      }
+    })
+}
+
+function buildTestWavBase64(samples: readonly number[], sampleRate: number): {
+  readonly base64: string
+  readonly expectedBytes: Uint8Array<ArrayBuffer>
+} {
+  const pcm = new Int16Array(new ArrayBuffer(samples.length * 2))
+  for (let i = 0; i < samples.length; i++) {
+    pcm[i] = samples[i]
+  }
+  const header = createWavHeader(pcm.byteLength, sampleRate, 1)
+  const expectedBytes = new Uint8Array(new ArrayBuffer(header.byteLength + pcm.byteLength))
+  expectedBytes.set(header, 0)
+  expectedBytes.set(new Uint8Array(pcm.buffer), header.byteLength)
+  let binary = ''
+  for (let i = 0; i < expectedBytes.length; i++) {
+    binary += String.fromCharCode(expectedBytes[i])
+  }
+  return {
+    base64: globalThis.btoa(binary),
+    expectedBytes,
+  }
+}
+
+describe('NativeAudioInput: platform availability detection', () => {
+  it('returns false on Web, Android, and iOS without plugin; true only on iOS native with plugin', async () => {
+    await withMockCapacitor(undefined, () => {
+      assert.equal(isIosNativeAudioAvailable(), false)
+    })
+
+    await withMockCapacitor(
+      {
+        isNativePlatform: () => false,
+        getPlatform: () => 'web',
+        Plugins: { NativeAudioInput: {} },
+      },
+      () => {
+        assert.equal(isIosNativeAudioAvailable(), false)
+      },
+    )
+
+    await withMockCapacitor(
+      {
+        isNativePlatform: () => true,
+        getPlatform: () => 'android',
+        Plugins: { NativeAudioInput: {} },
+      },
+      () => {
+        assert.equal(isIosNativeAudioAvailable(), false)
+      },
+    )
+
+    await withMockCapacitor(
+      {
+        isNativePlatform: () => true,
+        getPlatform: () => 'ios',
+        Plugins: {},
+      },
+      () => {
+        assert.equal(isIosNativeAudioAvailable(), false)
+      },
+    )
+
+    await withMockCapacitor(
+      {
+        isNativePlatform: () => true,
+        getPlatform: () => 'ios',
+        Plugins: { NativeAudioInput: {} },
+      },
+      () => {
+        assert.equal(isIosNativeAudioAvailable(), true)
+      },
+    )
+  })
+})
+
+describe('NativeAudioInput: bridge methods (happy & error paths)', () => {
+  it('lists, deduplicates, and normalizes native audio inputs', async () => {
+    const plugin = {
+      async listInputs() {
+        return {
+          inputs: [
+            { deviceId: 'usb-irig-1', label: 'iRig HD 2', portType: 'USBAudio', channels: 2, isUsb: true },
+            { deviceId: 'usb-irig-1', label: 'Duplicate', portType: 'USBAudio', channels: 2, isUsb: true },
+            { deviceId: 'builtin-mic', label: '  ', portType: 'MicrophoneBuiltIn', channels: 1, isUsb: false },
+            { deviceId: '', label: 'Empty ID ignored', portType: 'USBAudio', channels: 2, isUsb: true },
+          ],
+        }
+      },
+    }
+
+    await withMockCapacitor(
+      {
+        isNativePlatform: () => true,
+        getPlatform: () => 'ios',
+        Plugins: { NativeAudioInput: plugin },
+      },
+      async () => {
+        const inputs = await listNativeAudioInputs()
+        assert.equal(inputs.length, 2)
+        assert.deepEqual(inputs[0], {
+          deviceId: 'usb-irig-1',
+          label: 'iRig HD 2',
+          portType: 'USBAudio',
+          channels: 2,
+          isUsb: true,
+        })
+        assert.equal(inputs[1].deviceId, 'builtin-mic')
+        assert.equal(inputs[1].label, '入力デバイス 1')
+        assert.equal(inputs[1].isUsb, false)
+      },
+    )
+  })
+
+  it('starts/stops monitor with optional scope and polls clamped input levels', async () => {
+    const startCalls: unknown[] = []
+    const stopCalls: unknown[] = []
+    const plugin = {
+      async startMonitor(opts: unknown) {
+        startCalls.push(opts)
+        return {
+          label: 'iRig HD 2',
+          deviceId: 'usb-irig-1',
+          channelCount: 2,
+          sampleRate: 48000,
+          fellBackToDefault: false,
+          outputEnabled: false,
+        }
+      },
+      async stopMonitor(opts?: unknown) {
+        stopCalls.push(opts)
+        return { stopped: true }
+      },
+      async getInputLevels() {
+        return {
+          channelPeaks: [0.75, 1.4, -0.2, Number.NaN],
+          monoPeak: 0.75,
+          channelCount: 4,
+          sampleRate: 48000,
+          label: 'iRig HD 2',
+          isRecording: false,
+          limitReached: false,
+        }
+      },
+    }
+
+    await withMockCapacitor(
+      {
+        isNativePlatform: () => true,
+        getPlatform: () => 'ios',
+        Plugins: { NativeAudioInput: plugin },
+      },
+      async () => {
+        const started = await startNativeMonitor({
+          inputDeviceId: 'usb-irig-1',
+          channelMode: 'ch1',
+          outputEnabled: false,
+          scope: 'test',
+        })
+        assert.deepEqual(startCalls[0], {
+          inputDeviceId: 'usb-irig-1',
+          channelMode: 'ch1',
+          outputEnabled: false,
+          scope: 'test',
+        })
+        assert.equal(started.label, 'iRig HD 2')
+        assert.equal(started.channelCount, 2)
+        assert.equal(started.sampleRate, 48000)
+        assert.equal(started.outputEnabled, false)
+
+        const levels = await getNativeInputLevels()
+        assert.deepEqual(levels.channelPeaks, [0.75, 1, 0, 0])
+        assert.equal(levels.monoPeak, 0.75)
+        assert.equal(levels.channelCount, 4)
+
+        await stopNativeMonitor('test')
+        await stopNativeMonitor('track')
+        assert.deepEqual(stopCalls, [{ scope: 'test' }, { scope: 'track' }])
+      },
+    )
+  })
+
+  it('decodes Base64 WAV from stopNativeRecording into exact Uint8Array bytes', async () => {
+    const samples = [0, 12000, -12000, 32767, -32768]
+    const { base64, expectedBytes } = buildTestWavBase64(samples, 48000)
+    let aborted = false
+    const plugin = {
+      async startRecording() {
+        return {
+          label: 'iRig HD 2',
+          deviceId: 'usb-irig-1',
+          channelCount: 2,
+          sampleRate: 48000,
+          fellBackToDefault: false,
+        }
+      },
+      async stopRecording() {
+        return {
+          wavBase64: base64,
+          sampleRate: 48000,
+          sampleCount: samples.length,
+          limitReached: false,
+        }
+      },
+      async abortRecording() {
+        aborted = true
+        return { aborted: true }
+      },
+    }
+
+    await withMockCapacitor(
+      {
+        isNativePlatform: () => true,
+        getPlatform: () => 'ios',
+        Plugins: { NativeAudioInput: plugin },
+      },
+      async () => {
+        const startInfo = await startNativeRecording({
+          inputDeviceId: 'usb-irig-1',
+          channelMode: 'ch1',
+        })
+        assert.equal(startInfo.sampleRate, 48000)
+
+        const stopRes = await stopNativeRecording()
+        assert.equal(stopRes.sampleRate, 48000)
+        assert.equal(stopRes.sampleCount, samples.length)
+        assert.equal(stopRes.limitReached, false)
+        assert.deepEqual(Array.from(stopRes.wavBytes), Array.from(expectedBytes))
+
+        await abortNativeRecording()
+        assert.equal(aborted, true)
+      },
+    )
+  })
+
+  it('throws on unavailable plugin, rejected calls, or malformed wavBase64', async () => {
+    await withMockCapacitor(undefined, async () => {
+      await assert.rejects(() => listNativeAudioInputs(), /unavailable/i)
+      await assert.rejects(
+        () => startNativeMonitor({ outputEnabled: true }),
+        /unavailable/i,
+      )
+      await assert.rejects(() => getNativeInputLevels(), /unavailable/i)
+      await assert.rejects(() => stopNativeRecording(), /unavailable/i)
+    })
+
+    const failingPlugin = {
+      async listInputs() {
+        throw Object.assign(new Error('Permission denied'), { code: 'PERMISSION_DENIED' })
+      },
+      async stopRecording() {
+        return { wavBase64: null, sampleRate: 48000, sampleCount: 0 }
+      },
+    }
+
+    await withMockCapacitor(
+      {
+        isNativePlatform: () => true,
+        getPlatform: () => 'ios',
+        Plugins: { NativeAudioInput: failingPlugin },
+      },
+      async () => {
+        await assert.rejects(() => listNativeAudioInputs(), /Permission denied/)
+        await assert.rejects(() => stopNativeRecording(), /invalid wavBase64/i)
+      },
+    )
+  })
+
+  it('routes createMicRecorder through native plugin on iOS and returns MicRecordingResult', async () => {
+    const sampleRate = 48000
+    const samples = Array.from({ length: 24000 }, (_, i) =>
+      Math.round(Math.sin((i / sampleRate) * 440 * Math.PI * 2) * 16000),
+    )
+    const { base64 } = buildTestWavBase64(samples, sampleRate)
+    let startOpts: unknown = null
+    let abortCalls = 0
+
+    const plugin = {
+      async listInputs() {
+        return {
+          inputs: [{ deviceId: 'usb-irig-1', label: 'iRig HD 2', portType: 'USBAudio', channels: 2, isUsb: true }],
+        }
+      },
+      async startRecording(opts: unknown) {
+        startOpts = opts
+        return {
+          label: 'iRig HD 2',
+          deviceId: 'usb-irig-1',
+          channelCount: 2,
+          sampleRate,
+          fellBackToDefault: false,
+        }
+      },
+      async getInputLevels() {
+        return {
+          channelPeaks: [0.5, 0.0],
+          monoPeak: 0.5,
+          channelCount: 2,
+          sampleRate,
+          label: 'iRig HD 2',
+          isRecording: true,
+          limitReached: false,
+        }
+      },
+      async stopRecording() {
+        return {
+          wavBase64: base64,
+          sampleRate,
+          sampleCount: samples.length,
+          limitReached: false,
+        }
+      },
+      async abortRecording() {
+        abortCalls += 1
+        return { aborted: true }
+      },
+    }
+
+    await withMockCapacitor(
+      {
+        isNativePlatform: () => true,
+        getPlatform: () => 'ios',
+        Plugins: { NativeAudioInput: plugin },
+      },
+      async () => {
+        const recorder = createMicRecorder({ getAudioContext: () => null })
+        const seenLevels: number[] = []
+        const unsub = recorder.subscribeLevel((lvl) => seenLevels.push(lvl))
+
+        await recorder.prepare({
+          inputDeviceId: 'usb-irig-1',
+          inputChannelMode: 'ch1',
+        })
+        recorder.start()
+        await new Promise((r) => setTimeout(r, 70))
+
+        const result = await recorder.stop({
+          rawStartTick: 0,
+          bpm: 120,
+          manualOffsetMs: 0,
+        })
+        unsub()
+
+        assert.deepEqual(startOpts, {
+          inputDeviceId: 'usb-irig-1',
+          channelMode: 'ch1',
+        })
+        assert.ok(seenLevels.some((v) => v >= 0.49))
+        assert.ok(result !== null)
+        assert.equal(result.sampleRate, sampleRate)
+        assert.equal(result.byteLength, 44 + samples.length * 2)
+        assert.ok(result.peaks.length > 0)
+        assert.equal(result.limitReached, false)
+
+        await recorder.prepare({ inputDeviceId: 'usb-irig-1', inputChannelMode: 'ch1' })
+        recorder.abort()
+        assert.equal(abortCalls, 1)
+      },
+    )
+  })
+
+  it('invokes setOnError and resets recorder when native startRecording rejects', async () => {
+    const plugin = {
+      async listInputs() {
+        return { inputs: [] }
+      },
+      async startRecording() {
+        throw Object.assign(new Error('USB unplugged'), { code: 'NOT_READABLE' })
+      },
+      async getInputLevels() {
+        return { channelPeaks: [], monoPeak: 0, channelCount: 1, sampleRate: 48000 }
+      },
+    }
+
+    await withMockCapacitor(
+      {
+        isNativePlatform: () => true,
+        getPlatform: () => 'ios',
+        Plugins: { NativeAudioInput: plugin },
+      },
+      async () => {
+        const recorder = createMicRecorder({ getAudioContext: () => null })
+        let receivedError: unknown = null
+        recorder.setOnError((err) => {
+          receivedError = err
+        })
+
+        await recorder.prepare({ inputDeviceId: 'usb-irig-1', inputChannelMode: 'ch1' })
+        recorder.start()
+        await new Promise((r) => setTimeout(r, 20))
+
+        assert.ok(receivedError instanceof Error)
+        assert.match(receivedError.message, /USB unplugged/)
+        const stopRes = await recorder.stop({ rawStartTick: 0, bpm: 120 })
+        assert.equal(stopRes, null)
+      },
+    )
+  })
+})

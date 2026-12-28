@@ -24,9 +24,9 @@
     "semantic_hash": ""
   },
   "package.json": {
-    "mtime": 1798458153.965623,
-    "seen": 1798458256.0088332,
-    "ast_hash": "9a660c5793d0d38966e4b8391c02e2dd",
+    "mtime": 1798464214.5355759,
+    "seen": 1798464270.7472894,
+    "ast_hash": "1fa4e535ee004a54abb81a56ae34ee68",
     "semantic_hash": ""
   },
   "src/App.tsx": {
@@ -498,9 +498,9 @@
     "semantic_hash": ""
   },
   "src/audio/micRecorder.ts": {
-    "mtime": 1798453828.32215,
-    "seen": 1798453969.8871057,
-    "ast_hash": "56be719c566663f7696e31ebd41011b8",
+    "mtime": 1798464184.4278018,
+    "seen": 1798464270.7472894,
+    "ast_hash": "f8c7df9d62a92ea693317f1f8f647759",
     "semantic_hash": ""
   },
   "src/audio/wavCodec.ts": {
@@ -888,9 +888,9 @@
     "semantic_hash": ""
   },
   "src/components/modals/LatencyCalibrationModal.tsx": {
-    "mtime": 1798454208.5281067,
-    "seen": 1798458256.0180426,
-    "ast_hash": "c05aa1423491526cf3c400ebe5f6e5d2",
+    "mtime": 1798464184.4108877,
+    "seen": 1798464270.7563012,
+    "ast_hash": "aa46931f3fd6476a52e562aee8b90779",
     "semantic_hash": ""
   },
   "src/domain/clipEdit.ts": {
@@ -1128,9 +1128,9 @@
     "semantic_hash": ""
   },
   "src/state/hooks/useAudioInputMonitor.ts": {
-    "mtime": 1798455091.684632,
-    "seen": 1798458256.0379555,
-    "ast_hash": "0eaef4cb6f0c2141a1dfce5c8d06d233",
+    "mtime": 1798464184.4237854,
+    "seen": 1798464270.7719417,
+    "ast_hash": "823e6e1a6facb33f131dcd0cec2d75a9",
     "semantic_hash": ""
   },
   "tests/e2e/smoke.mjs": {
@@ -1260,9 +1260,9 @@
     "semantic_hash": ""
   },
   ".github/workflows/ios-unsigned-ipa.yml": {
-    "mtime": 1798458145.5661983,
-    "seen": 1798458256.0078323,
-    "ast_hash": "95c18dd216ecc2fca6de814ee726d8cf",
+    "mtime": 1798462293.7451081,
+    "seen": 1798464270.7412758,
+    "ast_hash": "89ac828fb47b10280a3dc8e59f45a424",
     "semantic_hash": ""
   },
   "capacitor.config.ts": {
@@ -1302,9 +1302,9 @@
     "semantic_hash": ""
   },
   "ios/App/App/CapacitorView.swift": {
-    "mtime": 1797975880.0,
-    "seen": 1798458256.0088332,
-    "ast_hash": "6d4a5dc91fb3351370430619378d99c7",
+    "mtime": 1798464081.2113554,
+    "seen": 1798464270.7472894,
+    "ast_hash": "4cdc056af07efaab43eaab9e50da4a6f",
     "semantic_hash": ""
   },
   "ios/App/App/SceneDelegate.swift": {
@@ -1353,6 +1353,24 @@
     "mtime": 1797975880.0,
     "seen": 1798458256.0549364,
     "ast_hash": "958532b95c3e7d4997327dc977b80600",
+    "semantic_hash": ""
+  },
+  "ios/App/App/NativeAudioInputPlugin.swift": {
+    "mtime": 1798464184.406884,
+    "seen": 1798464270.7472894,
+    "ast_hash": "90459035ce16fcc20732d7ae2bb56206",
+    "semantic_hash": ""
+  },
+  "src/audio/nativeAudioInput.ts": {
+    "mtime": 1798464106.845036,
+    "seen": 1798464270.7472894,
+    "ast_hash": "549f81a1260b47e58a094d821754e4c4",
+    "semantic_hash": ""
+  },
+  "tests/native_audio_input.test.ts": {
+    "mtime": 1798464214.5109441,
+    "seen": 1798464270.7803652,
+    "ast_hash": "7117b22e5c480e6deaec8ed3c6921333",
     "semantic_hash": ""
   },
   "package-lock.json": {

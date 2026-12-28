@@ -3,6 +3,13 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { formatMicErrorNotice } from '../../audio/micRecorder.ts'
 import { acquireAudioInputStream } from '../../audio/monoInputMixer.ts'
 import {
+  getNativeInputLevels,
+  isIosNativeAudioAvailable,
+  listNativeAudioInputs,
+  startNativeMonitor,
+  stopNativeMonitor,
+} from '../../audio/nativeAudioInput.ts'
+import {
   clampManualLatencyOffsetMs,
   MAX_MANUAL_LATENCY_OFFSET_MS,
   MIN_MANUAL_LATENCY_OFFSET_MS,
@@ -65,6 +72,14 @@ async function listAudioDevices(
   kind: 'audioinput' | 'audiooutput',
   fallbackPrefix: string,
 ): Promise<readonly AudioDeviceOption[]> {
+  if (kind === 'audioinput' && isIosNativeAudioAvailable()) {
+    try {
+      const nativeInputs = await listNativeAudioInputs()
+      return nativeInputs.map((item) => ({ deviceId: item.deviceId, label: item.label }))
+    } catch {
+      return []
+    }
+  }
   const mediaDevices = globalThis.navigator?.mediaDevices
   if (!mediaDevices || typeof mediaDevices.enumerateDevices !== 'function') {
     return []
@@ -142,6 +157,8 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
   const inputTestStreamRef = useRef<MediaStream | null>(null)
   const inputTestCtxRef = useRef<AudioContext | null>(null)
   const inputTestRafRef = useRef<number | null>(null)
+  const inputTestIntervalRef = useRef<number | null>(null)
+  const inputTestNativeActiveRef = useRef(false)
   const meterFillRefs = useRef<(HTMLDivElement | null)[]>([])
   const meterDbRefs = useRef<(HTMLSpanElement | null)[]>([])
 
@@ -158,6 +175,14 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
     if (inputTestRafRef.current !== null) {
       window.cancelAnimationFrame(inputTestRafRef.current)
       inputTestRafRef.current = null
+    }
+    if (inputTestIntervalRef.current !== null) {
+      window.clearInterval(inputTestIntervalRef.current)
+      inputTestIntervalRef.current = null
+    }
+    if (inputTestNativeActiveRef.current) {
+      inputTestNativeActiveRef.current = false
+      void stopNativeMonitor('test').catch(() => {})
     }
     const stream = inputTestStreamRef.current
     inputTestStreamRef.current = null
@@ -195,7 +220,68 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
     setInputTestInfo(null)
     setInputTestActive(true)
 
+    const updateMeterDom = (ch: number, peak: number) => {
+      const clamped = Math.min(1, Math.max(0, peak))
+      const fillEl = meterFillRefs.current[ch]
+      if (fillEl) {
+        fillEl.style.transform = `scaleX(${clamped})`
+        fillEl.dataset.level = clamped >= 0.95 ? 'peak' : clamped >= 0.65 ? 'warn' : 'ok'
+      }
+      const dbEl = meterDbRefs.current[ch]
+      if (dbEl) {
+        dbEl.textContent =
+          peak > 0.0001 ? `${Math.max(-60, Math.round(20 * Math.log10(peak)))} dB` : '-∞'
+      }
+    }
+
     try {
+      if (isIosNativeAudioAvailable()) {
+        const started = await startNativeMonitor({
+          inputDeviceId,
+          channelMode: inputChannelMode,
+          outputEnabled: false,
+          scope: 'test',
+        })
+        if (myGen !== inputTestGenRef.current) {
+          void stopNativeMonitor('test').catch(() => {})
+          return
+        }
+        inputTestNativeActiveRef.current = true
+        const detectedChannels = Math.max(1, Math.min(8, started.channelCount))
+        meterFillRefs.current.length = detectedChannels
+        meterDbRefs.current.length = detectedChannels
+        setInputTestInfo({
+          label: started.label || '既定の入力デバイス',
+          channelCount: detectedChannels,
+          sampleRate: started.sampleRate,
+          fellBackToDefault: started.fellBackToDefault,
+        })
+
+        let pollInFlight = false
+        const pollNativeLevels = () => {
+          if (pollInFlight || myGen !== inputTestGenRef.current) {
+            return
+          }
+          pollInFlight = true
+          void getNativeInputLevels()
+            .then((levels) => {
+              if (myGen !== inputTestGenRef.current) {
+                return
+              }
+              for (let ch = 0; ch < detectedChannels; ch++) {
+                updateMeterDom(ch, levels.channelPeaks[ch] ?? 0)
+              }
+            })
+            .catch(() => {})
+            .finally(() => {
+              pollInFlight = false
+            })
+        }
+        pollNativeLevels()
+        inputTestIntervalRef.current = window.setInterval(pollNativeLevels, 50)
+        return
+      }
+
       const acquired = await acquireAudioInputStream(inputDeviceId)
       if (myGen !== inputTestGenRef.current) {
         for (const track of acquired.stream.getTracks()) {
@@ -262,17 +348,7 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
             const abs = Math.abs(buf[j])
             if (abs > peak) peak = abs
           }
-          const clamped = Math.min(1, peak)
-          const fillEl = meterFillRefs.current[ch]
-          if (fillEl) {
-            fillEl.style.transform = `scaleX(${clamped})`
-            fillEl.dataset.level = clamped >= 0.95 ? 'peak' : clamped >= 0.65 ? 'warn' : 'ok'
-          }
-          const dbEl = meterDbRefs.current[ch]
-          if (dbEl) {
-            dbEl.textContent =
-              peak > 0.0001 ? `${Math.max(-60, Math.round(20 * Math.log10(peak)))} dB` : '-∞'
-          }
+          updateMeterDom(ch, peak)
         }
         inputTestRafRef.current = window.requestAnimationFrame(tick)
       }
@@ -284,7 +360,7 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
       stopInputTest()
       setInputTestError(formatMicErrorNotice(error))
     }
-  }, [inputDeviceId, stopInputTest])
+  }, [inputDeviceId, inputChannelMode, stopInputTest])
 
   const refreshAudioDevices = useCallback(async () => {
     setDevicesLoading(true)

@@ -628,10 +628,22 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
     micRecorder.setOnLimitReached(() => {
       void finalizeRecording(true)
     })
+    micRecorder.setOnError((error) => {
+      micRecorder.abort()
+      clearRecordingRefs()
+      transport.setRecording(false)
+      transport.setPhase('idle', null)
+      syncOrReleaseMonitorStream()
+      setUi((prev) => ({
+        ...prev,
+        notice: formatMicErrorNotice(error),
+      }))
+    })
     return () => {
       micRecorder.setOnLimitReached(null)
+      micRecorder.setOnError(null)
     }
-  }, [micRecorder, finalizeRecording])
+  }, [micRecorder, finalizeRecording, clearRecordingRefs, transport, syncOrReleaseMonitorStream])
 
   // Sync project BPM, loop range, and track mixer graph to Web Audio engine
   useEffect(() => {

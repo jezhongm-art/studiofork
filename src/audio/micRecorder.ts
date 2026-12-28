@@ -1,5 +1,6 @@
 import { clampTick, secondsToTicks } from '../domain/timebase.ts'
 import type {
+  InputChannelMode,
   MicRecorderPort,
   MicRecordingResult,
   PrepareMicOptions,
@@ -10,6 +11,14 @@ import {
   createMonoInputMixer,
   type MonoInputMixerHandle,
 } from './monoInputMixer.ts'
+import {
+  abortNativeRecording,
+  getNativeInputLevels,
+  isIosNativeAudioAvailable,
+  listNativeAudioInputs,
+  startNativeRecording,
+  stopNativeRecording,
+} from './nativeAudioInput.ts'
 import { DEFAULT_PEAK_BINS } from './peaks.ts'
 import {
   computeLatencyCompensation,
@@ -19,6 +28,7 @@ import {
   float32ToInt16,
   trimInt16Chunks,
   trimSilenceFromInt16Chunks,
+  WAV_HEADER_BYTES,
 } from './wavCodec.ts'
 
 const WORKLET_URL = '/worklets/recorder-processor.js'
@@ -68,22 +78,75 @@ export function formatMicErrorNotice(error: unknown): string {
 }
 
 function classifyMicError(error: unknown): MicRecorderErrorCode {
-  if (error && typeof error === 'object' && 'name' in error) {
-    const name = String((error as { name: unknown }).name)
-    if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
-      return 'permission-denied'
+  if (error && typeof error === 'object') {
+    if ('code' in error) {
+      const code = String((error as { code: unknown }).code).toUpperCase()
+      if (code === 'PERMISSION_DENIED') return 'permission-denied'
+      if (code === 'NOT_FOUND') return 'not-found'
+      if (code === 'NOT_READABLE') return 'not-readable'
     }
-    if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
-      return 'not-found'
-    }
-    if (name === 'NotReadableError' || name === 'TrackStartError') {
-      return 'not-readable'
-    }
-    if (name === 'AbortError') {
-      return 'aborted'
+    if ('name' in error) {
+      const name = String((error as { name: unknown }).name)
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
+        return 'permission-denied'
+      }
+      if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+        return 'not-found'
+      }
+      if (name === 'NotReadableError' || name === 'TrackStartError') {
+        return 'not-readable'
+      }
+      if (name === 'AbortError') {
+        return 'aborted'
+      }
     }
   }
   return 'unknown'
+}
+
+function extractPcmInt16FromWav(wavBytes: Uint8Array<ArrayBuffer>): Int16Array<ArrayBuffer> {
+  if (wavBytes.byteLength < WAV_HEADER_BYTES) {
+    return new Int16Array(new ArrayBuffer(0))
+  }
+  const view = new DataView(wavBytes.buffer, wavBytes.byteOffset, wavBytes.byteLength)
+  let dataOffset: number = WAV_HEADER_BYTES
+  let dataByteLength: number = wavBytes.byteLength - WAV_HEADER_BYTES
+
+  // Locate RIFF 'data' chunk in case extra metadata chunks precede PCM payload
+  const isRiffWave =
+    wavBytes[0] === 0x52 &&
+    wavBytes[1] === 0x49 &&
+    wavBytes[2] === 0x46 &&
+    wavBytes[3] === 0x46 &&
+    wavBytes[8] === 0x57 &&
+    wavBytes[9] === 0x41 &&
+    wavBytes[10] === 0x56 &&
+    wavBytes[11] === 0x45
+  if (isRiffWave) {
+    let cursor = 12
+    while (cursor + 8 <= wavBytes.byteLength) {
+      const isData =
+        wavBytes[cursor] === 0x64 &&
+        wavBytes[cursor + 1] === 0x61 &&
+        wavBytes[cursor + 2] === 0x74 &&
+        wavBytes[cursor + 3] === 0x61
+      const chunkSize = view.getUint32(cursor + 4, true)
+      if (isData) {
+        dataOffset = cursor + 8
+        dataByteLength = Math.min(chunkSize, wavBytes.byteLength - dataOffset)
+        break
+      }
+      const paddedSize = chunkSize + (chunkSize & 1)
+      cursor += 8 + paddedSize
+    }
+  }
+
+  const sampleCount = Math.max(0, Math.floor(dataByteLength / 2))
+  const pcm = new Int16Array(new ArrayBuffer(sampleCount * 2))
+  for (let i = 0; i < sampleCount; i++) {
+    pcm[i] = view.getInt16(dataOffset + i * 2, true)
+  }
+  return pcm
 }
 
 export interface CreateMicRecorderOptions {
@@ -106,6 +169,7 @@ function stopMediaStream(stream: MediaStream | null): void {
 
 export interface MicRecorderInstance extends MicRecorderPort {
   setOnLimitReached(handler: (() => void) | null): void
+  setOnError(handler: ((error: unknown) => void) | null): void
 }
 
 export function createMicRecorder({
@@ -117,6 +181,7 @@ export function createMicRecorder({
   const workletLoadedContexts = new WeakSet<AudioContext>()
 
   let limitReachedHandler: (() => void) | null = onLimitReached ?? null
+  let errorHandler: ((error: unknown) => void) | null = null
 
   let sessionGen = 0
   let stream: MediaStream | null = null
@@ -136,10 +201,24 @@ export function createMicRecorder({
   let limitNotified = false
   let flushResolve: (() => void) | null = null
 
+  let nativeMode = false
+  let nativeInputDeviceId = ''
+  let nativeChannelMode: InputChannelMode = 'auto-mono'
+  let nativeRecordingActive = false
+  let nativeStartPromise: Promise<void> | null = null
+  let nativeLevelTimer: ReturnType<typeof setInterval> | null = null
+
   function emitLevel(level: number): void {
     const safeLevel = Number.isFinite(level) ? Math.min(1, Math.max(0, level)) : 0
     for (const listener of levelListeners) {
       listener(safeLevel)
+    }
+  }
+
+  function stopNativeLevelPolling(): void {
+    if (nativeLevelTimer !== null) {
+      globalThis.clearInterval(nativeLevelTimer)
+      nativeLevelTimer = null
     }
   }
 
@@ -180,6 +259,10 @@ export function createMicRecorder({
   }
 
   function releaseHardwareSync(): void {
+    stopNativeLevelPolling()
+    nativeMode = false
+    nativeRecordingActive = false
+    nativeStartPromise = null
     disconnectNodesSync()
     if (ownsStream) {
       stopMediaStream(stream)
@@ -189,6 +272,105 @@ export function createMicRecorder({
     activeCtx = null
     capturing = false
     emitLevel(0)
+  }
+
+  function finalizeRecordedPcm(
+    rawChunks: readonly Int16Array<ArrayBuffer>[],
+    rawTotalSamples: number,
+    currentSampleRate: number,
+    rawLatencySec: number,
+    wasLimitReached: boolean,
+    options?: StopRecordingOptions,
+  ): MicRecordingResult | null {
+    const assetId = options?.assetId
+    if (rawTotalSamples <= 0 || rawChunks.length === 0) {
+      console.info('[recorder]', { event: 'stopped-empty', assetId })
+      return null
+    }
+
+    const bpm = options?.bpm ?? 120
+    const rawStartTick = options?.rawStartTick ?? 0
+
+    const comp = computeLatencyCompensation(
+      rawStartTick,
+      rawLatencySec,
+      bpm,
+      currentSampleRate,
+      rawTotalSamples,
+      options?.manualOffsetMs ?? 0,
+    )
+
+    if (comp.isTooShort) {
+      console.info('[recorder]', {
+        event: 'stopped-too-short',
+        assetId,
+        rawTotalSamples,
+        trimSamples: comp.trimSamples,
+      })
+      return null
+    }
+
+    const trimmed = trimInt16Chunks(rawChunks, comp.trimSamples)
+    if (trimmed.totalSamples <= 0) {
+      return null
+    }
+
+    let finalChunks = trimmed.chunks
+    let finalSamples = trimmed.totalSamples
+    let adjustedStartTick = comp.adjustedStartTick
+    let trimmedLeadingSec = 0
+
+    if (options?.autoTrimSilence) {
+      const silenceTrim = trimSilenceFromInt16Chunks(finalChunks, currentSampleRate)
+      if (silenceTrim.totalSamples > 0 && silenceTrim.wasTrimmed) {
+        finalChunks = silenceTrim.chunks
+        finalSamples = silenceTrim.totalSamples
+        trimmedLeadingSec = silenceTrim.trimmedLeadingSec
+        // Advance startTick by the trimmed leading silence so beat alignment stays 0ms drift
+        adjustedStartTick = clampTick(
+          comp.adjustedStartTick + secondsToTicks(trimmedLeadingSec, bpm),
+        )
+      }
+    }
+
+    const peaks = computePeaksFromInt16Chunks(
+      finalChunks,
+      finalSamples,
+      DEFAULT_PEAK_BINS,
+    )
+    const dataByteLength = finalSamples * 2
+    const header = createWavHeader(dataByteLength, currentSampleRate, 1)
+    const wavBlob = new Blob([header, ...finalChunks], { type: 'audio/wav' })
+    const byteLength = wavBlob.size
+    const durationSec = finalSamples / currentSampleRate
+    const durationTicks =
+      finalSamples === trimmed.totalSamples
+        ? comp.durationTicks
+        : secondsToTicks(durationSec, bpm)
+
+    console.info('[recorder]', {
+      event: 'stopped-ok',
+      assetId,
+      durationSec: Math.round(durationSec * 1000) / 1000,
+      byteLength,
+      trimmedSamples: comp.trimSamples,
+      trimmedLeadingSec: Math.round(trimmedLeadingSec * 1000) / 1000,
+      startTick: adjustedStartTick,
+      limitReached: wasLimitReached,
+    })
+
+    return {
+      wavBlob,
+      peaks,
+      durationSec,
+      durationTicks,
+      startTick: adjustedStartTick,
+      sampleRate: currentSampleRate,
+      byteLength,
+      trimmedSamples: comp.trimSamples,
+      trimmedLeadingSec,
+      limitReached: wasLimitReached,
+    }
   }
 
   function resetBuffers(): void {
@@ -248,6 +430,30 @@ export function createMicRecorder({
       const myGen = ++sessionGen
       releaseHardwareSync()
       resetBuffers()
+
+      if (isIosNativeAudioAvailable()) {
+        nativeInputDeviceId = options?.inputDeviceId ?? ''
+        nativeChannelMode = options?.inputChannelMode ?? 'auto-mono'
+        try {
+          await listNativeAudioInputs()
+        } catch (error) {
+          if (myGen !== sessionGen) {
+            throw new MicRecorderError('aborted', 'Recording prepare aborted')
+          }
+          const code = classifyMicError(error)
+          console.warn('[recorder]', { event: 'native-prepare-failed', code, error: String(error) })
+          throw new MicRecorderError(code, 'Failed to prepare native audio input', error)
+        }
+        if (myGen !== sessionGen) {
+          throw new MicRecorderError('aborted', 'Recording prepare aborted')
+        }
+        nativeMode = true
+        activeCtx = getAudioContext()
+        sampleRate = activeCtx?.sampleRate || 48000
+        maxSamples = computeMaxRecordingSamples(sampleRate)
+        console.info('[recorder]', { event: 'prepared-native', sampleRate, maxSamples })
+        return
+      }
 
       const sharedStream = options?.sharedStream ?? null
       const hasLiveSharedStream =
@@ -370,6 +576,68 @@ export function createMicRecorder({
     },
 
     start(): void {
+      if (nativeMode) {
+        const myGen = sessionGen
+        resetBuffers()
+        capturing = true
+        nativeRecordingActive = true
+
+        nativeStartPromise = startNativeRecording({
+          inputDeviceId: nativeInputDeviceId,
+          channelMode: nativeChannelMode,
+        })
+          .then((info) => {
+            if (myGen !== sessionGen) {
+              void abortNativeRecording().catch(() => {})
+              return
+            }
+            if (info.sampleRate && info.sampleRate > 0) {
+              sampleRate = info.sampleRate
+              maxSamples = computeMaxRecordingSamples(sampleRate)
+            }
+          })
+          .catch((error) => {
+            if (myGen !== sessionGen) {
+              return
+            }
+            console.warn('[recorder]', { event: 'native-start-failed', error: String(error) })
+            resetBuffers()
+            releaseHardwareSync()
+            if (errorHandler) {
+              errorHandler(error)
+            } else {
+              limitReachedHandler?.()
+            }
+          })
+
+        let pollInFlight = false
+        nativeLevelTimer = globalThis.setInterval(() => {
+          if (pollInFlight || myGen !== sessionGen || !nativeRecordingActive) {
+            return
+          }
+          pollInFlight = true
+          void getNativeInputLevels()
+            .then((levels) => {
+              if (myGen !== sessionGen || !nativeRecordingActive) {
+                return
+              }
+              emitLevel(levels.monoPeak)
+              if (levels.limitReached && !limitNotified) {
+                limitReached = true
+                limitNotified = true
+                console.info('[recorder]', { event: 'native-limit-reached', sampleRate })
+                limitReachedHandler?.()
+              }
+            })
+            .catch(() => {})
+            .finally(() => {
+              pollInFlight = false
+            })
+        }, 50)
+        console.info('[recorder]', { event: 'started-native', sampleRate })
+        return
+      }
+
       if (!workletNode || !stream) {
         return
       }
@@ -380,11 +648,59 @@ export function createMicRecorder({
 
     async stop(options?: StopRecordingOptions): Promise<MicRecordingResult | null> {
       const myGen = sessionGen
+
+      if (nativeMode) {
+        const currentCtx = activeCtx
+        const pendingStart = nativeStartPromise
+        stopNativeLevelPolling()
+        nativeRecordingActive = false
+
+        if (pendingStart) {
+          await pendingStart
+        }
+        if (myGen !== sessionGen) {
+          return null
+        }
+
+        let nativeResult: Awaited<ReturnType<typeof stopNativeRecording>>
+        try {
+          nativeResult = await stopNativeRecording()
+        } catch (error) {
+          console.warn('[recorder]', { event: 'native-stop-failed', error: String(error) })
+          if (myGen === sessionGen) {
+            releaseHardwareSync()
+          }
+          return null
+        }
+
+        if (myGen !== sessionGen) {
+          return null
+        }
+
+        const wasLimitReached = limitReached || nativeResult.limitReached
+        const nativeSampleRate = nativeResult.sampleRate || sampleRate
+        resetBuffers()
+        releaseHardwareSync()
+
+        const pcmInt16 = extractPcmInt16FromWav(nativeResult.wavBytes)
+        const rawLatencySec = currentCtx
+          ? (currentCtx.baseLatency ?? 0) + (currentCtx.outputLatency ?? 0)
+          : 0
+
+        return finalizeRecordedPcm(
+          [pcmInt16],
+          pcmInt16.length,
+          nativeSampleRate,
+          rawLatencySec,
+          wasLimitReached,
+          options,
+        )
+      }
+
       const currentWorklet = workletNode
       const currentCtx = activeCtx
       const currentSampleRate = sampleRate
       const wasLimitReached = limitReached
-      const assetId = options?.assetId
 
       if (currentWorklet) {
         try {
@@ -428,100 +744,22 @@ export function createMicRecorder({
       capturing = false
       releaseHardwareSync()
 
-      if (rawTotalSamples <= 0 || rawChunks.length === 0) {
-        console.info('[recorder]', { event: 'stopped-empty', assetId })
-        return null
-      }
-
       const rawLatencySec = currentCtx
         ? (currentCtx.baseLatency ?? 0) + (currentCtx.outputLatency ?? 0)
         : 0
-      const bpm = options?.bpm ?? 120
-      const rawStartTick = options?.rawStartTick ?? 0
 
-      const comp = computeLatencyCompensation(
-        rawStartTick,
-        rawLatencySec,
-        bpm,
-        currentSampleRate,
+      return finalizeRecordedPcm(
+        rawChunks,
         rawTotalSamples,
-        options?.manualOffsetMs ?? 0,
+        currentSampleRate,
+        rawLatencySec,
+        wasLimitReached,
+        options,
       )
-
-      if (comp.isTooShort) {
-        console.info('[recorder]', {
-          event: 'stopped-too-short',
-          assetId,
-          rawTotalSamples,
-          trimSamples: comp.trimSamples,
-        })
-        return null
-      }
-
-      const trimmed = trimInt16Chunks(rawChunks, comp.trimSamples)
-      if (trimmed.totalSamples <= 0) {
-        return null
-      }
-
-      let finalChunks = trimmed.chunks
-      let finalSamples = trimmed.totalSamples
-      let adjustedStartTick = comp.adjustedStartTick
-      let trimmedLeadingSec = 0
-
-      if (options?.autoTrimSilence) {
-        const silenceTrim = trimSilenceFromInt16Chunks(finalChunks, currentSampleRate)
-        if (silenceTrim.totalSamples > 0 && silenceTrim.wasTrimmed) {
-          finalChunks = silenceTrim.chunks
-          finalSamples = silenceTrim.totalSamples
-          trimmedLeadingSec = silenceTrim.trimmedLeadingSec
-          // Advance startTick by the trimmed leading silence so beat alignment stays 0ms drift
-          adjustedStartTick = clampTick(
-            comp.adjustedStartTick + secondsToTicks(trimmedLeadingSec, bpm),
-          )
-        }
-      }
-
-      const peaks = computePeaksFromInt16Chunks(
-        finalChunks,
-        finalSamples,
-        DEFAULT_PEAK_BINS,
-      )
-      const dataByteLength = finalSamples * 2
-      const header = createWavHeader(dataByteLength, currentSampleRate, 1)
-      const wavBlob = new Blob([header, ...finalChunks], { type: 'audio/wav' })
-      const byteLength = wavBlob.size
-      const durationSec = finalSamples / currentSampleRate
-      const durationTicks =
-        finalSamples === trimmed.totalSamples
-          ? comp.durationTicks
-          : secondsToTicks(durationSec, bpm)
-
-      console.info('[recorder]', {
-        event: 'stopped-ok',
-        assetId,
-        durationSec: Math.round(durationSec * 1000) / 1000,
-        byteLength,
-        trimmedSamples: comp.trimSamples,
-        trimmedLeadingSec: Math.round(trimmedLeadingSec * 1000) / 1000,
-        startTick: adjustedStartTick,
-        limitReached: wasLimitReached,
-      })
-
-      return {
-        wavBlob,
-        peaks,
-        durationSec,
-        durationTicks,
-        startTick: adjustedStartTick,
-        sampleRate: currentSampleRate,
-        byteLength,
-        trimmedSamples: comp.trimSamples,
-        trimmedLeadingSec,
-        limitReached: wasLimitReached,
-      }
     },
 
     abort(): void {
+      const wasNative = nativeMode || nativeRecordingActive
       sessionGen += 1
       if (flushResolve) {
         const resolve = flushResolve
@@ -530,6 +768,9 @@ export function createMicRecorder({
       }
       resetBuffers()
       releaseHardwareSync()
+      if (wasNative) {
+        void abortNativeRecording().catch(() => {})
+      }
       console.info('[recorder]', { event: 'aborted' })
     },
 
@@ -542,6 +783,10 @@ export function createMicRecorder({
 
     setOnLimitReached(handler: (() => void) | null): void {
       limitReachedHandler = handler
+    },
+
+    setOnError(handler: ((error: unknown) => void) | null): void {
+      errorHandler = handler
     },
   }
 }

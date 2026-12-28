@@ -11,6 +11,11 @@ import {
 } from 'react'
 import { formatMicErrorNotice, MicRecorderError } from '../../audio/micRecorder.ts'
 import { acquireAudioInputStream } from '../../audio/monoInputMixer.ts'
+import {
+  isIosNativeAudioAvailable,
+  startNativeMonitor,
+  stopNativeMonitor,
+} from '../../audio/nativeAudioInput.ts'
 import type { createWebAudioEngine } from '../../audio/webAudioEngine.ts'
 import { isTrackAudible } from '../../domain/audible.ts'
 import {
@@ -60,6 +65,7 @@ export function useAudioInputMonitor({
   setUi,
 }: UseAudioInputMonitorParams) {
   const sharedMonitorStreamRef = useRef<MediaStream | null>(null)
+  const nativeMonitorActiveRef = useRef(false)
   const monitorRequestGenRef = useRef(0)
   const monitorTipShownRef = useRef(false)
   const lastMonitorProjectIdRef = useRef(projectId)
@@ -133,6 +139,14 @@ export function useAudioInputMonitor({
       inputChannelModeRef.current = saved.inputChannelMode
       setInputChannelModeState(saved.inputChannelMode)
       audioEngine.setMonitorChannelMode(saved.inputChannelMode)
+      if (isIosNativeAudioAvailable() && nativeMonitorActiveRef.current) {
+        void startNativeMonitor({
+          inputDeviceId: inputDeviceIdRef.current,
+          channelMode: saved.inputChannelMode,
+          outputEnabled: true,
+          scope: 'track',
+        }).catch(() => {})
+      }
     },
     [audioEngine],
   )
@@ -185,6 +199,10 @@ export function useAudioInputMonitor({
   )
 
   const stopSharedMonitorStream = useCallback(() => {
+    if (nativeMonitorActiveRef.current) {
+      nativeMonitorActiveRef.current = false
+      void stopNativeMonitor('track').catch(() => {})
+    }
     audioEngine.setMonitorInput([], null)
     const stream = sharedMonitorStreamRef.current
     sharedMonitorStreamRef.current = null
@@ -212,6 +230,10 @@ export function useAudioInputMonitor({
         if (!isAudioRecording) {
           stopSharedMonitorStream()
         }
+        return
+      }
+
+      if (isIosNativeAudioAvailable()) {
         return
       }
 
@@ -264,7 +286,60 @@ export function useAudioInputMonitor({
         snap.phase === 'preparingMic' ||
         snap.phase === 'countIn' ||
         snap.phase === 'recording'
-      if (activeIds.length === 0 || isAudioRecording || !sharedMonitorStreamRef.current) {
+      if (activeIds.length === 0 || isAudioRecording) {
+        return
+      }
+
+      if (isIosNativeAudioAvailable()) {
+        if (!nativeMonitorActiveRef.current) {
+          return
+        }
+        const myGen = ++monitorRequestGenRef.current
+        void (async () => {
+          try {
+            const started = await startNativeMonitor({
+              inputDeviceId: saved.inputDeviceId,
+              channelMode: inputChannelModeRef.current,
+              outputEnabled: true,
+              scope: 'track',
+            })
+            if (myGen !== monitorRequestGenRef.current) {
+              return
+            }
+            const latestIds = projectRef.current.tracks
+              .filter((track) => track.kind === 'audio' && track.monitorEnabled === true)
+              .map((track) => track.id)
+            if (latestIds.length === 0) {
+              stopSharedMonitorStream()
+              return
+            }
+            if (started.fellBackToDefault) {
+              setUi((prev) => ({
+                ...prev,
+                notice: '選択した入力デバイスが見つからないため既定の入力を使用しました',
+              }))
+            }
+          } catch (error) {
+            if (myGen !== monitorRequestGenRef.current) {
+              return
+            }
+            const latestProject = projectRef.current
+            for (const track of latestProject.tracks) {
+              if (track.kind === 'audio' && track.monitorEnabled === true) {
+                toggleMonitor(latestProject.id, track.id, false)
+              }
+            }
+            stopSharedMonitorStream()
+            setUi((prev) => ({
+              ...prev,
+              notice: formatMicErrorNotice(error),
+            }))
+          }
+        })()
+        return
+      }
+
+      if (!sharedMonitorStreamRef.current) {
         return
       }
       const myGen = ++monitorRequestGenRef.current
@@ -373,6 +448,55 @@ export function useAudioInputMonitor({
         }
       }
 
+      if (isIosNativeAudioAvailable()) {
+        if (nativeMonitorActiveRef.current) {
+          showMonitorNotice()
+          return
+        }
+        const myGen = ++monitorRequestGenRef.current
+        void (async () => {
+          try {
+            const started = await startNativeMonitor({
+              inputDeviceId: inputDeviceIdRef.current,
+              channelMode: inputChannelModeRef.current,
+              outputEnabled: true,
+              scope: 'track',
+            })
+            if (myGen !== monitorRequestGenRef.current) {
+              void stopNativeMonitor('track').catch(() => {})
+              return
+            }
+            nativeMonitorActiveRef.current = true
+            const latestIds = projectRef.current.tracks
+              .filter((track) => track.kind === 'audio' && track.monitorEnabled === true)
+              .map((track) => track.id)
+            if (latestIds.length === 0) {
+              stopSharedMonitorStream()
+              return
+            }
+            if (started.fellBackToDefault) {
+              setUi((prev) => ({
+                ...prev,
+                notice: '選択した入力デバイスが見つからないため既定の入力を使用しました',
+              }))
+            } else {
+              showMonitorNotice()
+            }
+          } catch (error) {
+            if (myGen !== monitorRequestGenRef.current) {
+              return
+            }
+            toggleMonitor(currentProject.id, trackId, false)
+            nativeMonitorActiveRef.current = false
+            setUi((prev) => ({
+              ...prev,
+              notice: formatMicErrorNotice(error),
+            }))
+          }
+        })()
+        return
+      }
+
       const existingStream = sharedMonitorStreamRef.current
       if (
         existingStream &&
@@ -426,7 +550,15 @@ export function useAudioInputMonitor({
         }
       })()
     },
-    [audioEngine, projectRef, isReadOnlyRef, toggleMonitor, syncOrReleaseMonitorStream, setUi],
+    [
+      audioEngine,
+      projectRef,
+      isReadOnlyRef,
+      toggleMonitor,
+      syncOrReleaseMonitorStream,
+      stopSharedMonitorStream,
+      setUi,
+    ],
   )
 
   return {
