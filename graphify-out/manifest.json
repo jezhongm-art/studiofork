@@ -24,9 +24,9 @@
     "semantic_hash": ""
   },
   "package.json": {
-    "mtime": 1798364459.981343,
-    "seen": 1798364531.6554787,
-    "ast_hash": "bfc1a62563bdb840463203baf982a1e3",
+    "mtime": 1798441351.5781648,
+    "seen": 1798441502.8522112,
+    "ast_hash": "31226e9af86ec1c63fed1e8ffe8686b5",
     "semantic_hash": ""
   },
   "src/App.tsx": {
@@ -750,9 +750,9 @@
     "semantic_hash": ""
   },
   "src/domain/aiSongstarterCore.ts": {
-    "mtime": 1798119976.5106175,
-    "seen": 1798120011.928819,
-    "ast_hash": "87b54b7b847311b49a86cbd9f48b16b6",
+    "mtime": 1798441306.6093428,
+    "seen": 1798441502.8737872,
+    "ast_hash": "91bd538ec71b35f7b7c56044945f4b2b",
     "semantic_hash": ""
   },
   "tests/m4_ai.test.ts": {
@@ -918,9 +918,9 @@
     "semantic_hash": ""
   },
   "src/audio/useHomePreviewPlayer.ts": {
-    "mtime": 1798207634.57945,
-    "seen": 1798208225.9165168,
-    "ast_hash": "4f1e236e5eb8ac4f1d454bfce0ba71c3",
+    "mtime": 1798376642.0343976,
+    "seen": 1798441502.857622,
+    "ast_hash": "fbc41c27652e4d93d25d40d306d987e9",
     "semantic_hash": ""
   },
   "src/domain/bandFolder.ts": {
@@ -1140,9 +1140,9 @@
     "semantic_hash": ""
   },
   "worker/routes/ai.ts": {
-    "mtime": 1798277679.7275884,
-    "seen": 1798278319.3950038,
-    "ast_hash": "e0ee1a42f93b1f87a9e96ead95c15266",
+    "mtime": 1798441351.566782,
+    "seen": 1798441502.897694,
+    "ast_hash": "97f59b0a9f1a1b73587af486aa33c454",
     "semantic_hash": ""
   },
   "worker/routes/assets.ts": {
@@ -1230,9 +1230,15 @@
     "semantic_hash": ""
   },
   "src/audio/usePrAbPreview.ts": {
-    "mtime": 1798376461.9011197,
-    "seen": 1798376509.9605937,
-    "ast_hash": "f2b137e6de7e27003e14c8065a0c6875",
+    "mtime": 1798376642.0423682,
+    "seen": 1798441502.857622,
+    "ast_hash": "d6aa1899025f8255448cb4c49518c91e",
+    "semantic_hash": ""
+  },
+  "tests/ai_songstarter.test.ts": {
+    "mtime": 1798441401.0218616,
+    "seen": 1798441502.8916814,
+    "ast_hash": "f26ab67b3552d37a0e61f6161b7e147d",
     "semantic_hash": ""
   },
   "package-lock.json": {

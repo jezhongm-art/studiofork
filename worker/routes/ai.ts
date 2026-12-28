@@ -1,6 +1,6 @@
 import {
   generateSongstarterBlueprint,
-  sanitizeSongstarterBlueprint,
+  synthesizeBlueprintFromDirection,
   type SongstarterRequest,
 } from '../../src/domain/aiSongstarterCore.ts'
 import type { Env } from '../env.ts'
@@ -15,27 +15,70 @@ import { getAuthenticatedUser } from './auth.ts'
 
 const MAX_AI_PROMPT_CHARS = 300
 const AI_SONGSTARTER_TIMEOUT_MS = 9000
-const WORKERS_AI_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast'
+const WORKERS_AI_MODEL = '@cf/google/gemma-4-26b-a4b-it'
 
-function extractJsonFromAiOutput(rawOutput: unknown): unknown {
-  if (rawOutput && typeof rawOutput === 'object') {
+function extractTextFromContentParts(content: unknown): string | null {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return null
+  const chunks: string[] = []
+  for (const part of content) {
+    if (
+      part &&
+      typeof part === 'object' &&
+      (part as Record<string, unknown>).type === 'text' &&
+      typeof (part as Record<string, unknown>).text === 'string'
+    ) {
+      chunks.push((part as Record<string, unknown>).text as string)
+    }
+  }
+  return chunks.length > 0 ? chunks.join('\n') : null
+}
+
+export function extractJsonFromAiOutput(rawOutput: unknown): unknown {
+  if (rawOutput && typeof rawOutput === 'object' && !Array.isArray(rawOutput)) {
     const record = rawOutput as Record<string, unknown>
-    if (record.response && typeof record.response === 'object') {
+
+    // OpenAI-compatible response: { choices: [{ message: { content } }] }
+    if (Array.isArray(record.choices) && record.choices.length > 0) {
+      const first = record.choices[0]
+      if (first && typeof first === 'object') {
+        const message = (first as Record<string, unknown>).message
+        if (message && typeof message === 'object') {
+          const text = extractTextFromContentParts((message as Record<string, unknown>).content)
+          if (text !== null) {
+            return extractJsonFromAiOutput(text)
+          }
+        }
+      }
+      return null
+    }
+
+    // Legacy Workers AI response: { response: string | object }
+    if (record.response && typeof record.response === 'object' && !Array.isArray(record.response)) {
       return record.response
     }
     if (typeof record.response === 'string') {
       return extractJsonFromAiOutput(record.response)
     }
-    if (typeof record.title === 'string' || Array.isArray(record.chords)) {
+
+    // Direct direction / blueprint JSON object
+    if (
+      typeof record.title === 'string' ||
+      Array.isArray(record.chords) ||
+      typeof record.drumStyle === 'string' ||
+      typeof record.bassStyle === 'string' ||
+      typeof record.leadStyle === 'string'
+    ) {
       return record
     }
+    return null
   }
   if (typeof rawOutput !== 'string') {
     return null
   }
-  const trimmed = rawOutput.trim()
-  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed)
-  const candidate = fenced ? fenced[1].trim() : trimmed
+  const stripped = rawOutput.replace(/<think>[\s\S]*?<\/think>/gi, '').trim()
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(stripped)
+  const candidate = fenced ? fenced[1].trim() : stripped
   const start = candidate.indexOf('{')
   const end = candidate.lastIndexOf('}')
   if (start < 0 || end <= start) {
@@ -109,19 +152,21 @@ export async function handleAiSongstarter(request: Request, env: Env): Promise<R
   if (env.AI) {
     try {
       const systemPrompt = [
-        'You are a music composition assistant for a 480 PPQ DAW (1 bar = 1920 ticks, 4 bars = 7680 ticks).',
-        'Return ONLY a single valid JSON object with NO markdown or commentary.',
+        'You are a music director for StudioFork DAW. Understand Japanese or English musical nuance, mood, genre, and chord requests.',
+        'Return ONLY a single valid JSON object with NO markdown, NO commentary, and NO note/tick arrays.',
+        'Choose a tasteful 4-bar chord progression (tensions like maj7/m9/add9/sus4, secondary dominants, and slash chords like G/B or Dm7/G are welcome) and matching groove styles.',
         'Schema:',
         '{',
-        '  "title": string,',
-        '  "bpm": number (40..240),',
+        '  "title": string (short evocative track title matching the user prompt),',
+        '  "bpm": integer (40..240),',
         '  "key": "C"|"C#"|"D"|"Eb"|"E"|"F"|"F#"|"G"|"Ab"|"A"|"Bb"|"B",',
         '  "scale": "major"|"minor",',
-        '  "chords": [string, string, string, string] (4 bars),',
-        '  "drumGrid": [boolean[16], boolean[16], boolean[16], boolean[16]] (Kick, Snare, Hi-Hat, Clap),',
-        '  "bassNotes": [{"startTick": int 0..7560, "durationTicks": int 120..1920, "pitch": int 28..55, "velocity": number 0.3..1.0}],',
-        '  "leadNotes": [{"startTick": int 0..7560, "durationTicks": int 120..1920, "pitch": int 52..84, "velocity": number 0.3..1.0}],',
-        '  "summary": string (brief Japanese description of mood and chord progression)',
+        '  "chords": [string, string, string, string] (4 standard chord symbols, 1 per bar),',
+        '  "drumStyle": "four-on-floor"|"boom-bap"|"city-pop"|"rock-8beat"|"trap-half"|"syncopated-funk",',
+        '  "bassStyle": "root-8th"|"octave-drive"|"syncopated-groove"|"walking"|"sub-808"|"pedal-pulse",',
+        '  "leadStyle": "pad-and-motif"|"arpeggio"|"riff-stab"|"pentatonic-hook"|"lofi-epiano",',
+        '  "density": "sparse"|"medium"|"busy",',
+        '  "summary": string (1-2 concise Japanese sentences describing the groove, mood, and chord progression)',
         '}',
       ].join('\n')
 
@@ -134,21 +179,28 @@ export async function handleAiSongstarter(request: Request, env: Env): Promise<R
         .filter(Boolean)
         .join('\n') || 'Genre: Lo-Fi Hip Hop\nMood: Chill'
 
+      const aiInput: Record<string, unknown> = {
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+        max_tokens: 512,
+        temperature: 0.75,
+        response_format: { type: 'json_object' },
+      }
+
       const aiResponse = await runWithTimeout(
-        env.AI.run(WORKERS_AI_MODEL as keyof AiModels, {
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: userPrompt },
-          ],
-          max_tokens: 1024,
-          temperature: 0.7,
-        }),
+        env.AI.run(
+          WORKERS_AI_MODEL as keyof AiModels,
+          aiInput as unknown as Parameters<Ai['run']>[1],
+        ),
         AI_SONGSTARTER_TIMEOUT_MS,
       )
 
       const parsed = extractJsonFromAiOutput(aiResponse)
-      if (parsed && typeof parsed === 'object') {
-        const blueprint = sanitizeSongstarterBlueprint(parsed, songstarterInput)
+      const blueprint =
+        parsed !== null ? synthesizeBlueprintFromDirection(parsed, songstarterInput) : null
+      if (blueprint) {
         return jsonResponse({
           ok: true,
           source: 'workers-ai' as const,
