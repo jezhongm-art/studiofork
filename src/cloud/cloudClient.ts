@@ -1,3 +1,4 @@
+import type { MixDoctorReport } from '../domain/aiMixDoctorCore.ts'
 import type {
   SongstarterBlueprint,
   SongstarterRequest,
@@ -787,6 +788,61 @@ export async function requestSongstarter(
   return {
     source: 'local-theory',
     blueprint: generateSongstarterBlueprint(input),
+  }
+}
+
+export type MixDoctorSource = 'workers-ai' | 'local-rules'
+
+export interface MixDoctorResult {
+  readonly source: MixDoctorSource
+  readonly report: MixDoctorReport
+}
+
+export async function requestAiMixDoctor(project: Project): Promise<MixDoctorResult> {
+  const { analyzeMixLocally, buildMixDoctorRequest, sanitizeMixDoctorReport } = await import(
+    '../domain/aiMixDoctorCore.ts'
+  )
+  const payload = buildMixDoctorRequest(project)
+  const controller = new AbortController()
+  const timerId = globalThis.setTimeout(() => controller.abort(), 12_000)
+  try {
+    const response = await fetch('/api/ai/mix-doctor', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-StudioFork-Client': '1',
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    })
+    if (response.ok) {
+      const contentType = response.headers.get('Content-Type') ?? ''
+      if (contentType.includes('application/json')) {
+        const data = (await response.json()) as {
+          readonly ok?: boolean
+          readonly source?: unknown
+          readonly report?: unknown
+        }
+        if (data?.ok && data.report) {
+          const sanitized = sanitizeMixDoctorReport(data.report, payload)
+          if (sanitized) {
+            const source: MixDoctorSource =
+              data.source === 'workers-ai' ? 'workers-ai' : 'local-rules'
+            return { source, report: sanitized }
+          }
+        }
+      }
+    }
+  } catch {
+    // Offline or Worker unavailable -> fall back to local rule-based diagnostics
+  } finally {
+    globalThis.clearTimeout(timerId)
+  }
+
+  return {
+    source: 'local-rules',
+    report: analyzeMixLocally(payload),
   }
 }
 

@@ -7,7 +7,16 @@ import {
   StemSplitCancelledError,
   type StemSplitterClient,
 } from '../../../audio/stemSplitterClient.ts'
-import { requestSongstarter, type SongstarterSource } from '../../../cloud/cloudClient.ts'
+import {
+  requestAiMixDoctor,
+  requestSongstarter,
+  type MixDoctorResult,
+  type SongstarterSource,
+} from '../../../cloud/cloudClient.ts'
+import type {
+  MixDoctorCategory,
+  MixDoctorSeverity,
+} from '../../../domain/aiMixDoctorCore.ts'
 import {
   analyzeMixdownAudio,
   computeAiMasteringSettings,
@@ -38,7 +47,7 @@ import {
 } from '../../../types/studio.ts'
 import styles from './AiToolsPanel.module.css'
 
-type AiToolKind = 'songstarter' | 'mastering' | 'splitter'
+type AiToolKind = 'songstarter' | 'mastering' | 'splitter' | 'mix-doctor'
 type SplitterSourceMode = 'file' | 'clip'
 type SplitterStage = 'idle' | 'decoding' | 'splitting' | 'saving'
 
@@ -46,6 +55,21 @@ const AI_TOOL_LABELS: Record<AiToolKind, string> = {
   songstarter: 'Songstarter',
   mastering: 'Mastering',
   splitter: 'Splitter',
+  'mix-doctor': 'Mix診断',
+}
+
+const SEVERITY_LABELS: Record<MixDoctorSeverity, string> = {
+  high: '重要',
+  medium: '推奨',
+  tip: 'ヒント',
+}
+
+const CATEGORY_LABELS: Record<MixDoctorCategory, string> = {
+  balance: 'バランス',
+  pan: 'パン',
+  eq: 'EQ',
+  dynamics: 'ダイナミクス',
+  space: '空間',
 }
 
 interface ProjectAudioClipOption {
@@ -114,6 +138,20 @@ export function AiToolsPanel() {
   const [splitProgress, setSplitProgress] = useState<number>(0)
   const [splitterFeedback, setSplitterFeedback] = useState<string | null>(null)
   const [splitterError, setSplitterError] = useState<string | null>(null)
+
+  // Mix Doctor state (scoped by project.id to auto-reset on project switch)
+  const [diagnosingProjectId, setDiagnosingProjectId] = useState<string | null>(null)
+  const isDiagnosing = diagnosingProjectId === project.id
+  const [mixDoctorState, setMixDoctorState] = useState<{
+    readonly projectId: string
+    readonly result: MixDoctorResult | null
+    readonly error: string | null
+  } | null>(null)
+
+  const mixDoctorResult =
+    mixDoctorState?.projectId === project.id ? mixDoctorState.result : null
+  const mixDoctorError =
+    mixDoctorState?.projectId === project.id ? mixDoctorState.error : null
 
   const splitterClientRef = useRef<StemSplitterClient | null>(null)
   const splitRunIdRef = useRef(0)
@@ -226,6 +264,29 @@ export function AiToolsPanel() {
       ...mastering,
       enabled: !mastering.enabled,
     })
+  }
+
+  const handleRunMixDoctor = async () => {
+    if (isDiagnosing || project.tracks.length === 0) return
+    const targetProjectId = project.id
+    setDiagnosingProjectId(targetProjectId)
+    setMixDoctorState((prev) =>
+      prev?.projectId === targetProjectId ? { ...prev, error: null } : null,
+    )
+    try {
+      const result = await requestAiMixDoctor(project)
+      if (projectRef.current.id !== targetProjectId) return
+      setMixDoctorState({ projectId: targetProjectId, result, error: null })
+    } catch (error) {
+      if (projectRef.current.id !== targetProjectId) return
+      setMixDoctorState({
+        projectId: targetProjectId,
+        result: null,
+        error: error instanceof Error ? error.message : 'ミックス診断に失敗しました。',
+      })
+    } finally {
+      setDiagnosingProjectId((prev) => (prev === targetProjectId ? null : prev))
+    }
   }
 
   const handleCancelSplit = () => {
@@ -461,13 +522,15 @@ export function AiToolsPanel() {
             ? '作りたい曲の雰囲気から、4 小節の下書きを作ります。'
             : aiTool === 'mastering'
               ? '音量と音質を整え、A/B で原音と聴き比べます。'
-              : '音声をパートごとに分け、別々のトラックに追加します。'}
+              : aiTool === 'splitter'
+                ? '音声をパートごとに分け、別々のトラックに追加します。'
+                : '各トラックの音量・パン・FX・解析値からミックスの改善点を診断します。'}
         </span>
       </div>
 
       <div className={styles.aiLayout}>
         <div className={styles.aiSegment} role="tablist" aria-label="AI ツール選択">
-          {(['songstarter', 'mastering', 'splitter'] as const).map((tool) => (
+          {(['songstarter', 'mastering', 'splitter', 'mix-doctor'] as const).map((tool) => (
             <button
               key={tool}
               id={`${aiTabsId}-tab-${tool}`}
@@ -873,6 +936,108 @@ export function AiToolsPanel() {
               {splitterError && (
                 <p className={styles.errorBox} role="alert">
                   {splitterError}
+                </p>
+              )}
+            </div>
+          )}
+
+          {aiTool === 'mix-doctor' && (
+            <div className={styles.mixDoctorWrap} data-testid="ai-mix-doctor-panel">
+              <div className={styles.aiFormRow}>
+                <button
+                  type="button"
+                  className={styles.runBtn}
+                  data-testid="ai-mix-doctor-run-btn"
+                  disabled={isDiagnosing || project.tracks.length === 0}
+                  onClick={() => void handleRunMixDoctor()}
+                >
+                  {isDiagnosing ? (
+                    <Loader2 size={14} aria-hidden="true" className={styles.spin} />
+                  ) : (
+                    <Sparkles size={14} aria-hidden="true" />
+                  )}
+                  <span>{isDiagnosing ? '診断中…' : '現在のミックスを診断'}</span>
+                </button>
+                {!mastering?.analysis && (
+                  <span className={styles.mixHint}>
+                    Mastering タブで解析済みだと音圧・帯域バランスも診断に含まれます
+                  </span>
+                )}
+              </div>
+
+              {mixDoctorResult && (
+                <div className={styles.mixResults} aria-live="polite">
+                  <div className={styles.resultBanner} role="status">
+                    <span
+                      className={`${styles.sourceBadge} ${
+                        mixDoctorResult.source === 'workers-ai'
+                          ? styles.sourceCloud
+                          : styles.sourceLocal
+                      }`}
+                    >
+                      {mixDoctorResult.source === 'workers-ai' ? 'Gemma 4 AI' : 'ローカル診断'}
+                    </span>
+                    <span className={styles.resultText}>{mixDoctorResult.report.headline}</span>
+                  </div>
+
+                  <div className={styles.findingsList}>
+                    {mixDoctorResult.report.findings.map((finding, idx) => (
+                      <article key={`${finding.category}-${idx}`} className={styles.findingCard}>
+                        <div className={styles.findingHeader}>
+                          <span
+                            className={`${styles.severityBadge} ${
+                              finding.severity === 'high'
+                                ? styles.sevHigh
+                                : finding.severity === 'medium'
+                                  ? styles.sevMedium
+                                  : styles.sevTip
+                            }`}
+                          >
+                            {SEVERITY_LABELS[finding.severity]}
+                          </span>
+                          <span className={styles.categoryTag}>
+                            {CATEGORY_LABELS[finding.category]}
+                          </span>
+                          {finding.trackId ? (
+                            <button
+                              type="button"
+                              className={styles.trackChip}
+                              onClick={() => {
+                                selectTrack(finding.trackId!)
+                                setNotice(
+                                  `トラック「${finding.trackName ?? finding.trackId}」を選択しました。`,
+                                )
+                              }}
+                            >
+                              {finding.trackName ?? finding.trackId}
+                            </button>
+                          ) : finding.trackName ? (
+                            <span className={styles.trackLabel}>{finding.trackName}</span>
+                          ) : null}
+                        </div>
+                        <h4 className={styles.findingTitle}>{finding.title}</h4>
+                        <p className={styles.findingDetail}>{finding.detail}</p>
+                        <p className={styles.findingAction}>次の一手: {finding.actionHint}</p>
+                      </article>
+                    ))}
+                  </div>
+
+                  {mixDoctorResult.report.strengths.length > 0 && (
+                    <div className={styles.strengthsBox}>
+                      <span className={styles.strengthsTitle}>良い点</span>
+                      <ul className={styles.strengthsList}>
+                        {mixDoctorResult.report.strengths.map((item, idx) => (
+                          <li key={idx}>{item}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {mixDoctorError && (
+                <p className={styles.errorBox} role="alert">
+                  {mixDoctorError}
                 </p>
               )}
             </div>

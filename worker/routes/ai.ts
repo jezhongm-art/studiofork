@@ -1,4 +1,9 @@
 import {
+  analyzeMixLocally,
+  sanitizeMixDoctorReport,
+  sanitizeMixDoctorRequest,
+} from '../../src/domain/aiMixDoctorCore.ts'
+import {
   generateSongstarterBlueprint,
   synthesizeBlueprintFromDirection,
   type SongstarterRequest,
@@ -15,7 +20,16 @@ import { getAuthenticatedUser } from './auth.ts'
 
 const MAX_AI_PROMPT_CHARS = 300
 const AI_SONGSTARTER_TIMEOUT_MS = 9000
+const AI_MIX_DOCTOR_TIMEOUT_MS = 10000
 const WORKERS_AI_MODEL = '@cf/google/gemma-4-26b-a4b-it'
+
+export interface RunGemmaJsonOptions {
+  readonly systemPrompt: string
+  readonly userPrompt: string
+  readonly maxTokens: number
+  readonly temperature: number
+  readonly timeoutMs: number
+}
 
 function extractTextFromContentParts(content: unknown): string | null {
   if (typeof content === 'string') return content
@@ -61,13 +75,15 @@ export function extractJsonFromAiOutput(rawOutput: unknown): unknown {
       return extractJsonFromAiOutput(record.response)
     }
 
-    // Direct direction / blueprint JSON object
+    // Direct direction / blueprint / mix-doctor JSON object
     if (
       typeof record.title === 'string' ||
       Array.isArray(record.chords) ||
       typeof record.drumStyle === 'string' ||
       typeof record.bassStyle === 'string' ||
-      typeof record.leadStyle === 'string'
+      typeof record.leadStyle === 'string' ||
+      typeof record.headline === 'string' ||
+      Array.isArray(record.findings)
     ) {
       return record
     }
@@ -105,6 +121,33 @@ async function runWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promis
       clearTimeout(timerId)
     }
   }
+}
+
+export async function runGemmaJson(
+  env: Env,
+  options: RunGemmaJsonOptions,
+): Promise<unknown | null> {
+  if (!env.AI) return null
+
+  const aiInput: Record<string, unknown> = {
+    messages: [
+      { role: 'system', content: options.systemPrompt },
+      { role: 'user', content: options.userPrompt },
+    ],
+    max_tokens: options.maxTokens,
+    temperature: options.temperature,
+    response_format: { type: 'json_object' },
+  }
+
+  const aiResponse = await runWithTimeout(
+    env.AI.run(
+      WORKERS_AI_MODEL as keyof AiModels,
+      aiInput as unknown as Parameters<Ai['run']>[1],
+    ),
+    options.timeoutMs,
+  )
+
+  return extractJsonFromAiOutput(aiResponse)
 }
 
 export async function handleAiSongstarter(request: Request, env: Env): Promise<Response> {
@@ -179,25 +222,13 @@ export async function handleAiSongstarter(request: Request, env: Env): Promise<R
         .filter(Boolean)
         .join('\n') || 'Genre: Lo-Fi Hip Hop\nMood: Chill'
 
-      const aiInput: Record<string, unknown> = {
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-        max_tokens: 512,
+      const parsed = await runGemmaJson(env, {
+        systemPrompt,
+        userPrompt,
+        maxTokens: 512,
         temperature: 0.75,
-        response_format: { type: 'json_object' },
-      }
-
-      const aiResponse = await runWithTimeout(
-        env.AI.run(
-          WORKERS_AI_MODEL as keyof AiModels,
-          aiInput as unknown as Parameters<Ai['run']>[1],
-        ),
-        AI_SONGSTARTER_TIMEOUT_MS,
-      )
-
-      const parsed = extractJsonFromAiOutput(aiResponse)
+        timeoutMs: AI_SONGSTARTER_TIMEOUT_MS,
+      })
       const blueprint =
         parsed !== null ? synthesizeBlueprintFromDirection(parsed, songstarterInput) : null
       if (blueprint) {
@@ -219,5 +250,84 @@ export async function handleAiSongstarter(request: Request, env: Env): Promise<R
     ok: true,
     source: 'local-theory' as const,
     blueprint: fallbackBlueprint,
+  })
+}
+
+export async function handleAiMixDoctor(request: Request, env: Env): Promise<Response> {
+  const user = await getAuthenticatedUser(request, env)
+  const policy = user
+    ? RATE_LIMIT_POLICIES.aiMixDoctorUser
+    : RATE_LIMIT_POLICIES.aiMixDoctorAnon
+  const bucketKey = user
+    ? `ai:mix-doctor:user:${user.id}`
+    : `ai:mix-doctor:ip:${getClientIp(request)}`
+  const rl = await consumeRateLimit(env, bucketKey, policy.limit, policy.windowMs)
+  if (!rl.allowed) {
+    return rateLimitExceededResponse(rl.retryAfterSec)
+  }
+
+  const body = await readJsonBody(request, 24 * 1024)
+  if (!body.ok) {
+    return jsonResponse({ error: body.error }, body.status)
+  }
+
+  const mixInput = sanitizeMixDoctorRequest(body.data)
+  if (!mixInput) {
+    return jsonResponse({ error: '診断対象のトラックがありません。' }, 400)
+  }
+
+  if (env.AI) {
+    try {
+      const systemPrompt = [
+        'You are a senior mixing engineer for StudioFork DAW. Analyze the provided track mixer settings (volume, pan, mute, clips, EQ/HPF/Comp/Amp/Reverb/Delay) and optional mastering metrics (LUFS, peak dB, low/mid/high ratio).',
+        'Return ONLY a single valid JSON object with NO markdown and NO extra commentary. Write all human-readable fields in concise, practical Japanese.',
+        'Provide 3 to 5 actionable findings prioritized by severity, referencing exact track names from the input when relevant.',
+        'Schema:',
+        '{',
+        '  "headline": string (1-line Japanese summary, max 80 chars),',
+        '  "findings": [',
+        '    {',
+        '      "severity": "high"|"medium"|"tip",',
+        '      "category": "balance"|"pan"|"eq"|"dynamics"|"space",',
+        '      "trackName": string (optional, exact track name from input if applicable),',
+        '      "title": string (short Japanese issue title),',
+        '      "detail": string (concise Japanese explanation with specific numbers from input),',
+        '      "actionHint": string (concrete next step in StudioFork DAW)',
+        '    }',
+        '  ],',
+        '  "strengths": [string] (0 to 2 concise Japanese positives)',
+        '}',
+      ].join('\n')
+
+      const userPrompt = JSON.stringify(mixInput)
+
+      const parsed = await runGemmaJson(env, {
+        systemPrompt,
+        userPrompt,
+        maxTokens: 640,
+        temperature: 0.45,
+        timeoutMs: AI_MIX_DOCTOR_TIMEOUT_MS,
+      })
+
+      const report = parsed !== null ? sanitizeMixDoctorReport(parsed, mixInput) : null
+      if (report) {
+        return jsonResponse({
+          ok: true,
+          source: 'workers-ai' as const,
+          report,
+        })
+      }
+    } catch (error) {
+      console.warn('[worker-ai-mix-doctor-fallback]', {
+        error: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
+
+  const fallbackReport = analyzeMixLocally(mixInput)
+  return jsonResponse({
+    ok: true,
+    source: 'local-rules' as const,
+    report: fallbackReport,
   })
 }

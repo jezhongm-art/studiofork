@@ -9,6 +9,8 @@ export const RATE_LIMIT_POLICIES = {
   register: { limit: 10, windowMs: 60 * 60 * 1000 },
   aiSongstarterAnon: { limit: 3, windowMs: 60 * 60 * 1000 },
   aiSongstarterUser: { limit: 20, windowMs: 60 * 60 * 1000 },
+  aiMixDoctorAnon: { limit: 5, windowMs: 60 * 60 * 1000 },
+  aiMixDoctorUser: { limit: 30, windowMs: 60 * 60 * 1000 },
   invites: { limit: 30, windowMs: 15 * 60 * 1000 },
 } as const
 

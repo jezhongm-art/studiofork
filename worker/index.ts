@@ -29,7 +29,7 @@ import {
   RATE_LIMIT_POLICIES,
   rateLimitExceededResponse,
 } from './rateLimit.ts'
-import { handleAiSongstarter } from './routes/ai.ts'
+import { handleAiMixDoctor, handleAiSongstarter } from './routes/ai.ts'
 import {
   handleCompleteAsset,
   handleGetAssetBinary,
@@ -113,6 +113,9 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
   }
   if (method === 'POST' && path === '/api/ai/songstarter') {
     return handleAiSongstarter(request, env)
+  }
+  if (method === 'POST' && path === '/api/ai/mix-doctor') {
+    return handleAiMixDoctor(request, env)
   }
 
   // Auth
