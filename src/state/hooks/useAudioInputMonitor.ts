@@ -286,6 +286,7 @@ export function useAudioInputMonitor({
             .map((track) => track.id)
           if (latestIds.length > 0) {
             audioEngine.setMonitorInput(latestIds, acquired.stream, inputChannelModeRef.current)
+            void audioEngine.resumeAudio()
             if (acquired.fellBackToDefault) {
               setUi((prev) => ({
                 ...prev,
@@ -403,6 +404,7 @@ export function useAudioInputMonitor({
             .map((track) => track.id)
           const activeIds = latestIds.length > 0 ? latestIds : nextMonitorIds
           audioEngine.setMonitorInput(activeIds, acquired.stream, inputChannelModeRef.current)
+          void audioEngine.resumeAudio()
           if (acquired.fellBackToDefault) {
             setUi((prev) => ({
               ...prev,

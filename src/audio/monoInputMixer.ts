@@ -101,6 +101,23 @@ export function buildAudioCaptureConstraints(
  * Windows WASAPI digital interfaces are never silently ignored when latency: 0 or channelCount
  * is rejected. Permission/security errors are rethrown without fallback.
  */
+/**
+ * Hint iOS 17+ Safari / PWA AudioSession into play-and-record mode before getUserMedia
+ * so external USB audio interfaces stay routed and AudioContext monitoring does not mute.
+ */
+export function configureIosAudioSession(type: 'play-and-record' | 'playback'): void {
+  try {
+    const nav = globalThis.navigator as { audioSession?: { type?: string } } | undefined
+    if (nav?.audioSession && typeof nav.audioSession === 'object') {
+      if (nav.audioSession.type !== type) {
+        nav.audioSession.type = type
+      }
+    }
+  } catch {
+    // ignore unsupported AudioSession implementations
+  }
+}
+
 export async function acquireAudioInputStream(
   inputDeviceId?: string,
 ): Promise<AcquiredAudioInputStream> {
@@ -108,6 +125,8 @@ export async function acquireAudioInputStream(
   if (!mediaDevices || typeof mediaDevices.getUserMedia !== 'function') {
     throw new Error('getUserMedia unavailable')
   }
+
+  configureIosAudioSession('play-and-record')
 
   const rawBase: LowLatencyAudioTrackConstraints = {
     echoCancellation: false,
@@ -147,6 +166,7 @@ export async function acquireAudioInputStream(
     { ...rawBase, deviceId: exactDevice, channelCount: { ideal: MAX_MIXER_CHANNELS }, latency: 0 },
     { ...rawBase, deviceId: exactDevice, channelCount: { ideal: MAX_MIXER_CHANNELS } },
     { ...rawBase, deviceId: exactDevice },
+    { deviceId: exactDevice },
   ]
 
   let lastError: unknown
