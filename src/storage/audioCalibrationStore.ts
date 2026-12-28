@@ -20,7 +20,14 @@ export interface AudioCalibrationData {
 export type AudioCalibrationPatch = Partial<Omit<AudioCalibrationData, 'updatedAt'>>
 
 export function sanitizeInputChannelMode(value: unknown): InputChannelMode {
-  if (value === 'ch1' || value === 'ch2' || value === 'auto-mono') {
+  if (
+    value === 'auto-mono' ||
+    value === 'ch1' ||
+    value === 'ch2' ||
+    value === 'ch3' ||
+    value === 'ch4' ||
+    value === 'ch3-4'
+  ) {
     return value
   }
   return DEFAULT_INPUT_CHANNEL_MODE

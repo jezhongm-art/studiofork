@@ -1084,7 +1084,13 @@ export function createWebAudioEngine({
       disconnectMonitorNode()
       try {
         monitorSourceNode = audioCtx.createMediaStreamSource(monitorStream)
-        monitorMixer = createMonoInputMixer(audioCtx, monitorSourceNode, monitorChannelMode)
+        const streamChannelCount = monitorStream.getAudioTracks()[0]?.getSettings?.().channelCount
+        monitorMixer = createMonoInputMixer(
+          audioCtx,
+          monitorSourceNode,
+          monitorChannelMode,
+          streamChannelCount,
+        )
       } catch (error) {
         disconnectMonitorNode()
         console.warn('[audio]', { event: 'monitor-source-error', error: String(error) })

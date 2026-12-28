@@ -24,9 +24,9 @@
     "semantic_hash": ""
   },
   "package.json": {
-    "mtime": 1798441351.5781648,
-    "seen": 1798441502.8522112,
-    "ast_hash": "31226e9af86ec1c63fed1e8ffe8686b5",
+    "mtime": 1798442651.0089078,
+    "seen": 1798442746.4308767,
+    "ast_hash": "df07692b91885f9826c9bea439978735",
     "semantic_hash": ""
   },
   "src/App.tsx": {
@@ -648,9 +648,9 @@
     "semantic_hash": ""
   },
   "src/cloud/cloudClient.ts": {
-    "mtime": 1798360853.3135567,
-    "seen": 1798361044.313092,
-    "ast_hash": "7185eb15f49d2b0198283b5f8ab1f999",
+    "mtime": 1798442621.8785977,
+    "seen": 1798442746.436162,
+    "ast_hash": "fa8bbbbfe64cd35be1e421e55b928dc4",
     "semantic_hash": ""
   },
   "src/components/modals/AuthModal.module.css": {
@@ -714,9 +714,9 @@
     "semantic_hash": ""
   },
   "worker/index.ts": {
-    "mtime": 1798360817.5047364,
-    "seen": 1798361044.336889,
-    "ast_hash": "468daa73865ff922341bfefce8346500",
+    "mtime": 1798442578.5500712,
+    "seen": 1798442746.4624352,
+    "ast_hash": "37f0afdcca15793936efc1bdefd5a623",
     "semantic_hash": ""
   },
   "worker/storage/audioObjectStorage.ts": {
@@ -726,15 +726,15 @@
     "semantic_hash": ""
   },
   "src/components/studio/dock/AiToolsPanel.module.css": {
-    "mtime": 1798310294.7127664,
-    "seen": 1798311164.2644925,
-    "ast_hash": "e7d7b71ad416c56138075d478b7e3084",
+    "mtime": 1798442621.8955476,
+    "seen": 1798442746.438738,
+    "ast_hash": "d90fe73e4670929c129847155849d972",
     "semantic_hash": ""
   },
   "src/components/studio/dock/AiToolsPanel.tsx": {
-    "mtime": 1798309585.8907316,
-    "seen": 1798309701.5576358,
-    "ast_hash": "152898e2d3dd5c0a77b74d5ad2ab18af",
+    "mtime": 1798442674.1642227,
+    "seen": 1798442746.438738,
+    "ast_hash": "58b6d6991c7996b57569ae5b3eea0552",
     "semantic_hash": ""
   },
   "src/domain/aiMastering.ts": {
@@ -1068,9 +1068,9 @@
     "semantic_hash": ""
   },
   "worker/rateLimit.ts": {
-    "mtime": 1798275219.243509,
-    "seen": 1798275749.9874547,
-    "ast_hash": "fc5504fba23bda4179186a5489f7f327",
+    "mtime": 1798442578.522988,
+    "seen": 1798442746.4624352,
+    "ast_hash": "b08e2a46c23772cebe450ca2cbbee80b",
     "semantic_hash": ""
   },
   "tests/m9_wave2_ux.test.ts": {
@@ -1140,9 +1140,9 @@
     "semantic_hash": ""
   },
   "worker/routes/ai.ts": {
-    "mtime": 1798441351.566782,
-    "seen": 1798441502.897694,
-    "ast_hash": "97f59b0a9f1a1b73587af486aa33c454",
+    "mtime": 1798442578.5403717,
+    "seen": 1798442746.4624352,
+    "ast_hash": "33ae834295477e7af34b0bf9fa6b1185",
     "semantic_hash": ""
   },
   "worker/routes/assets.ts": {
@@ -1239,6 +1239,18 @@
     "mtime": 1798441401.0218616,
     "seen": 1798441502.8916814,
     "ast_hash": "f26ab67b3552d37a0e61f6161b7e147d",
+    "semantic_hash": ""
+  },
+  "src/domain/aiMixDoctorCore.ts": {
+    "mtime": 1798442556.7228844,
+    "seen": 1798442746.438738,
+    "ast_hash": "7ef3add4142f309c8061ff7c07cbaf6f",
+    "semantic_hash": ""
+  },
+  "tests/ai_mix_doctor.test.ts": {
+    "mtime": 1798442651.0002556,
+    "seen": 1798442746.4567635,
+    "ast_hash": "91856a1f126d57a2fb2919303664b953",
     "semantic_hash": ""
   },
   "package-lock.json": {

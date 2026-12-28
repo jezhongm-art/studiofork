@@ -59,6 +59,105 @@
   color: var(--text-primary);
 }
 
+.headerActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.testBtnActive {
+  border-color: var(--accent-primary);
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary);
+}
+
+.inputTestPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.inputTestMeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--text-xs);
+}
+
+.inputTestDevice {
+  color: var(--text-primary);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inputTestSpec {
+  color: var(--accent-primary);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.meterList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.meterRow {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) 40px;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-xs);
+}
+
+.meterLabel {
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.meterTrack {
+  height: 8px;
+  border-radius: 4px;
+  background: var(--bg-canvas);
+  overflow: hidden;
+}
+
+.meterFill {
+  width: 100%;
+  height: 100%;
+  transform-origin: left center;
+  transform: scaleX(0);
+  background: var(--meter-ok);
+  will-change: transform;
+}
+
+.meterFill[data-level='warn'] {
+  background: var(--meter-warn);
+}
+
+.meterFill[data-level='peak'] {
+  background: var(--meter-peak);
+}
+
+.meterDb {
+  color: var(--text-muted);
+  text-align: right;
+}
+
+.warnHint {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--status-warn);
+  line-height: 1.45;
+}
+
 .deviceSelect {
   width: 100%;
   min-width: 0;
@@ -356,7 +455,7 @@
   }
 
   .channelGroup {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .presetRow {

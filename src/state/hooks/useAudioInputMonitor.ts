@@ -10,7 +10,7 @@ import {
   type SetStateAction,
 } from 'react'
 import { formatMicErrorNotice, MicRecorderError } from '../../audio/micRecorder.ts'
-import { buildAudioCaptureConstraints } from '../../audio/monoInputMixer.ts'
+import { acquireAudioInputStream } from '../../audio/monoInputMixer.ts'
 import type { createWebAudioEngine } from '../../audio/webAudioEngine.ts'
 import { isTrackAudible } from '../../domain/audible.ts'
 import {
@@ -275,19 +275,23 @@ export function useAudioInputMonitor({
           if (!mediaDevices || typeof mediaDevices.getUserMedia !== 'function') {
             return
           }
-          const nextStream = await mediaDevices.getUserMedia({
-            audio: buildAudioCaptureConstraints(saved.inputDeviceId),
-          })
+          const acquired = await acquireAudioInputStream(saved.inputDeviceId)
           if (myGen !== monitorRequestGenRef.current) {
-            stopStreamTracks(nextStream)
+            stopStreamTracks(acquired.stream)
             return
           }
-          sharedMonitorStreamRef.current = nextStream
+          sharedMonitorStreamRef.current = acquired.stream
           const latestIds = projectRef.current.tracks
             .filter((track) => track.kind === 'audio' && track.monitorEnabled === true)
             .map((track) => track.id)
           if (latestIds.length > 0) {
-            audioEngine.setMonitorInput(latestIds, nextStream, inputChannelModeRef.current)
+            audioEngine.setMonitorInput(latestIds, acquired.stream, inputChannelModeRef.current)
+            if (acquired.fellBackToDefault) {
+              setUi((prev) => ({
+                ...prev,
+                notice: '選択した入力デバイスが見つからないため既定の入力を使用しました',
+              }))
+            }
           } else {
             stopSharedMonitorStream()
           }
@@ -388,20 +392,25 @@ export function useAudioInputMonitor({
           if (!mediaDevices || typeof mediaDevices.getUserMedia !== 'function') {
             throw new MicRecorderError('not-supported', 'getUserMedia unavailable')
           }
-          const stream = await mediaDevices.getUserMedia({
-            audio: buildAudioCaptureConstraints(inputDeviceIdRef.current),
-          })
+          const acquired = await acquireAudioInputStream(inputDeviceIdRef.current)
           if (myGen !== monitorRequestGenRef.current) {
-            stopStreamTracks(stream)
+            stopStreamTracks(acquired.stream)
             return
           }
-          sharedMonitorStreamRef.current = stream
+          sharedMonitorStreamRef.current = acquired.stream
           const latestIds = projectRef.current.tracks
             .filter((track) => track.kind === 'audio' && track.monitorEnabled === true)
             .map((track) => track.id)
           const activeIds = latestIds.length > 0 ? latestIds : nextMonitorIds
-          audioEngine.setMonitorInput(activeIds, stream, inputChannelModeRef.current)
-          showMonitorNotice()
+          audioEngine.setMonitorInput(activeIds, acquired.stream, inputChannelModeRef.current)
+          if (acquired.fellBackToDefault) {
+            setUi((prev) => ({
+              ...prev,
+              notice: '選択した入力デバイスが見つからないため既定の入力を使用しました',
+            }))
+          } else {
+            showMonitorNotice()
+          }
         } catch (error) {
           if (myGen !== monitorRequestGenRef.current) {
             return

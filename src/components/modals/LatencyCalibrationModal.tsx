@@ -1,5 +1,7 @@
 import { Gauge, Mic, Play, RefreshCw, RotateCcw, Speaker, Square, Volume2, Zap } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { formatMicErrorNotice } from '../../audio/micRecorder.ts'
+import { acquireAudioInputStream } from '../../audio/monoInputMixer.ts'
 import {
   clampManualLatencyOffsetMs,
   MAX_MANUAL_LATENCY_OFFSET_MS,
@@ -21,6 +23,13 @@ interface AudioDeviceOption {
   readonly label: string
 }
 
+interface InputTestInfo {
+  readonly label: string
+  readonly channelCount: number
+  readonly sampleRate: number | null
+  readonly fellBackToDefault: boolean
+}
+
 const CALIBRATION_BEATS = 4
 const CALIBRATION_BEAT_MS = 500 // 120 BPM
 
@@ -28,10 +37,19 @@ const INPUT_CHANNEL_OPTIONS: readonly {
   readonly mode: InputChannelMode
   readonly label: string
 }[] = [
-  { mode: 'auto-mono', label: '両耳モノラル (L+R)' },
-  { mode: 'ch1', label: 'Ch 1 (左のみ)' },
-  { mode: 'ch2', label: 'Ch 2 (右のみ)' },
+  { mode: 'auto-mono', label: '自動モノラル（全ch）' },
+  { mode: 'ch1', label: 'Ch 1 (L)' },
+  { mode: 'ch2', label: 'Ch 2 (R)' },
+  { mode: 'ch3', label: 'Ch 3' },
+  { mode: 'ch4', label: 'Ch 4' },
+  { mode: 'ch3-4', label: 'Ch 3+4' },
 ]
+
+function getRequiredChannelsForMode(mode: InputChannelMode): number {
+  if (mode === 'ch3') return 3
+  if (mode === 'ch4' || mode === 'ch3-4') return 4
+  return 1
+}
 
 const LATENCY_PRESETS: readonly {
   readonly ms: number
@@ -106,10 +124,26 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
   const [currentBeat, setCurrentBeat] = useState<number>(0)
   const [tapDeltas, setTapDeltas] = useState<number[]>([])
   const [recommendedMs, setRecommendedMs] = useState<number | null>(null)
+  const [inputTestActive, setInputTestActive] = useState(false)
+  const [prevOpen, setPrevOpen] = useState(open)
+  if (open !== prevOpen) {
+    setPrevOpen(open)
+    if (!open && inputTestActive) {
+      setInputTestActive(false)
+    }
+  }
+  const [inputTestInfo, setInputTestInfo] = useState<InputTestInfo | null>(null)
+  const [inputTestError, setInputTestError] = useState<string | null>(null)
 
   const clickTimesRef = useRef<number[]>([])
   const timersRef = useRef<number[]>([])
   const testActiveRef = useRef(false)
+  const inputTestGenRef = useRef(0)
+  const inputTestStreamRef = useRef<MediaStream | null>(null)
+  const inputTestCtxRef = useRef<AudioContext | null>(null)
+  const inputTestRafRef = useRef<number | null>(null)
+  const meterFillRefs = useRef<(HTMLDivElement | null)[]>([])
+  const meterDbRefs = useRef<(HTMLSpanElement | null)[]>([])
 
   const clearTestTimers = useCallback(() => {
     for (const id of timersRef.current) {
@@ -118,6 +152,139 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
     timersRef.current = []
     testActiveRef.current = false
   }, [])
+
+  const releaseInputTestResources = useCallback(() => {
+    inputTestGenRef.current += 1
+    if (inputTestRafRef.current !== null) {
+      window.cancelAnimationFrame(inputTestRafRef.current)
+      inputTestRafRef.current = null
+    }
+    const stream = inputTestStreamRef.current
+    inputTestStreamRef.current = null
+    if (stream) {
+      for (const track of stream.getTracks()) {
+        try {
+          track.stop()
+        } catch {
+          // ignore
+        }
+      }
+    }
+    const ctx = inputTestCtxRef.current
+    inputTestCtxRef.current = null
+    if (ctx) {
+      void ctx.close().catch(() => {})
+    }
+  }, [])
+
+  const stopInputTest = useCallback(() => {
+    releaseInputTestResources()
+    setInputTestActive(false)
+  }, [releaseInputTestResources])
+
+  const handleClose = useCallback(() => {
+    clearTestTimers()
+    stopInputTest()
+    onClose()
+  }, [clearTestTimers, stopInputTest, onClose])
+
+  const startInputTest = useCallback(async () => {
+    stopInputTest()
+    const myGen = inputTestGenRef.current
+    setInputTestError(null)
+    setInputTestInfo(null)
+    setInputTestActive(true)
+
+    try {
+      const acquired = await acquireAudioInputStream(inputDeviceId)
+      if (myGen !== inputTestGenRef.current) {
+        for (const track of acquired.stream.getTracks()) {
+          try {
+            track.stop()
+          } catch {
+            // ignore
+          }
+        }
+        return
+      }
+
+      const AudioCtxCtor =
+        window.AudioContext ??
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+      if (!AudioCtxCtor) {
+        throw new Error('AudioContext unavailable')
+      }
+      const ctx = new AudioCtxCtor()
+      inputTestStreamRef.current = acquired.stream
+      inputTestCtxRef.current = ctx
+      if (ctx.state === 'suspended') {
+        await ctx.resume()
+      }
+      if (myGen !== inputTestGenRef.current) {
+        stopInputTest()
+        return
+      }
+
+      const detectedChannels = Math.max(2, Math.min(8, acquired.channelCount))
+      const source = ctx.createMediaStreamSource(acquired.stream)
+      const splitter = ctx.createChannelSplitter(detectedChannels)
+      source.connect(splitter)
+
+      const analysers: AnalyserNode[] = []
+      const buffers: Float32Array<ArrayBuffer>[] = []
+      for (let i = 0; i < detectedChannels; i++) {
+        const analyser = ctx.createAnalyser()
+        analyser.fftSize = 256
+        analyser.smoothingTimeConstant = 0.5
+        splitter.connect(analyser, i)
+        analysers.push(analyser)
+        buffers.push(new Float32Array(new ArrayBuffer(analyser.fftSize * 4)))
+      }
+
+      meterFillRefs.current.length = detectedChannels
+      meterDbRefs.current.length = detectedChannels
+      setInputTestInfo({
+        label: acquired.label || '既定の入力デバイス',
+        channelCount: detectedChannels,
+        sampleRate: acquired.sampleRate ?? (ctx.sampleRate || null),
+        fellBackToDefault: acquired.fellBackToDefault,
+      })
+
+      const tick = () => {
+        if (myGen !== inputTestGenRef.current) {
+          return
+        }
+        for (let ch = 0; ch < analysers.length; ch++) {
+          const buf = buffers[ch]
+          analysers[ch].getFloatTimeDomainData(buf)
+          let peak = 0
+          for (let j = 0; j < buf.length; j++) {
+            const abs = Math.abs(buf[j])
+            if (abs > peak) peak = abs
+          }
+          const clamped = Math.min(1, peak)
+          const fillEl = meterFillRefs.current[ch]
+          if (fillEl) {
+            fillEl.style.transform = `scaleX(${clamped})`
+            fillEl.dataset.level = clamped >= 0.95 ? 'peak' : clamped >= 0.65 ? 'warn' : 'ok'
+          }
+          const dbEl = meterDbRefs.current[ch]
+          if (dbEl) {
+            dbEl.textContent =
+              peak > 0.0001 ? `${Math.max(-60, Math.round(20 * Math.log10(peak)))} dB` : '-∞'
+          }
+        }
+        inputTestRafRef.current = window.requestAnimationFrame(tick)
+      }
+      inputTestRafRef.current = window.requestAnimationFrame(tick)
+    } catch (error) {
+      if (myGen !== inputTestGenRef.current) {
+        return
+      }
+      stopInputTest()
+      setInputTestError(formatMicErrorNotice(error))
+    }
+  }, [inputDeviceId, stopInputTest])
 
   const refreshAudioDevices = useCallback(async () => {
     setDevicesLoading(true)
@@ -138,6 +305,7 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
   useEffect(() => {
     if (!open) {
       clearTestTimers()
+      releaseInputTestResources()
       return
     }
     let active = true
@@ -160,8 +328,9 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
     return () => {
       active = false
       clearTestTimers()
+      releaseInputTestResources()
     }
-  }, [open, supportsOutputDeviceSelection, resumeAudio, getEstimatedRoundTripLatencyMs, clearTestTimers])
+  }, [open, supportsOutputDeviceSelection, resumeAudio, getEstimatedRoundTripLatencyMs, clearTestTimers, releaseInputTestResources])
 
   const finishTest = useCallback(
     (deltas: number[]) => {
@@ -288,7 +457,7 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
   }
 
   return (
-    <ModalFrame open={open} title="入力・レイテンシ設定" onClose={onClose}>
+    <ModalFrame open={open} title="入力・レイテンシ設定" onClose={handleClose}>
       <div className={styles.container}>
         <div className={styles.statsRow}>
           <div className={styles.statCard}>
@@ -311,23 +480,55 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
               <Mic size={14} aria-hidden="true" />
               <span>オーディオ入力デバイス ＆ チャンネル</span>
             </label>
-            <button
-              type="button"
-              className={styles.resetBtn}
-              onClick={() => void refreshAudioDevices()}
-              disabled={devicesLoading}
-              aria-label="オーディオデバイス一覧を更新"
-              data-testid="refresh-audio-devices-btn"
-            >
-              <RefreshCw size={13} aria-hidden="true" />
-              <span>{devicesLoading ? '更新中…' : '更新'}</span>
-            </button>
+            <div className={styles.headerActions}>
+              <button
+                type="button"
+                className={`${styles.resetBtn} ${inputTestActive ? styles.testBtnActive : ''}`}
+                onClick={() => {
+                  if (inputTestActive) {
+                    stopInputTest()
+                  } else {
+                    void startInputTest()
+                  }
+                }}
+                aria-pressed={inputTestActive}
+                data-testid="audio-input-test-btn"
+              >
+                {inputTestActive ? (
+                  <>
+                    <Square size={12} aria-hidden="true" />
+                    <span>テスト停止</span>
+                  </>
+                ) : (
+                  <>
+                    <Play size={12} aria-hidden="true" />
+                    <span>入力テスト</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                className={styles.resetBtn}
+                onClick={() => void refreshAudioDevices()}
+                disabled={devicesLoading}
+                aria-label="オーディオデバイス一覧を更新"
+                data-testid="refresh-audio-devices-btn"
+              >
+                <RefreshCw size={13} aria-hidden="true" />
+                <span>{devicesLoading ? '更新中…' : '更新'}</span>
+              </button>
+            </div>
           </div>
 
           <select
             id="audio-input-device-select"
             value={inputDeviceId}
-            onChange={(e) => setInputDeviceId(e.target.value)}
+            onChange={(e) => {
+              stopInputTest()
+              setInputTestInfo(null)
+              setInputTestError(null)
+              setInputDeviceId(e.target.value)
+            }}
             className={styles.deviceSelect}
             aria-label="オーディオ入力デバイス"
             data-testid="audio-input-device-select"
@@ -342,6 +543,63 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
               </option>
             ))}
           </select>
+
+          {inputTestError && (
+            <p className={styles.errorHint} role="alert">
+              {inputTestError}
+            </p>
+          )}
+
+          {inputTestActive && inputTestInfo && (
+            <div className={styles.inputTestPanel} data-testid="audio-input-test-panel">
+              <div className={styles.inputTestMeta}>
+                <span className={styles.inputTestDevice} title={inputTestInfo.label}>
+                  {inputTestInfo.label}
+                </span>
+                <span className={`${styles.inputTestSpec} tabular-nums`}>
+                  {inputTestInfo.sampleRate ? `${inputTestInfo.sampleRate} Hz / ` : ''}
+                  {inputTestInfo.channelCount} ch
+                </span>
+              </div>
+              {inputTestInfo.fellBackToDefault && (
+                <p className={styles.warnHint}>
+                  選択したデバイスが見つからなかったため既定の入力を使用しています。
+                </p>
+              )}
+              {getRequiredChannelsForMode(inputChannelMode) > inputTestInfo.channelCount && (
+                <p className={styles.warnHint} role="alert">
+                  選択中のチャンネルは現在の入力（{inputTestInfo.channelCount} ch）の範囲外のため無音になります。
+                </p>
+              )}
+              <div className={styles.meterList}>
+                {Array.from({ length: inputTestInfo.channelCount }, (_, chIdx) => (
+                  <div key={chIdx} className={styles.meterRow}>
+                    <span className={`${styles.meterLabel} tabular-nums`}>Ch {chIdx + 1}</span>
+                    <div className={styles.meterTrack}>
+                      <div
+                        ref={(el) => {
+                          meterFillRefs.current[chIdx] = el
+                        }}
+                        className={styles.meterFill}
+                        data-level="ok"
+                      />
+                    </div>
+                    <span
+                      ref={(el) => {
+                        meterDbRefs.current[chIdx] = el
+                      }}
+                      className={`${styles.meterDb} tabular-nums`}
+                    >
+                      -∞
+                    </span>
+                  </div>
+                ))}
+              </div>
+              <p className={styles.hint}>
+                メーターが動かない場合は Windows サウンド設定のサンプルレート一致・排他モード OFF・入力チャンネル選択を確認してください。
+              </p>
+            </div>
+          )}
 
           <div
             className={styles.channelGroup}

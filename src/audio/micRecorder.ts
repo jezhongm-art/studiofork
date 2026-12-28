@@ -6,7 +6,7 @@ import type {
   StopRecordingOptions,
 } from '../types/studio.ts'
 import {
-  buildAudioCaptureConstraints,
+  acquireAudioInputStream,
   createMonoInputMixer,
   type MonoInputMixerHandle,
 } from './monoInputMixer.ts'
@@ -280,10 +280,9 @@ export function createMicRecorder({
         acquiredOwnership = false
       } else {
         try {
-          // Raw recording constraints: no browser voice processing DSP, minimum latency, optional device
-          acquiredStream = await globalThis.navigator.mediaDevices.getUserMedia({
-            audio: buildAudioCaptureConstraints(options?.inputDeviceId),
-          })
+          // Staged fallback acquisition: no browser voice processing DSP, preserves multi-channel digital IF
+          const acquired = await acquireAudioInputStream(options?.inputDeviceId)
+          acquiredStream = acquired.stream
           acquiredOwnership = true
         } catch (error) {
           if (myGen !== sessionGen) {
@@ -328,10 +327,12 @@ export function createMicRecorder({
 
       try {
         const nextSource = ctx.createMediaStreamSource(acquiredStream)
+        const streamChannelCount = acquiredStream.getAudioTracks()[0]?.getSettings?.().channelCount
         const nextMonoMixer = createMonoInputMixer(
           ctx,
           nextSource,
           options?.inputChannelMode ?? 'auto-mono',
+          streamChannelCount,
         )
         const nextWorklet = new AudioWorkletNode(ctx, WORKLET_PROCESSOR_NAME, {
           numberOfInputs: 1,

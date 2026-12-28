@@ -4,6 +4,14 @@ export interface LowLatencyAudioTrackConstraints extends MediaTrackConstraints {
   latency?: ConstrainDouble
 }
 
+export interface AcquiredAudioInputStream {
+  readonly stream: MediaStream
+  readonly label: string
+  readonly channelCount: number
+  readonly sampleRate: number | null
+  readonly fellBackToDefault: boolean
+}
+
 export interface ChannelModeGains {
   readonly ch1: number
   readonly ch2: number
@@ -13,9 +21,60 @@ export interface MonoInputMixerHandle {
   readonly splitter: ChannelSplitterNode
   readonly ch1Gain: GainNode
   readonly ch2Gain: GainNode
+  readonly channelCount: number
+  readonly channelGains: readonly GainNode[]
   readonly monoBus: GainNode
   setMode(mode: InputChannelMode): void
   disconnect(): void
+}
+
+const MIN_MIXER_CHANNELS = 2
+const MAX_MIXER_CHANNELS = 8
+
+function clampMixerChannels(channelCount?: number): number {
+  if (typeof channelCount !== 'number' || !Number.isFinite(channelCount) || channelCount <= 0) {
+    return MIN_MIXER_CHANNELS
+  }
+  return Math.max(MIN_MIXER_CHANNELS, Math.min(MAX_MIXER_CHANNELS, Math.floor(channelCount)))
+}
+
+function getMediaErrorName(error: unknown): string {
+  if (error && typeof error === 'object' && 'name' in error) {
+    return String((error as { name: unknown }).name)
+  }
+  return ''
+}
+
+function isPermissionError(name: string): boolean {
+  return name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError'
+}
+
+function isConstraintError(name: string): boolean {
+  return name === 'OverconstrainedError' || name === 'TypeError'
+}
+
+
+function extractStreamMeta(stream: MediaStream, fellBackToDefault: boolean): AcquiredAudioInputStream {
+  const track = stream.getAudioTracks()[0]
+  const settings = typeof track?.getSettings === 'function' ? track.getSettings() : undefined
+  const rawChannels = settings?.channelCount
+  const channelCount =
+    typeof rawChannels === 'number' && Number.isFinite(rawChannels) && rawChannels > 0
+      ? Math.floor(rawChannels)
+      : MIN_MIXER_CHANNELS
+  const rawSampleRate = settings?.sampleRate
+  const sampleRate =
+    typeof rawSampleRate === 'number' && Number.isFinite(rawSampleRate) && rawSampleRate > 0
+      ? Math.round(rawSampleRate)
+      : null
+  const label = track?.label?.trim() ?? ''
+  return {
+    stream,
+    label,
+    channelCount,
+    sampleRate,
+    fellBackToDefault,
+  }
 }
 
 /**
@@ -38,6 +97,85 @@ export function buildAudioCaptureConstraints(
 }
 
 /**
+ * Acquire an audio input MediaStream with staged constraint fallback so multi-channel and
+ * Windows WASAPI digital interfaces are never silently ignored when latency: 0 or channelCount
+ * is rejected. Permission/security errors are rethrown without fallback.
+ */
+export async function acquireAudioInputStream(
+  inputDeviceId?: string,
+): Promise<AcquiredAudioInputStream> {
+  const mediaDevices = globalThis.navigator?.mediaDevices
+  if (!mediaDevices || typeof mediaDevices.getUserMedia !== 'function') {
+    throw new Error('getUserMedia unavailable')
+  }
+
+  const rawBase: LowLatencyAudioTrackConstraints = {
+    echoCancellation: false,
+    noiseSuppression: false,
+    autoGainControl: false,
+  }
+
+  const acquireDefault = async (fellBackToDefault: boolean): Promise<AcquiredAudioInputStream> => {
+    const attempts: readonly LowLatencyAudioTrackConstraints[] = [
+      { ...rawBase, channelCount: { ideal: MAX_MIXER_CHANNELS }, latency: 0 },
+      { ...rawBase, channelCount: { ideal: MAX_MIXER_CHANNELS } },
+      { ...rawBase },
+    ]
+    let lastError: unknown
+    for (let i = 0; i < attempts.length; i++) {
+      try {
+        const stream = await mediaDevices.getUserMedia({ audio: attempts[i] })
+        return extractStreamMeta(stream, fellBackToDefault)
+      } catch (error) {
+        lastError = error
+        const name = getMediaErrorName(error)
+        if (isPermissionError(name) || !isConstraintError(name) || i === attempts.length - 1) {
+          throw error
+        }
+      }
+    }
+    throw lastError
+  }
+
+  const trimmed = inputDeviceId?.trim() ?? ''
+  if (trimmed.length === 0) {
+    return acquireDefault(false)
+  }
+
+  const exactDevice: ConstrainDOMString = { exact: trimmed }
+  const deviceAttempts: readonly LowLatencyAudioTrackConstraints[] = [
+    { ...rawBase, deviceId: exactDevice, channelCount: { ideal: MAX_MIXER_CHANNELS }, latency: 0 },
+    { ...rawBase, deviceId: exactDevice, channelCount: { ideal: MAX_MIXER_CHANNELS } },
+    { ...rawBase, deviceId: exactDevice },
+  ]
+
+  let lastError: unknown
+  for (let i = 0; i < deviceAttempts.length; i++) {
+    try {
+      const stream = await mediaDevices.getUserMedia({ audio: deviceAttempts[i] })
+      return extractStreamMeta(stream, false)
+    } catch (error) {
+      lastError = error
+      const name = getMediaErrorName(error)
+      if (isPermissionError(name)) {
+        throw error
+      }
+      if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+        return acquireDefault(true)
+      }
+      if (isConstraintError(name)) {
+        if (i < deviceAttempts.length - 1) {
+          continue
+        }
+        return acquireDefault(true)
+      }
+      throw error
+    }
+  }
+  throw lastError
+}
+
+/**
  * Compute per-channel unity gains for mono summing without -6dB stereo downmix attenuation.
  */
 export function getChannelModeGains(mode: InputChannelMode): ChannelModeGains {
@@ -52,43 +190,86 @@ export function getChannelModeGains(mode: InputChannelMode): ChannelModeGains {
 }
 
 /**
- * Split stereo/mono input into L/R, select or sum at unity gain into an explicit 1-channel mono bus.
- * Guarantees single-input audio interfaces (L-only or R-only) feed both L/R ears equally without -6dB loss.
+ * Compute per-channel unity gains for 2..8 channel inputs.
+ * Out-of-range channel selections yield 0 so UI can warn rather than silently routing wrong input.
+ */
+export function getMultiChannelModeGains(
+  mode: InputChannelMode,
+  channelCount = 2,
+): readonly number[] {
+  const count = clampMixerChannels(channelCount)
+  const gains = new Array<number>(count).fill(0)
+  switch (mode) {
+    case 'ch1':
+      gains[0] = 1
+      break
+    case 'ch2':
+      if (count > 1) gains[1] = 1
+      break
+    case 'ch3':
+      if (count > 2) gains[2] = 1
+      break
+    case 'ch4':
+      if (count > 3) gains[3] = 1
+      break
+    case 'ch3-4':
+      if (count > 2) gains[2] = 1
+      if (count > 3) gains[3] = 1
+      break
+    default:
+      gains.fill(1)
+      break
+  }
+  return gains
+}
+
+/**
+ * Split 2..8ch input, select or sum at unity gain into an explicit 1-channel mono bus.
+ * Guarantees single-input or multi-channel digital interfaces feed both L/R ears equally without -6dB loss.
  */
 export function createMonoInputMixer(
   ctx: BaseAudioContext,
   source: AudioNode,
   initialMode: InputChannelMode = 'auto-mono',
+  streamChannelCount?: number,
 ): MonoInputMixerHandle {
-  const splitter = ctx.createChannelSplitter(2)
-  const ch1Gain = ctx.createGain()
-  const ch2Gain = ctx.createGain()
+  const detectedChannels = clampMixerChannels(
+    streamChannelCount !== undefined && streamChannelCount > 0
+      ? streamChannelCount
+      : source.channelCount,
+  )
+  const splitter = ctx.createChannelSplitter(detectedChannels)
+  const channelGains: GainNode[] = []
   const monoBus = ctx.createGain()
   monoBus.channelCount = 1
   monoBus.channelCountMode = 'explicit'
 
-  const init = getChannelModeGains(initialMode)
+  const init = getMultiChannelModeGains(initialMode, detectedChannels)
   const now = ctx.currentTime
-  ch1Gain.gain.setValueAtTime(init.ch1, now)
-  ch2Gain.gain.setValueAtTime(init.ch2, now)
   monoBus.gain.setValueAtTime(1, now)
 
   source.connect(splitter)
-  splitter.connect(ch1Gain, 0)
-  splitter.connect(ch2Gain, 1)
-  ch1Gain.connect(monoBus)
-  ch2Gain.connect(monoBus)
+  for (let i = 0; i < detectedChannels; i++) {
+    const gainNode = ctx.createGain()
+    gainNode.gain.setValueAtTime(init[i], now)
+    splitter.connect(gainNode, i)
+    gainNode.connect(monoBus)
+    channelGains.push(gainNode)
+  }
 
   return {
     splitter,
-    ch1Gain,
-    ch2Gain,
+    ch1Gain: channelGains[0],
+    ch2Gain: channelGains[1],
+    channelCount: detectedChannels,
+    channelGains,
     monoBus,
     setMode(mode: InputChannelMode): void {
-      const next = getChannelModeGains(mode)
+      const next = getMultiChannelModeGains(mode, detectedChannels)
       const t = ctx.currentTime
-      ch1Gain.gain.setTargetAtTime(next.ch1, t, 0.005)
-      ch2Gain.gain.setTargetAtTime(next.ch2, t, 0.005)
+      for (let i = 0; i < channelGains.length; i++) {
+        channelGains[i].gain.setTargetAtTime(next[i], t, 0.005)
+      }
     },
     disconnect(): void {
       try {
@@ -96,7 +277,7 @@ export function createMonoInputMixer(
       } catch {
         // ignore
       }
-      for (const node of [splitter, ch1Gain, ch2Gain, monoBus]) {
+      for (const node of [splitter, ...channelGains, monoBus]) {
         try {
           node.disconnect()
         } catch {

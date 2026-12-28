@@ -440,7 +440,7 @@ export interface AssetPeaksResult {
   readonly peaks: readonly number[] | null
 }
 
-export type InputChannelMode = 'auto-mono' | 'ch1' | 'ch2'
+export type InputChannelMode = 'auto-mono' | 'ch1' | 'ch2' | 'ch3' | 'ch4' | 'ch3-4'
 
 export interface MeterLevel {
   readonly peak: number // linear peak amplitude (0..1+)
