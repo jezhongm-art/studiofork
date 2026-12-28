@@ -18,15 +18,15 @@
     "semantic_hash": "db3f47aa64932b4c922bce752e0e6e0c"
   },
   ".oxlintrc.json": {
-    "mtime": 1798126553.7621686,
-    "seen": 1798126569.935084,
-    "ast_hash": "e62e7fe13bc5ea77f90619ffca2b2903",
+    "mtime": 1798458145.5533545,
+    "seen": 1798458256.0088332,
+    "ast_hash": "22d8674be7c3b360281844981bcfdbce",
     "semantic_hash": ""
   },
   "package.json": {
-    "mtime": 1798442651.0089078,
-    "seen": 1798442746.4308767,
-    "ast_hash": "df07692b91885f9826c9bea439978735",
+    "mtime": 1798458153.965623,
+    "seen": 1798458256.0088332,
+    "ast_hash": "9a660c5793d0d38966e4b8391c02e2dd",
     "semantic_hash": ""
   },
   "src/App.tsx": {
@@ -354,10 +354,10 @@
     "semantic_hash": ""
   },
   "tsconfig.node.json": {
-    "mtime": 1797603557.1526718,
-    "seen": 1797731301.6289318,
-    "ast_hash": "f9cb81ddcea69ffdab672fc8c48dca66",
-    "semantic_hash": "f9cb81ddcea69ffdab672fc8c48dca66"
+    "mtime": 1798458145.5583587,
+    "seen": 1798458256.0489361,
+    "ast_hash": "846c1d56074d4719d778fa8336f391ba",
+    "semantic_hash": ""
   },
   "tsconfig.test.json": {
     "mtime": 1798364459.974659,
@@ -888,9 +888,9 @@
     "semantic_hash": ""
   },
   "src/components/modals/LatencyCalibrationModal.tsx": {
-    "mtime": 1798453930.4684055,
-    "seen": 1798453969.8916137,
-    "ast_hash": "4c4ff2065d050c11fbd165aba8dab097",
+    "mtime": 1798454208.5281067,
+    "seen": 1798458256.0180426,
+    "ast_hash": "c05aa1423491526cf3c400ebe5f6e5d2",
     "semantic_hash": ""
   },
   "src/domain/clipEdit.ts": {
@@ -1038,9 +1038,9 @@
     "semantic_hash": ""
   },
   "src/audio/monoInputMixer.ts": {
-    "mtime": 1798453811.1480587,
-    "seen": 1798453969.8881059,
-    "ast_hash": "44e324a08de2f8a95c49e8986e747b06",
+    "mtime": 1798455091.6804478,
+    "seen": 1798458256.0118349,
+    "ast_hash": "a47b433d8893653c8268476d2a8a14f0",
     "semantic_hash": ""
   },
   "tests/m8_monitor_import.test.ts": {
@@ -1128,9 +1128,9 @@
     "semantic_hash": ""
   },
   "src/state/hooks/useAudioInputMonitor.ts": {
-    "mtime": 1798453828.3395388,
-    "seen": 1798453969.9070995,
-    "ast_hash": "565eca6f93deed29a54f3509e7736a5c",
+    "mtime": 1798455091.684632,
+    "seen": 1798458256.0379555,
+    "ast_hash": "0eaef4cb6f0c2141a1dfce5c8d06d233",
     "semantic_hash": ""
   },
   "tests/e2e/smoke.mjs": {
@@ -1259,10 +1259,106 @@
     "ast_hash": "440fa7e14381151ce1265be0657e99c6",
     "semantic_hash": ""
   },
+  ".github/workflows/ios-unsigned-ipa.yml": {
+    "mtime": 1798458145.5661983,
+    "seen": 1798458256.0078323,
+    "ast_hash": "95c18dd216ecc2fca6de814ee726d8cf",
+    "semantic_hash": ""
+  },
+  "capacitor.config.ts": {
+    "mtime": 1798458145.5469084,
+    "seen": 1798458256.0088332,
+    "ast_hash": "0fedb4b40bba7e6766fa70c7510edd5a",
+    "semantic_hash": ""
+  },
+  "ios/App/App/App.swift": {
+    "mtime": 1797975880.0,
+    "seen": 1798458256.0088332,
+    "ast_hash": "e99f3dcfba887ff94ad989df60cbea60",
+    "semantic_hash": ""
+  },
+  "ios/App/App/AppDelegate.swift": {
+    "mtime": 1797975880.0,
+    "seen": 1798458256.0088332,
+    "ast_hash": "47f38d377f9978ecb81289232f790d87",
+    "semantic_hash": ""
+  },
+  "ios/App/App/Assets.xcassets/AppIcon.appiconset/Contents.json": {
+    "mtime": 1797975880.0,
+    "seen": 1798458256.0088332,
+    "ast_hash": "7453c3002126811a57c38b2740f990cf",
+    "semantic_hash": ""
+  },
+  "ios/App/App/Assets.xcassets/Contents.json": {
+    "mtime": 1797975880.0,
+    "seen": 1798458256.0088332,
+    "ast_hash": "31cc68f34934a99c0b0c1bebde56309c",
+    "semantic_hash": ""
+  },
+  "ios/App/App/Assets.xcassets/Splash.imageset/Contents.json": {
+    "mtime": 1797975880.0,
+    "seen": 1798458256.0088332,
+    "ast_hash": "1162e1cddd7ea769bcacdd1aa7b4ac72",
+    "semantic_hash": ""
+  },
+  "ios/App/App/CapacitorView.swift": {
+    "mtime": 1797975880.0,
+    "seen": 1798458256.0088332,
+    "ast_hash": "6d4a5dc91fb3351370430619378d99c7",
+    "semantic_hash": ""
+  },
+  "ios/App/App/SceneDelegate.swift": {
+    "mtime": 1797975880.0,
+    "seen": 1798458256.0088332,
+    "ast_hash": "c2c33a38a897f07f41fc1ce308ea5f7e",
+    "semantic_hash": ""
+  },
+  "ios/App/CapApp-SPM/Package.swift": {
+    "mtime": 1797975880.0,
+    "seen": 1798458256.0088332,
+    "ast_hash": "2b6ba78f96fe583ba5badf2bc8191cd5",
+    "semantic_hash": ""
+  },
+  "ios/App/CapApp-SPM/Sources/CapApp-SPM/CapApp-SPM.swift": {
+    "mtime": 1797975880.0,
+    "seen": 1798458256.0088332,
+    "ast_hash": "0d92cb44a62bc3f2d73464a2e4f9a890",
+    "semantic_hash": ""
+  },
+  "ios/App/CapApp-SPM/README.md": {
+    "mtime": 1797975880.0,
+    "seen": 1798458256.0549364,
+    "ast_hash": "d256f6b5922d4249607779141357d565",
+    "semantic_hash": ""
+  },
+  "ios/App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png": {
+    "mtime": 1797975880.0,
+    "seen": 1798458256.0549364,
+    "ast_hash": "0ac741c9e1701ee14dd05ea131f7cfd8",
+    "semantic_hash": ""
+  },
+  "ios/App/App/Assets.xcassets/Splash.imageset/splash-2732x2732-1.png": {
+    "mtime": 1797975880.0,
+    "seen": 1798458256.0549364,
+    "ast_hash": "958532b95c3e7d4997327dc977b80600",
+    "semantic_hash": ""
+  },
+  "ios/App/App/Assets.xcassets/Splash.imageset/splash-2732x2732-2.png": {
+    "mtime": 1797975880.0,
+    "seen": 1798458256.0549364,
+    "ast_hash": "958532b95c3e7d4997327dc977b80600",
+    "semantic_hash": ""
+  },
+  "ios/App/App/Assets.xcassets/Splash.imageset/splash-2732x2732.png": {
+    "mtime": 1797975880.0,
+    "seen": 1798458256.0549364,
+    "ast_hash": "958532b95c3e7d4997327dc977b80600",
+    "semantic_hash": ""
+  },
   "package-lock.json": {
-    "mtime": 1798126212.6771612,
-    "seen": 1798126569.959486,
-    "ast_hash": "9dfa342077962d23b40b793593db9877",
+    "mtime": 1798458145.3660355,
+    "seen": 1798458256.0575871,
+    "ast_hash": "695f1c21325a8348e8e4852a163e8f38",
     "semantic_hash": ""
   }
 }

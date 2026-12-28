@@ -1,0 +1,61 @@
+name: Build Unsigned iOS IPA
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-ios:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build web assets
+        run: npm run build
+
+      - name: Sync Capacitor iOS project
+        run: npx cap sync ios
+
+      - name: Build unsigned iOS app
+        run: |
+          cd ios/App
+          if [ -f Podfile ]; then
+            pod install
+            TARGET_ARGS=(-workspace App.xcworkspace)
+          else
+            TARGET_ARGS=(-project App.xcodeproj)
+          fi
+          xcodebuild \
+            "${TARGET_ARGS[@]}" \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CONFIGURATION_BUILD_DIR="$PWD/build" \
+            build
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p ios/App/build/Payload
+          cp -R ios/App/build/App.app ios/App/build/Payload/App.app
+          (cd ios/App/build && zip -r StudioFork-unsigned.ipa Payload)
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: StudioFork-unsigned-ipa
+          path: ios/App/build/StudioFork-unsigned.ipa
+          retention-days: 14

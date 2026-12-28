@@ -330,9 +330,9 @@
     "semantic_hash": "cdaaae21e7a4363232e46220b79d6f12"
   },
   "src/types/studio.ts": {
-    "mtime": 1798363458.5391,
-    "seen": 1798363536.1665566,
-    "ast_hash": "fe6b8ca3a0fd70d4c5604e6737caa084",
+    "mtime": 1798453811.1338208,
+    "seen": 1798453969.9100993,
+    "ast_hash": "f2d42dee7868611a2589914059e9da04",
     "semantic_hash": ""
   },
   "tests/domain.test.ts": {
@@ -468,9 +468,9 @@
     "semantic_hash": ""
   },
   "src/audio/webAudioEngine.ts": {
-    "mtime": 1798358859.6010032,
-    "seen": 1798358927.6850543,
-    "ast_hash": "ede16dfff41157b6a57847b217d9d27d",
+    "mtime": 1798453828.3301477,
+    "seen": 1798453969.8896136,
+    "ast_hash": "d727e1015ab693e2fde9cc3d71b3ddd9",
     "semantic_hash": ""
   },
   "src/components/studio/WaveformCanvas.tsx": {
@@ -498,9 +498,9 @@
     "semantic_hash": ""
   },
   "src/audio/micRecorder.ts": {
-    "mtime": 1798272645.3809812,
-    "seen": 1798273276.9656982,
-    "ast_hash": "6440fb1cc9aec9e69aca8e13364423de",
+    "mtime": 1798453828.32215,
+    "seen": 1798453969.8871057,
+    "ast_hash": "56be719c566663f7696e31ebd41011b8",
     "semantic_hash": ""
   },
   "src/audio/wavCodec.ts": {
@@ -732,9 +732,9 @@
     "semantic_hash": ""
   },
   "src/components/studio/dock/AiToolsPanel.tsx": {
-    "mtime": 1798442674.1642227,
-    "seen": 1798442746.438738,
-    "ast_hash": "58b6d6991c7996b57569ae5b3eea0552",
+    "mtime": 1798442858.651617,
+    "seen": 1798453969.8946135,
+    "ast_hash": "58085400ec5a71e4189ea2ac9225fda5",
     "semantic_hash": ""
   },
   "src/domain/aiMastering.ts": {
@@ -882,15 +882,15 @@
     "semantic_hash": ""
   },
   "src/components/modals/LatencyCalibrationModal.module.css": {
-    "mtime": 1798310294.7244194,
-    "seen": 1798311164.2614927,
-    "ast_hash": "22a14d67826363fcd6962eaa868fa4f6",
+    "mtime": 1798453863.223549,
+    "seen": 1798453969.8916137,
+    "ast_hash": "dc0ba25687dcfee572017be00d8d7cb9",
     "semantic_hash": ""
   },
   "src/components/modals/LatencyCalibrationModal.tsx": {
-    "mtime": 1798276549.154663,
-    "seen": 1798277145.4572635,
-    "ast_hash": "d75e7cc00f6d79dcbc2502010f0587fb",
+    "mtime": 1798453930.4684055,
+    "seen": 1798453969.8916137,
+    "ast_hash": "4c4ff2065d050c11fbd165aba8dab097",
     "semantic_hash": ""
   },
   "src/domain/clipEdit.ts": {
@@ -900,9 +900,9 @@
     "semantic_hash": ""
   },
   "src/storage/audioCalibrationStore.ts": {
-    "mtime": 1798276514.3286965,
-    "seen": 1798277145.4968896,
-    "ast_hash": "896c5c0243d2c24a3f260bf1d3033806",
+    "mtime": 1798453811.1391337,
+    "seen": 1798453969.9080997,
+    "ast_hash": "bf5f6d30b2c45d32a08356ad5e03daf8",
     "semantic_hash": ""
   },
   "tests/m7_editing_export.test.ts": {
@@ -1038,9 +1038,9 @@
     "semantic_hash": ""
   },
   "src/audio/monoInputMixer.ts": {
-    "mtime": 1798272645.3752046,
-    "seen": 1798273276.9656982,
-    "ast_hash": "7c09ff13e3af50201fc8fac25285df5b",
+    "mtime": 1798453811.1480587,
+    "seen": 1798453969.8881059,
+    "ast_hash": "44e324a08de2f8a95c49e8986e747b06",
     "semantic_hash": ""
   },
   "tests/m8_monitor_import.test.ts": {
@@ -1128,9 +1128,9 @@
     "semantic_hash": ""
   },
   "src/state/hooks/useAudioInputMonitor.ts": {
-    "mtime": 1798311089.9742577,
-    "seen": 1798311164.274495,
-    "ast_hash": "3ebe2c612edd70fd4d6119eb231b45b5",
+    "mtime": 1798453828.3395388,
+    "seen": 1798453969.9070995,
+    "ast_hash": "565eca6f93deed29a54f3509e7736a5c",
     "semantic_hash": ""
   },
   "tests/e2e/smoke.mjs": {
@@ -1242,15 +1242,21 @@
     "semantic_hash": ""
   },
   "src/domain/aiMixDoctorCore.ts": {
-    "mtime": 1798442556.7228844,
-    "seen": 1798442746.438738,
-    "ast_hash": "7ef3add4142f309c8061ff7c07cbaf6f",
+    "mtime": 1798442858.6435146,
+    "seen": 1798453969.9000998,
+    "ast_hash": "ec583524359b4ddf39193a307cb3a3fb",
     "semantic_hash": ""
   },
   "tests/ai_mix_doctor.test.ts": {
     "mtime": 1798442651.0002556,
     "seen": 1798442746.4567635,
     "ast_hash": "91856a1f126d57a2fb2919303664b953",
+    "semantic_hash": ""
+  },
+  "tests/audio_input_channels.test.ts": {
+    "mtime": 1798453888.3830225,
+    "seen": 1798453969.9100993,
+    "ast_hash": "440fa7e14381151ce1265be0657e99c6",
     "semantic_hash": ""
   },
   "package-lock.json": {
