@@ -10,7 +10,7 @@ import {
   type SetStateAction,
 } from 'react'
 import { formatMicErrorNotice, MicRecorderError } from '../../audio/micRecorder.ts'
-import { acquireAudioInputStream } from '../../audio/monoInputMixer.ts'
+import { acquireAudioInputStream, configureIosAudioSession } from '../../audio/monoInputMixer.ts'
 import {
   isIosNativeAudioAvailable,
   startNativeMonitor,
@@ -65,6 +65,7 @@ export function useAudioInputMonitor({
   setUi,
 }: UseAudioInputMonitorParams) {
   const sharedMonitorStreamRef = useRef<MediaStream | null>(null)
+  const monitorTrackCleanupRef = useRef<(() => void) | null>(null)
   const nativeMonitorActiveRef = useRef(false)
   const monitorRequestGenRef = useRef(0)
   const monitorTipShownRef = useRef(false)
@@ -198,7 +199,13 @@ export function useAudioInputMonitor({
     [audioEngine],
   )
 
+  const detachMonitorTrackListeners = useCallback(() => {
+    monitorTrackCleanupRef.current?.()
+    monitorTrackCleanupRef.current = null
+  }, [])
+
   const stopSharedMonitorStream = useCallback(() => {
+    detachMonitorTrackListeners()
     if (nativeMonitorActiveRef.current) {
       nativeMonitorActiveRef.current = false
       void stopNativeMonitor('track').catch(() => {})
@@ -207,7 +214,69 @@ export function useAudioInputMonitor({
     const stream = sharedMonitorStreamRef.current
     sharedMonitorStreamRef.current = null
     stopStreamTracks(stream)
-  }, [audioEngine])
+  }, [audioEngine, detachMonitorTrackListeners])
+
+  const attachMonitorStream = useCallback(
+    (stream: MediaStream, gen: number) => {
+      detachMonitorTrackListeners()
+      sharedMonitorStreamRef.current = stream
+      const tracks = stream.getAudioTracks()
+      const handleEnded = () => {
+        if (gen !== monitorRequestGenRef.current || sharedMonitorStreamRef.current !== stream) {
+          return
+        }
+        if (stream.getAudioTracks().some((t) => t.readyState === 'live')) {
+          return
+        }
+        monitorRequestGenRef.current += 1
+        stopSharedMonitorStream()
+        const latestProject = projectRef.current
+        for (const track of latestProject.tracks) {
+          if (track.kind === 'audio' && track.monitorEnabled === true) {
+            toggleMonitor(latestProject.id, track.id, false)
+          }
+        }
+        setUi((prev) => ({
+          ...prev,
+          notice: '入力デバイスが切断されたためモニターを停止しました',
+        }))
+      }
+      for (const track of tracks) {
+        track.addEventListener?.('ended', handleEnded)
+      }
+      monitorTrackCleanupRef.current = () => {
+        for (const track of tracks) {
+          track.removeEventListener?.('ended', handleEnded)
+        }
+      }
+    },
+    [detachMonitorTrackListeners, stopSharedMonitorStream, projectRef, toggleMonitor, setUi],
+  )
+
+  // Normalize persisted zombie monitorEnabled=true tracks to OFF when no live stream exists
+  useEffect(() => {
+    if (lastMonitorProjectIdRef.current !== projectId) {
+      lastMonitorProjectIdRef.current = projectId
+      monitorRequestGenRef.current += 1
+      stopSharedMonitorStream()
+    }
+    if (
+      sharedMonitorStreamRef.current ||
+      nativeMonitorActiveRef.current ||
+      recordKindRef.current === 'audio'
+    ) {
+      return
+    }
+    const current = projectRef.current
+    if (current.id !== projectId) {
+      return
+    }
+    for (const track of current.tracks) {
+      if (track.kind === 'audio' && track.monitorEnabled === true) {
+        toggleMonitor(projectId, track.id, false)
+      }
+    }
+  }, [projectId, projectRef, recordKindRef, stopSharedMonitorStream, toggleMonitor])
 
   const syncOrReleaseMonitorStream = useCallback(
     (overrideTracks?: readonly Project['tracks'][number][]) => {
@@ -339,9 +408,6 @@ export function useAudioInputMonitor({
         return
       }
 
-      if (!sharedMonitorStreamRef.current) {
-        return
-      }
       const myGen = ++monitorRequestGenRef.current
       stopSharedMonitorStream()
       void (async () => {
@@ -355,13 +421,31 @@ export function useAudioInputMonitor({
             stopStreamTracks(acquired.stream)
             return
           }
-          sharedMonitorStreamRef.current = acquired.stream
+          attachMonitorStream(acquired.stream, myGen)
           const latestIds = projectRef.current.tracks
             .filter((track) => track.kind === 'audio' && track.monitorEnabled === true)
             .map((track) => track.id)
           if (latestIds.length > 0) {
-            audioEngine.setMonitorInput(latestIds, acquired.stream, inputChannelModeRef.current)
-            void audioEngine.resumeAudio()
+            const ok = audioEngine.setMonitorInput(
+              latestIds,
+              acquired.stream,
+              inputChannelModeRef.current,
+            )
+            if (!ok) {
+              const latestProject = projectRef.current
+              for (const track of latestProject.tracks) {
+                if (track.kind === 'audio' && track.monitorEnabled === true) {
+                  toggleMonitor(latestProject.id, track.id, false)
+                }
+              }
+              stopSharedMonitorStream()
+              setUi((prev) => ({
+                ...prev,
+                notice: 'モニター音声の接続に失敗しました。入力デバイスを確認してください',
+              }))
+              return
+            }
+            void audioEngine.recoverMonitorAudio()
             if (acquired.fellBackToDefault) {
               setUi((prev) => ({
                 ...prev,
@@ -389,7 +473,16 @@ export function useAudioInputMonitor({
         }
       })()
     },
-    [audioEngine, transport, projectRef, recordKindRef, stopSharedMonitorStream, toggleMonitor, setUi],
+    [
+      audioEngine,
+      transport,
+      projectRef,
+      recordKindRef,
+      stopSharedMonitorStream,
+      attachMonitorStream,
+      toggleMonitor,
+      setUi,
+    ],
   )
 
   const toggleTrackMonitor = useCallback(
@@ -403,8 +496,13 @@ export function useAudioInputMonitor({
         return
       }
       const currentlyEnabled = target.monitorEnabled === true
+      const hasLiveNonNativeStream =
+        sharedMonitorStreamRef.current !== null &&
+        sharedMonitorStreamRef.current.getAudioTracks().some((t) => t.readyState === 'live')
+      const isNonNativeZombieOn =
+        currentlyEnabled && !isIosNativeAudioAvailable() && !hasLiveNonNativeStream
 
-      if (currentlyEnabled) {
+      if (currentlyEnabled && !isNonNativeZombieOn) {
         monitorRequestGenRef.current += 1
         toggleMonitor(currentProject.id, trackId, false)
         const nextTracks = currentProject.tracks.map((track) =>
@@ -418,8 +516,12 @@ export function useAudioInputMonitor({
         }
         return
       }
+      if (isNonNativeZombieOn && sharedMonitorStreamRef.current) {
+        stopSharedMonitorStream()
+      }
 
-      // Synchronous user gesture stack: resume AudioContext before async getUserMedia
+      // Configure iOS AudioSession before creating/resuming AudioContext in the user gesture stack
+      configureIosAudioSession('play-and-record')
       void audioEngine.resumeAudio()
       toggleMonitor(currentProject.id, trackId, true)
 
@@ -502,7 +604,20 @@ export function useAudioInputMonitor({
         existingStream &&
         existingStream.getAudioTracks().some((t) => t.readyState === 'live')
       ) {
-        audioEngine.setMonitorInput(nextMonitorIds, existingStream, inputChannelModeRef.current)
+        const ok = audioEngine.setMonitorInput(
+          nextMonitorIds,
+          existingStream,
+          inputChannelModeRef.current,
+        )
+        if (!ok) {
+          toggleMonitor(currentProject.id, trackId, false)
+          setUi((prev) => ({
+            ...prev,
+            notice: 'モニター音声の接続に失敗しました。入力デバイスを確認してください',
+          }))
+          return
+        }
+        void audioEngine.recoverMonitorAudio()
         showMonitorNotice()
         return
       }
@@ -522,13 +637,28 @@ export function useAudioInputMonitor({
             stopStreamTracks(acquired.stream)
             return
           }
-          sharedMonitorStreamRef.current = acquired.stream
+          attachMonitorStream(acquired.stream, myGen)
           const latestIds = projectRef.current.tracks
             .filter((track) => track.kind === 'audio' && track.monitorEnabled === true)
             .map((track) => track.id)
           const activeIds = latestIds.length > 0 ? latestIds : nextMonitorIds
-          audioEngine.setMonitorInput(activeIds, acquired.stream, inputChannelModeRef.current)
-          void audioEngine.resumeAudio()
+          const ok = audioEngine.setMonitorInput(
+            activeIds,
+            acquired.stream,
+            inputChannelModeRef.current,
+          )
+          if (!ok) {
+            toggleMonitor(currentProject.id, trackId, false)
+            if (!latestIds.some((id) => id !== trackId)) {
+              stopSharedMonitorStream()
+            }
+            setUi((prev) => ({
+              ...prev,
+              notice: 'モニター音声の接続に失敗しました。入力デバイスを確認してください',
+            }))
+            return
+          }
+          void audioEngine.recoverMonitorAudio()
           if (acquired.fellBackToDefault) {
             setUi((prev) => ({
               ...prev,
@@ -557,6 +687,7 @@ export function useAudioInputMonitor({
       toggleMonitor,
       syncOrReleaseMonitorStream,
       stopSharedMonitorStream,
+      attachMonitorStream,
       setUi,
     ],
   )

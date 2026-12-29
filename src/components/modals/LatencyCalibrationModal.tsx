@@ -1,7 +1,7 @@
 import { Gauge, Mic, Play, RefreshCw, RotateCcw, Speaker, Square, Volume2, Zap } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { formatMicErrorNotice } from '../../audio/micRecorder.ts'
-import { acquireAudioInputStream } from '../../audio/monoInputMixer.ts'
+import { acquireAudioInputStream, computeMonoMixedPeak } from '../../audio/monoInputMixer.ts'
 import {
   getNativeInputLevels,
   isIosNativeAudioAvailable,
@@ -123,6 +123,7 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
     lowLatencyMonitorMode,
     setLowLatencyMonitorMode,
     getEstimatedRoundTripLatencyMs,
+    getLiveSharedMonitorStream,
     playCalibrationClick,
     resumeAudio,
   } = useStudioSession()
@@ -143,24 +144,33 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
   const [prevOpen, setPrevOpen] = useState(open)
   if (open !== prevOpen) {
     setPrevOpen(open)
-    if (!open && inputTestActive) {
+    if (open) {
+      setEstimatedMs(getEstimatedRoundTripLatencyMs())
+    } else if (inputTestActive) {
       setInputTestActive(false)
     }
   }
   const [inputTestInfo, setInputTestInfo] = useState<InputTestInfo | null>(null)
   const [inputTestError, setInputTestError] = useState<string | null>(null)
 
+  const inputChannelModeRef = useRef(inputChannelMode)
+  useLayoutEffect(() => {
+    inputChannelModeRef.current = inputChannelMode
+  }, [inputChannelMode])
+
   const clickTimesRef = useRef<number[]>([])
   const timersRef = useRef<number[]>([])
   const testActiveRef = useRef(false)
   const inputTestGenRef = useRef(0)
   const inputTestStreamRef = useRef<MediaStream | null>(null)
+  const inputTestOwnsStreamRef = useRef(false)
   const inputTestCtxRef = useRef<AudioContext | null>(null)
   const inputTestRafRef = useRef<number | null>(null)
   const inputTestIntervalRef = useRef<number | null>(null)
   const inputTestNativeActiveRef = useRef(false)
   const meterFillRefs = useRef<(HTMLDivElement | null)[]>([])
   const meterDbRefs = useRef<(HTMLSpanElement | null)[]>([])
+  const mixWarnRef = useRef<HTMLParagraphElement | null>(null)
 
   const clearTestTimers = useCallback(() => {
     for (const id of timersRef.current) {
@@ -185,8 +195,10 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
       void stopNativeMonitor('test').catch(() => {})
     }
     const stream = inputTestStreamRef.current
+    const ownsStream = inputTestOwnsStreamRef.current
     inputTestStreamRef.current = null
-    if (stream) {
+    inputTestOwnsStreamRef.current = false
+    if (stream && ownsStream) {
       for (const track of stream.getTracks()) {
         try {
           track.stop()
@@ -194,6 +206,10 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
           // ignore
         }
       }
+    }
+    if (mixWarnRef.current) {
+      mixWarnRef.current.textContent = ''
+      mixWarnRef.current.hidden = true
     }
     const ctx = inputTestCtxRef.current
     inputTestCtxRef.current = null
@@ -282,16 +298,48 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
         return
       }
 
-      const acquired = await acquireAudioInputStream(inputDeviceId)
-      if (myGen !== inputTestGenRef.current) {
-        for (const track of acquired.stream.getTracks()) {
-          try {
-            track.stop()
-          } catch {
-            // ignore
+      const shared = getLiveSharedMonitorStream()
+      const sharedTrack = shared?.getAudioTracks().find((t) => t.readyState === 'live')
+      const sharedSettings =
+        typeof sharedTrack?.getSettings === 'function' ? sharedTrack.getSettings() : undefined
+      const sharedDeviceId = sharedSettings?.deviceId ?? ''
+      const canReuseShared =
+        shared !== null &&
+        sharedTrack !== undefined &&
+        (inputDeviceId === '' || sharedDeviceId === inputDeviceId)
+
+      let stream: MediaStream
+      let label: string
+      let rawChannels: number
+      let sampleRate: number | null
+      let fellBackToDefault = false
+
+      if (canReuseShared) {
+        stream = shared
+        inputTestOwnsStreamRef.current = false
+        label = sharedTrack.label?.trim() ?? ''
+        const ch = sharedSettings?.channelCount
+        rawChannels = typeof ch === 'number' && Number.isFinite(ch) && ch > 0 ? Math.floor(ch) : 2
+        const sr = sharedSettings?.sampleRate
+        sampleRate = typeof sr === 'number' && Number.isFinite(sr) && sr > 0 ? Math.round(sr) : null
+      } else {
+        const acquired = await acquireAudioInputStream(inputDeviceId)
+        if (myGen !== inputTestGenRef.current) {
+          for (const track of acquired.stream.getTracks()) {
+            try {
+              track.stop()
+            } catch {
+              // ignore
+            }
           }
+          return
         }
-        return
+        stream = acquired.stream
+        inputTestOwnsStreamRef.current = true
+        label = acquired.label
+        rawChannels = acquired.channelCount
+        sampleRate = acquired.sampleRate
+        fellBackToDefault = acquired.fellBackToDefault
       }
 
       const AudioCtxCtor =
@@ -301,7 +349,7 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
         throw new Error('AudioContext unavailable')
       }
       const ctx = new AudioCtxCtor()
-      inputTestStreamRef.current = acquired.stream
+      inputTestStreamRef.current = stream
       inputTestCtxRef.current = ctx
       if (ctx.state === 'suspended') {
         await ctx.resume()
@@ -311,8 +359,8 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
         return
       }
 
-      const detectedChannels = Math.max(2, Math.min(8, acquired.channelCount))
-      const source = ctx.createMediaStreamSource(acquired.stream)
+      const source = ctx.createMediaStreamSource(stream)
+      const detectedChannels = Math.max(2, Math.min(8, Math.max(rawChannels, source.channelCount || 0)))
       const splitter = ctx.createChannelSplitter(detectedChannels)
       source.connect(splitter)
 
@@ -330,16 +378,19 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
       meterFillRefs.current.length = detectedChannels
       meterDbRefs.current.length = detectedChannels
       setInputTestInfo({
-        label: acquired.label || '既定の入力デバイス',
+        label: label || '既定の入力デバイス',
         channelCount: detectedChannels,
-        sampleRate: acquired.sampleRate ?? (ctx.sampleRate || null),
-        fellBackToDefault: acquired.fellBackToDefault,
+        sampleRate: sampleRate ?? (ctx.sampleRate || null),
+        fellBackToDefault,
       })
 
+      let lowMixSinceMs: number | null = null
+      let lastWarnText = ''
       const tick = () => {
         if (myGen !== inputTestGenRef.current) {
           return
         }
+        let maxChPeak = 0
         for (let ch = 0; ch < analysers.length; ch++) {
           const buf = buffers[ch]
           analysers[ch].getFloatTimeDomainData(buf)
@@ -348,7 +399,30 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
             const abs = Math.abs(buf[j])
             if (abs > peak) peak = abs
           }
+          if (peak > maxChPeak) maxChPeak = peak
           updateMeterDom(ch, peak)
+        }
+        const mode = inputChannelModeRef.current
+        const mixedPeak = computeMonoMixedPeak(buffers, mode)
+        const nowMs = performance.now()
+        let nextWarnText = ''
+        if (maxChPeak >= 0.015 && mixedPeak < maxChPeak * 0.15) {
+          if (lowMixSinceMs === null) {
+            lowMixSinceMs = nowMs
+          } else if (nowMs - lowMixSinceMs >= 300) {
+            nextWarnText =
+              mode === 'auto-mono'
+                ? 'Ch 同士が逆相で打ち消し合っています。『Ch 1 (L)』または『Ch 2 (R)』を選んでください'
+                : '別のチャンネルに音が入っています。上の入力チャンネル切替を確認してください'
+          }
+        } else {
+          lowMixSinceMs = null
+        }
+        const warnEl = mixWarnRef.current
+        if (warnEl && nextWarnText !== lastWarnText) {
+          lastWarnText = nextWarnText
+          warnEl.textContent = nextWarnText
+          warnEl.hidden = nextWarnText.length === 0
         }
         inputTestRafRef.current = window.requestAnimationFrame(tick)
       }
@@ -360,7 +434,7 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
       stopInputTest()
       setInputTestError(formatMicErrorNotice(error))
     }
-  }, [inputDeviceId, inputChannelMode, stopInputTest])
+  }, [inputDeviceId, inputChannelMode, getLiveSharedMonitorStream, stopInputTest])
 
   const refreshAudioDevices = useCallback(async () => {
     setDevicesLoading(true)
@@ -396,17 +470,12 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
         setOutputDevices(outputs)
       }
     })
-    void resumeAudio().then(() => {
-      if (active) {
-        setEstimatedMs(getEstimatedRoundTripLatencyMs())
-      }
-    })
     return () => {
       active = false
       clearTestTimers()
       releaseInputTestResources()
     }
-  }, [open, supportsOutputDeviceSelection, resumeAudio, getEstimatedRoundTripLatencyMs, clearTestTimers, releaseInputTestResources])
+  }, [open, supportsOutputDeviceSelection, clearTestTimers, releaseInputTestResources])
 
   const finishTest = useCallback(
     (deltas: number[]) => {
@@ -671,6 +740,13 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
                   </div>
                 ))}
               </div>
+              <p
+                ref={mixWarnRef}
+                className={styles.warnHint}
+                role="alert"
+                data-testid="input-test-mix-warn"
+                hidden
+              />
               <p className={styles.hint}>
                 メーターが動かない場合は Windows サウンド設定のサンプルレート一致・排他モード OFF・入力チャンネル選択を確認してください。
               </p>

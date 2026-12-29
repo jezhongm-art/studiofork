@@ -244,6 +244,34 @@ export function getMultiChannelModeGains(
 }
 
 /**
+ * Compute post-mix peak amplitude for per-channel time-domain buffers under the selected mode.
+ */
+export function computeMonoMixedPeak(
+  channelBuffers: readonly Float32Array[],
+  mode: InputChannelMode,
+): number {
+  const chCount = channelBuffers.length
+  if (chCount === 0) return 0
+  const gains = getMultiChannelModeGains(mode, chCount)
+  let frameCount = channelBuffers[0].length
+  for (let ch = 1; ch < chCount; ch++) {
+    if (channelBuffers[ch].length < frameCount) frameCount = channelBuffers[ch].length
+  }
+  if (frameCount === 0) return 0
+  let peak = 0
+  for (let i = 0; i < frameCount; i++) {
+    let sum = 0
+    for (let ch = 0; ch < chCount; ch++) {
+      const g = gains[ch] ?? 0
+      if (g !== 0) sum += channelBuffers[ch][i] * g
+    }
+    const abs = Math.abs(sum)
+    if (abs > peak) peak = abs
+  }
+  return peak
+}
+
+/**
  * Split 2..8ch input, select or sum at unity gain into an explicit 1-channel mono bus.
  * Guarantees single-input or multi-channel digital interfaces feed both L/R ears equally without -6dB loss.
  */
@@ -253,11 +281,15 @@ export function createMonoInputMixer(
   initialMode: InputChannelMode = 'auto-mono',
   streamChannelCount?: number,
 ): MonoInputMixerHandle {
-  const detectedChannels = clampMixerChannels(
-    streamChannelCount !== undefined && streamChannelCount > 0
+  const streamCh =
+    typeof streamChannelCount === 'number' && Number.isFinite(streamChannelCount)
       ? streamChannelCount
-      : source.channelCount,
-  )
+      : 0
+  const sourceCh =
+    typeof source.channelCount === 'number' && Number.isFinite(source.channelCount)
+      ? source.channelCount
+      : 0
+  const detectedChannels = clampMixerChannels(Math.max(streamCh, sourceCh))
   const splitter = ctx.createChannelSplitter(detectedChannels)
   const channelGains: GainNode[] = []
   const monoBus = ctx.createGain()

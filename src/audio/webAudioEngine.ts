@@ -263,6 +263,8 @@ export function createWebAudioEngine({
   let schedulerTimerId: number | null = null
   let rafId: number | null = null
   let stallProbeTimerId: number | null = null
+  let monitorRecoveryTimerId: number | null = null
+  let monitorRecoveryResolve: ((status: AudioEngineStatus) => void) | null = null
   let probeStartAudioSec = 0
   let usingFallback = false
   let fallbackClock: TransportPort | null = null
@@ -877,7 +879,11 @@ export function createWebAudioEngine({
     }
   }
 
-  function applyTrackBusParams(audioCtx: AudioContext, targetProject: Project): void {
+  function applyTrackBusParams(
+    audioCtx: AudioContext,
+    targetProject: Project,
+    skipMonitorSync = false,
+  ): void {
     if (lastProjectId !== targetProject.id) {
       lastProjectId = targetProject.id
       autoPitchClient.releaseAll()
@@ -1026,7 +1032,9 @@ export function createWebAudioEngine({
         trackBuses.delete(trackId)
       }
     }
-    syncMonitorRouting(audioCtx)
+    if (!skipMonitorSync) {
+      syncMonitorRouting(audioCtx, false)
+    }
   }
 
   function disconnectMonitorNode(): void {
@@ -1074,11 +1082,14 @@ export function createWebAudioEngine({
     syncMasterChain(audioCtx, project.mastering)
   }
 
-  function syncMonitorRouting(audioCtx: AudioContext): void {
+  function syncMonitorRouting(audioCtx: AudioContext, allowEnsureBuses = true): boolean {
     if (!monitorStream || monitorTrackIds.length === 0) {
       disconnectMonitorNode()
       syncLowLatencyMonitorState(audioCtx)
-      return
+      return true
+    }
+    if (allowEnsureBuses && monitorTrackIds.some((id) => !trackBuses.has(id))) {
+      applyTrackBusParams(audioCtx, project, true)
     }
     if (!monitorSourceNode || !monitorMixer) {
       disconnectMonitorNode()
@@ -1095,7 +1106,7 @@ export function createWebAudioEngine({
         disconnectMonitorNode()
         console.warn('[audio]', { event: 'monitor-source-error', error: String(error) })
         syncLowLatencyMonitorState(audioCtx)
-        return
+        return false
       }
     } else {
       monitorMixer.setMode(monitorChannelMode)
@@ -1114,6 +1125,7 @@ export function createWebAudioEngine({
         connectedMonitorTrackIds.delete(prevId)
       }
     }
+    let connectFailed = false
     for (const trackId of desiredSet) {
       if (connectedMonitorTrackIds.has(trackId)) {
         continue
@@ -1126,10 +1138,12 @@ export function createWebAudioEngine({
         monitorMixer.monoBus.connect(bus.fxInput)
         connectedMonitorTrackIds.add(trackId)
       } catch (error) {
+        connectFailed = true
         console.warn('[audio]', { event: 'monitor-connect-error', trackId, error: String(error) })
       }
     }
     syncLowLatencyMonitorState(audioCtx)
+    return !connectFailed && connectedMonitorTrackIds.size > 0
   }
 
   function syncMasterChain(
@@ -1254,13 +1268,9 @@ export function createWebAudioEngine({
     try {
       let created: AudioContext
       try {
-        created = new AudioCtx({ latencyHint: 0 })
+        created = new AudioCtx({ latencyHint: 'interactive' })
       } catch {
-        try {
-          created = new AudioCtx({ latencyHint: 'interactive' })
-        } catch {
-          created = new AudioCtx()
-        }
+        created = new AudioCtx()
       }
       const nextMaster = created.createGain()
       nextMaster.gain.value = 0.9
@@ -1809,6 +1819,78 @@ export function createWebAudioEngine({
     emitSnapshot()
   }
 
+  function clearMonitorRecoveryProbe(): void {
+    if (monitorRecoveryTimerId !== null) {
+      window.clearTimeout(monitorRecoveryTimerId)
+      monitorRecoveryTimerId = null
+    }
+    if (monitorRecoveryResolve) {
+      const resolve = monitorRecoveryResolve
+      monitorRecoveryResolve = null
+      resolve(audioStatus)
+    }
+  }
+
+  function teardownAudioContextGraph(): void {
+    disconnectMonitorNode()
+    liveVoicePool.stopAll(CANCEL_FADE_SEC)
+    liveRoutedTrackIds.clear()
+    for (const bus of trackBuses.values()) {
+      disposeTrackBus(bus)
+    }
+    trackBuses.clear()
+    if (ctx) {
+      if (stateChangeHandler) {
+        ctx.removeEventListener('statechange', stateChangeHandler)
+        stateChangeHandler = null
+      }
+      try {
+        if (masterChain) {
+          disconnectNodes([
+            masterChain.eqLow,
+            masterChain.eqMid,
+            masterChain.eqHigh,
+            masterChain.comp,
+            masterChain.shaper,
+            masterChain.makeupGain,
+            masterChain.wetGain,
+          ])
+        }
+        masterDryGain?.disconnect()
+        masterGain?.disconnect()
+        masterPreLimiter?.disconnect()
+        disconnectMeterTap(masterMeterTap)
+        normalLimiterPathGain?.disconnect()
+        lowLatencyPathGain?.disconnect()
+        softClipLimiter?.disconnect()
+        limiter?.disconnect()
+        auditionGain?.disconnect()
+      } catch {
+        // ignore
+      }
+      if ((ctx.state as string) !== 'closed') {
+        void ctx.close().catch(() => {
+          // ignore close errors
+        })
+      }
+      ctx = null
+      masterGain = null
+      masterDryGain = null
+      masterPreLimiter = null
+      masterMeterTap = null
+      normalLimiterPathGain = null
+      lowLatencyPathGain = null
+      softClipLimiter = null
+      masterChain = null
+      lastMasteringRef = undefined
+      lastMasteringBypassed = false
+      lastLowLatencyActive = false
+      limiter = null
+      auditionGain = null
+    }
+    preloadedAssets.clear()
+  }
+
   function resumeAudioContextSync(): Promise<AudioEngineStatus> {
     const audioCtx = ensureAudioContext()
     if (!audioCtx) {
@@ -2076,72 +2158,18 @@ export function createWebAudioEngine({
 
     dispose(): void {
       lifecycleGen += 1
+      clearMonitorRecoveryProbe()
       stopAudioTimers()
       cancelActiveSources()
-      disconnectMonitorNode()
       monitorStream = null
       monitorTrackIds = []
-      liveVoicePool.stopAll(CANCEL_FADE_SEC)
-      liveRoutedTrackIds.clear()
       teardownFallback()
       autoPitchClient.dispose()
-      for (const bus of trackBuses.values()) {
-        disposeTrackBus(bus)
-      }
-      trackBuses.clear()
+      teardownAudioContextGraph()
       if (visibilityBound && typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleVisibilityChange)
         visibilityBound = false
       }
-      if (ctx) {
-        if (stateChangeHandler) {
-          ctx.removeEventListener('statechange', stateChangeHandler)
-          stateChangeHandler = null
-        }
-        try {
-          if (masterChain) {
-            disconnectNodes([
-              masterChain.eqLow,
-              masterChain.eqMid,
-              masterChain.eqHigh,
-              masterChain.comp,
-              masterChain.shaper,
-              masterChain.makeupGain,
-              masterChain.wetGain,
-            ])
-          }
-          masterDryGain?.disconnect()
-          masterGain?.disconnect()
-          masterPreLimiter?.disconnect()
-          disconnectMeterTap(masterMeterTap)
-          normalLimiterPathGain?.disconnect()
-          lowLatencyPathGain?.disconnect()
-          softClipLimiter?.disconnect()
-          limiter?.disconnect()
-          auditionGain?.disconnect()
-        } catch {
-          // ignore
-        }
-        void ctx.close().catch(() => {
-          // ignore close errors
-        })
-        ctx = null
-        masterGain = null
-        masterDryGain = null
-        masterPreLimiter = null
-        masterMeterTap = null
-        normalLimiterPathGain = null
-        lowLatencyPathGain = null
-        softClipLimiter = null
-        masterChain = null
-        lastMasteringRef = undefined
-        lastMasteringBypassed = false
-        lastLowLatencyActive = false
-        limiter = null
-        auditionGain = null
-      }
-      trackBuses.clear()
-      preloadedAssets.clear()
       missingLoggedAssets.clear()
       discreteListeners.clear()
       frameListeners.clear()
@@ -2199,7 +2227,7 @@ export function createWebAudioEngine({
       trackIds: readonly string[],
       stream: MediaStream | null,
       channelMode?: InputChannelMode,
-    ): void {
+    ): boolean {
       if (channelMode !== undefined) {
         monitorChannelMode = channelMode
       }
@@ -2213,13 +2241,71 @@ export function createWebAudioEngine({
         if (ctx) {
           syncLowLatencyMonitorState(ctx)
         }
-        return
+        return true
       }
       const audioCtx = ensureAudioContext()
       if (!audioCtx) {
-        return
+        return false
       }
-      syncMonitorRouting(audioCtx)
+      return syncMonitorRouting(audioCtx)
+    },
+
+    async recoverMonitorAudio(): Promise<AudioEngineStatus> {
+      clearMonitorRecoveryProbe()
+      const probeGen = lifecycleGen
+      if (!ctx || (ctx.state as string) === 'closed') {
+        if (ctx) {
+          teardownAudioContextGraph()
+        }
+        ensureAudioContext()
+        return resumeAudioContextSync()
+      }
+      if (ctx.state !== 'running') {
+        await resumeAudioContextSync()
+        if (probeGen !== lifecycleGen || !ctx) {
+          return audioStatus
+        }
+      }
+      if (!monitorStream || monitorTrackIds.length === 0 || isPlayingState()) {
+        return audioStatus
+      }
+      const probedCtx = ctx
+      const t0 = probedCtx.currentTime
+      return new Promise<AudioEngineStatus>((resolve) => {
+        monitorRecoveryResolve = resolve
+        monitorRecoveryTimerId = window.setTimeout(() => {
+          monitorRecoveryTimerId = null
+          monitorRecoveryResolve = null
+          if (
+            probeGen !== lifecycleGen ||
+            ctx !== probedCtx ||
+            !monitorStream ||
+            monitorTrackIds.length === 0 ||
+            isPlayingState()
+          ) {
+            resolve(audioStatus)
+            return
+          }
+          const stalled = probedCtx.currentTime <= t0 + 0.001 || probedCtx.state !== 'running'
+          if (!stalled) {
+            resolve('running')
+            return
+          }
+          console.warn('[audio]', {
+            event: 'monitor-context-recover',
+            state: probedCtx.state,
+            currentTime: probedCtx.currentTime,
+          })
+          teardownAudioContextGraph()
+          const recreated = ensureAudioContext()
+          if (!recreated) {
+            resolve(audioStatus)
+            return
+          }
+          syncMonitorRouting(recreated)
+          void resumeAudioContextSync().then(resolve)
+        }, 220)
+      })
     },
 
     setMonitorChannelMode(mode: InputChannelMode): void {

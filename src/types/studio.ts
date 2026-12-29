@@ -455,7 +455,8 @@ export interface AudioEnginePort {
     trackIds: readonly string[],
     stream: MediaStream | null,
     channelMode?: InputChannelMode,
-  ): void
+  ): boolean
+  recoverMonitorAudio(): Promise<AudioEngineStatus>
   setMonitorChannelMode(mode: InputChannelMode): void
   setLowLatencyMonitorMode(enabled: boolean): void
   setMetronomeVolume(volume: number): void

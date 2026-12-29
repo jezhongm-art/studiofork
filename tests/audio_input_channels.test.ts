@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import {
   acquireAudioInputStream,
+  computeMonoMixedPeak,
   createMonoInputMixer,
   getMultiChannelModeGains,
 } from '../src/audio/monoInputMixer.ts'
@@ -204,6 +205,63 @@ describe('Audio Input Channels: getMultiChannelModeGains & createMonoInputMixer'
         assert.equal(node.disconnected, true)
       }
     }
+  })
+
+  it('uses source.channelCount when streamChannelCount is missing or under-reported', () => {
+    for (const reported of [undefined, 1]) {
+      const mockCtx = {
+        currentTime: 0,
+        createChannelSplitter(count = 2) {
+          const node = createMockNode(`splitter(${count})`)
+          node.channelCount = count
+          node.channelCountMode = 'explicit'
+          return node as unknown as ChannelSplitterNode
+        },
+        createGain() {
+          return createMockNode('gain', true) as unknown as GainNode
+        },
+      } as unknown as BaseAudioContext
+
+      const sourceNode = createMockNode('mediaStreamSource')
+      sourceNode.channelCount = 4
+      const mixer = createMonoInputMixer(
+        mockCtx,
+        sourceNode as unknown as AudioNode,
+        'ch3-4',
+        reported,
+      )
+
+      assert.equal(mixer.channelCount, 4)
+      assert.equal(mixer.splitter.channelCount, 4)
+      assert.equal(mixer.channelGains.length, 4)
+      assert.deepEqual(
+        mixer.channelGains.map((g) => g.gain.value),
+        [0, 0, 1, 1],
+      )
+      mixer.disconnect()
+    }
+  })
+})
+
+describe('Audio Input Channels: computeMonoMixedPeak', () => {
+  it('returns Ch1 peak for in-phase Ch1-only input', () => {
+    const ch1 = new Float32Array([0, 0.4, -0.8, 0.2])
+    const ch2 = new Float32Array([0, 0, 0, 0])
+    assert.ok(Math.abs(computeMonoMixedPeak([ch1, ch2], 'auto-mono') - 0.8) < 1e-6)
+    assert.ok(Math.abs(computeMonoMixedPeak([ch1, ch2], 'ch1') - 0.8) < 1e-6)
+  })
+
+  it('detects out-of-phase Ch1+Ch2 cancellation under auto-mono and recovers on ch1', () => {
+    const ch1 = new Float32Array([0.1, 0.7, -0.5, 0.3])
+    const ch2 = new Float32Array([-0.1, -0.7, 0.5, -0.3])
+    assert.ok(computeMonoMixedPeak([ch1, ch2], 'auto-mono') < 1e-6)
+    assert.ok(Math.abs(computeMonoMixedPeak([ch1, ch2], 'ch1') - 0.7) < 1e-6)
+  })
+
+  it('returns 0 when ch2 is selected while only ch1 carries signal', () => {
+    const ch1 = new Float32Array([0.2, 0.6, -0.4, 0.1])
+    const ch2 = new Float32Array([0, 0, 0, 0])
+    assert.equal(computeMonoMixedPeak([ch1, ch2], 'ch2'), 0)
   })
 })
 

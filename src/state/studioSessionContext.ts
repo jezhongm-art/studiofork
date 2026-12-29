@@ -73,6 +73,7 @@ export interface StudioSessionContextValue {
   readonly getEstimatedRoundTripLatencyMs: () => number
   readonly playCalibrationClick: (isAccent: boolean) => void
   readonly toggleTrackMonitor: (trackId: string) => void
+  readonly getLiveSharedMonitorStream: () => MediaStream | null
   readonly resumeAudio: () => Promise<void>
   readonly triggerKeyNoteOn: (noteId: string, pitch: number, velocity?: number) => void
   readonly triggerKeyNoteOff: (noteId: string) => void
