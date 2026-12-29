@@ -13,7 +13,7 @@ import {
   type PointerEvent,
   type RefObject,
 } from 'react'
-import { isTrackAudible } from '../../domain/audible.ts'
+import { getTrackInaudibleReason } from '../../domain/audible.ts'
 import {
   isPanAutomationActive,
   isVolumeAutomationActive,
@@ -1505,7 +1505,8 @@ export function TimelineGrid({
 
         {/* Track rows */}
         {project.tracks.map((track, rowIndex) => {
-          const audible = isTrackAudible(track, project.tracks)
+          const inaudibleReason = getTrackInaudibleReason(track, project.tracks)
+          const audible = inaudibleReason === null
           const selected = ui.selectedTrackId === track.id
           const gridRow = rowIndex + 2
           const isEditingAuto = ui.automationTrackId === track.id
@@ -1521,6 +1522,7 @@ export function TimelineGrid({
                 totalTracks={project.tracks.length}
                 gridRow={gridRow}
                 audible={audible}
+                inaudibleReason={inaudibleReason}
                 selected={selected}
                 isEditingAuto={isEditingAuto}
                 hasActiveAuto={hasActiveAuto}

@@ -79,6 +79,7 @@ export default defineConfig({
           'assets/nam-wasm-*.wasm',
           'assets/worklet-*.js',
           'assets/ExportShareModal-*',
+          'assets/LatencyCalibrationModal-*',
           'assets/StorageManagerModal-*',
           'assets/AiToolsPanel-*',
           'assets/InvitePage*',
@@ -90,7 +91,7 @@ export default defineConfig({
           {
             urlPattern: ({ url }) =>
               url.pathname.startsWith('/worklets/nam/') ||
-              /^\/assets\/(lamejs|ExportShareModal|StorageManagerModal|AiToolsPanel|InvitePage|BandInvitePage|GitWorkflowTab|BandReposSection)-.*\.(js|css)$/.test(
+              /^\/assets\/(lamejs|ExportShareModal|LatencyCalibrationModal|StorageManagerModal|AiToolsPanel|InvitePage|BandInvitePage|GitWorkflowTab|BandReposSection)-.*\.(js|css)$/.test(
                 url.pathname,
               ),
             handler: 'CacheFirst',

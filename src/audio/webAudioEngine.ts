@@ -53,6 +53,7 @@ import {
   type AssetStorePort,
   type AudioEnginePort,
   type AudioEngineStatus,
+  type AudioLatencyBreakdown,
   type AudioTransportPort,
   type InputChannelMode,
   type LoopRange,
@@ -117,7 +118,7 @@ interface MasterChainNodes {
 
 interface DrainingBranch {
   readonly handle: FxChainHandle
-  timerId: number
+  timerId: ReturnType<typeof globalThis.setTimeout> | null
 }
 
 interface TrackBus {
@@ -132,6 +133,7 @@ interface TrackBus {
   lastMixKey: string
   lastFxRef: TrackFxSummary | null
   lastBpm: number
+  lastLowLatency: boolean
   lastAutomationRef: TrackAutomation | undefined
   lastAutoPitchEnabled: boolean
   lastAutoPitchKey: string
@@ -263,7 +265,7 @@ export function createWebAudioEngine({
   let schedulerTimerId: number | null = null
   let rafId: number | null = null
   let stallProbeTimerId: number | null = null
-  let monitorRecoveryTimerId: number | null = null
+  let monitorRecoveryTimerId: ReturnType<typeof globalThis.setTimeout> | null = null
   let monitorRecoveryResolve: ((status: AudioEngineStatus) => void) | null = null
   let probeStartAudioSec = 0
   let usingFallback = false
@@ -540,25 +542,30 @@ export function createWebAudioEngine({
     const workletJustBecameReady =
       needsWorklet && !bus.activeBranch.hasWorklet && isFxDynamicsWorkletReady(audioCtx)
     const bpmChanged = bus.lastBpm !== bpm
+    const wantLowLatency = isLowLatencyMonitorActive() && connectedMonitorTrackIds.has(trackId)
+    const lowLatencyChanged = bus.lastLowLatency !== wantLowLatency
 
     if (
       bus.lastFxRef === fx &&
       !workletJustBecameReady &&
       !customIrJustBecameReady &&
       !namJustBecameReady &&
-      !bpmChanged
+      !bpmChanged &&
+      !lowLatencyChanged
     ) {
       return
     }
     bus.lastFxRef = fx
     bus.lastBpm = bpm
+    bus.lastLowLatency = wantLowLatency
 
     const nextTopologyKey = computeFxTopologyKey(fx)
     if (
       nextTopologyKey === bus.activeBranch.topologyKey &&
       !workletJustBecameReady &&
       !customIrJustBecameReady &&
-      !namJustBecameReady
+      !namJustBecameReady &&
+      !lowLatencyChanged
     ) {
       updateFxChainParams(audioCtx, bus.activeBranch, fx, bpm, PARAM_TIME_CONSTANT_SEC)
       return
@@ -570,7 +577,7 @@ export function createWebAudioEngine({
       bus.readyNamNode = null
     }
 
-    // Ping-pong shadow branch switch to avoid clicks and comb filtering across comp latency (~6ms)
+    // Ping-pong shadow branch switch to avoid clicks and comb filtering across comp/convolver latency
     const now = audioCtx.currentTime
     const oldBranch = bus.activeBranch
     const newBranch = createFxBranch(
@@ -579,12 +586,14 @@ export function createWebAudioEngine({
       bus.fxOutput,
       namHandleForBranch,
       cachedCustomIr,
-      isLowLatencyMonitorActive() && connectedMonitorTrackIds.has(trackId),
+      wantLowLatency,
     )
     if (newBranch.namAssetId) {
       setTrackNamStatus(trackId, 'active')
     }
-    const compChanged = oldBranch.hasComp !== newBranch.hasComp
+    const latencyChanged =
+      oldBranch.hasComp !== newBranch.hasComp ||
+      (oldBranch.ampCabConvolver !== null) !== (newBranch.ampCabConvolver !== null)
 
     bus.fxInput.connect(newBranch.branchGain)
     oldBranch.branchGain.gain.cancelScheduledValues(now)
@@ -592,7 +601,7 @@ export function createWebAudioEngine({
     newBranch.branchGain.gain.cancelScheduledValues(now)
     newBranch.branchGain.gain.setValueAtTime(0, now)
 
-    if (compChanged) {
+    if (latencyChanged) {
       // 10ms time-separated micro-dip: old 1->0 (0..5ms), new 0->1 (5..10ms)
       oldBranch.branchGain.gain.linearRampToValueAtTime(0, now + FX_COMP_DIP_HALF_SEC)
       newBranch.branchGain.gain.setValueAtTime(0, now + FX_COMP_DIP_HALF_SEC)
@@ -609,7 +618,7 @@ export function createWebAudioEngine({
     }
     const draining: DrainingBranch = {
       handle: oldBranch,
-      timerId: 0,
+      timerId: null,
     }
     draining.timerId = globalThis.setTimeout(() => {
       bus.drainingBranches.delete(draining)
@@ -629,7 +638,9 @@ export function createWebAudioEngine({
       bus.readyNamNode = null
     }
     for (const draining of bus.drainingBranches) {
-      globalThis.clearTimeout(draining.timerId)
+      if (draining.timerId !== null) {
+        globalThis.clearTimeout(draining.timerId)
+      }
       disposeFxChain(draining.handle)
     }
     bus.drainingBranches.clear()
@@ -933,13 +944,14 @@ export function createWebAudioEngine({
           initAmp && initAmp.cabSimEnabled && initAmp.cabinetModel === 'custom_ir' && initAmp.customIrId
             ? getCachedCustomIrBuffer(audioCtx, initAmp.customIrId)
             : null
+        const initLowLatency = isLowLatencyMonitorActive() && monitorTrackIds.includes(track.id)
         const activeBranch = createFxBranch(
           audioCtx,
           track.fx,
           fxOutput,
           null,
           initCustomIr,
-          isLowLatencyMonitorActive() && monitorTrackIds.includes(track.id),
+          initLowLatency,
         )
         fxInput.connect(activeBranch.branchGain)
         fxOutput.connect(autoGain)
@@ -962,6 +974,7 @@ export function createWebAudioEngine({
           lastMixKey: mixKey,
           lastFxRef: track.fx,
           lastBpm: bpm,
+          lastLowLatency: initLowLatency,
           lastAutomationRef: track.automation,
           lastAutoPitchEnabled: false,
           lastAutoPitchKey: '',
@@ -1070,10 +1083,16 @@ export function createWebAudioEngine({
       toGain.linearRampToValueAtTime(1, now + FX_COMP_DIP_HALF_SEC * 2)
     }
     for (const [trackId, bus] of trackBuses.entries()) {
+      const wantLowLatency = active && connectedMonitorTrackIds.has(trackId)
+      if (bus.lastLowLatency !== wantLowLatency) {
+        const track = project.tracks.find((item) => item.id === trackId)
+        if (track) {
+          syncTrackBusFx(audioCtx, track.id, bus, track.fx)
+        }
+      }
       const shaper = bus.activeBranch.ampShaper
       if (shaper) {
-        const wantOversample: OverSampleType =
-          active && connectedMonitorTrackIds.has(trackId) ? 'none' : '2x'
+        const wantOversample: OverSampleType = wantLowLatency ? 'none' : '2x'
         if (shaper.oversample !== wantOversample) {
           shaper.oversample = wantOversample
         }
@@ -1255,7 +1274,7 @@ export function createWebAudioEngine({
     masterChain.wetGain.gain.setTargetAtTime(1, now, PARAM_TIME_CONSTANT_SEC)
   }
 
-  function ensureAudioContext(): AudioContext | null {
+  function ensureAudioContext(forceInteractive = false): AudioContext | null {
     if (ctx) {
       return ctx
     }
@@ -1267,10 +1286,22 @@ export function createWebAudioEngine({
     }
     try {
       let created: AudioContext
-      try {
-        created = new AudioCtx({ latencyHint: 'interactive' })
-      } catch {
-        created = new AudioCtx()
+      if (!forceInteractive && lowLatencyMonitorMode) {
+        try {
+          created = new AudioCtx({ latencyHint: 0.002 })
+        } catch {
+          try {
+            created = new AudioCtx({ latencyHint: 'interactive' })
+          } catch {
+            created = new AudioCtx()
+          }
+        }
+      } else {
+        try {
+          created = new AudioCtx({ latencyHint: 'interactive' })
+        } catch {
+          created = new AudioCtx()
+        }
       }
       const nextMaster = created.createGain()
       nextMaster.gain.value = 0.9
@@ -1821,7 +1852,7 @@ export function createWebAudioEngine({
 
   function clearMonitorRecoveryProbe(): void {
     if (monitorRecoveryTimerId !== null) {
-      window.clearTimeout(monitorRecoveryTimerId)
+      globalThis.clearTimeout(monitorRecoveryTimerId)
       monitorRecoveryTimerId = null
     }
     if (monitorRecoveryResolve) {
@@ -2223,6 +2254,56 @@ export function createWebAudioEngine({
       return Math.round((base + out) * 1000 * 10) / 10
     },
 
+    getAudioLatencyBreakdown(): AudioLatencyBreakdown {
+      const round1Ms = (sec: number): number => Math.round(sec * 1000 * 10) / 10
+      const baseLatencyMs =
+        ctx &&
+        typeof ctx.baseLatency === 'number' &&
+        Number.isFinite(ctx.baseLatency) &&
+        ctx.baseLatency >= 0
+          ? round1Ms(ctx.baseLatency)
+          : 0
+      const outputLatencyMs =
+        ctx &&
+        typeof ctx.outputLatency === 'number' &&
+        Number.isFinite(ctx.outputLatency) &&
+        ctx.outputLatency >= 0
+          ? round1Ms(ctx.outputLatency)
+          : 0
+      const outputSampleRate =
+        ctx &&
+        typeof ctx.sampleRate === 'number' &&
+        Number.isFinite(ctx.sampleRate) &&
+        ctx.sampleRate > 0
+          ? Math.round(ctx.sampleRate)
+          : null
+      const inputSettings = monitorStream?.getAudioTracks()[0]?.getSettings?.() as
+        | (MediaTrackSettings & { latency?: number })
+        | undefined
+      const rawInputLatency = inputSettings?.latency
+      const inputLatencyMs =
+        typeof rawInputLatency === 'number' &&
+        Number.isFinite(rawInputLatency) &&
+        rawInputLatency >= 0
+          ? round1Ms(rawInputLatency)
+          : null
+      const rawInputSampleRate = inputSettings?.sampleRate
+      const inputSampleRate =
+        typeof rawInputSampleRate === 'number' &&
+        Number.isFinite(rawInputSampleRate) &&
+        rawInputSampleRate > 0
+          ? Math.round(rawInputSampleRate)
+          : null
+      return {
+        baseLatencyMs,
+        outputLatencyMs,
+        inputLatencyMs,
+        inputSampleRate,
+        outputSampleRate,
+        lowLatencyActive: isLowLatencyMonitorActive(),
+      }
+    },
+
     setMonitorInput(
       trackIds: readonly string[],
       stream: MediaStream | null,
@@ -2273,7 +2354,7 @@ export function createWebAudioEngine({
       const t0 = probedCtx.currentTime
       return new Promise<AudioEngineStatus>((resolve) => {
         monitorRecoveryResolve = resolve
-        monitorRecoveryTimerId = window.setTimeout(() => {
+        monitorRecoveryTimerId = globalThis.setTimeout(() => {
           monitorRecoveryTimerId = null
           monitorRecoveryResolve = null
           if (
@@ -2297,7 +2378,7 @@ export function createWebAudioEngine({
             currentTime: probedCtx.currentTime,
           })
           teardownAudioContextGraph()
-          const recreated = ensureAudioContext()
+          const recreated = ensureAudioContext(true)
           if (!recreated) {
             resolve(audioStatus)
             return

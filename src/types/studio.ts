@@ -447,10 +447,20 @@ export interface MeterLevel {
   readonly clipped: boolean // true when peak hits >= 0 dBFS (~0.995)
 }
 
+export interface AudioLatencyBreakdown {
+  readonly baseLatencyMs: number
+  readonly outputLatencyMs: number
+  readonly inputLatencyMs: number | null
+  readonly inputSampleRate: number | null
+  readonly outputSampleRate: number | null
+  readonly lowLatencyActive: boolean
+}
+
 export interface AudioEnginePort {
   syncProject(project: Project): void
   getAudioContext(): AudioContext | null
   getEstimatedRoundTripLatencyMs(): number
+  getAudioLatencyBreakdown(): AudioLatencyBreakdown
   setMonitorInput(
     trackIds: readonly string[],
     stream: MediaStream | null,

@@ -16,7 +16,7 @@ import {
 } from '../../audio/wavCodec.ts'
 import { computeTapCalibrationOffsetMs } from '../../storage/audioCalibrationStore.ts'
 import { useStudioSession } from '../../state/studioSessionContext.ts'
-import type { InputChannelMode } from '../../types/studio.ts'
+import type { AudioLatencyBreakdown, InputChannelMode } from '../../types/studio.ts'
 import { ModalFrame } from './ModalFrame.tsx'
 import styles from './LatencyCalibrationModal.module.css'
 
@@ -122,14 +122,14 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
     setMetronomeVolume,
     lowLatencyMonitorMode,
     setLowLatencyMonitorMode,
-    getEstimatedRoundTripLatencyMs,
+    getAudioLatencyBreakdown,
     getLiveSharedMonitorStream,
     playCalibrationClick,
     resumeAudio,
   } = useStudioSession()
 
-  const [estimatedMs, setEstimatedMs] = useState<number>(() =>
-    getEstimatedRoundTripLatencyMs(),
+  const [latencyBreakdown, setLatencyBreakdown] = useState<AudioLatencyBreakdown>(() =>
+    getAudioLatencyBreakdown(),
   )
   const [inputDevices, setInputDevices] = useState<readonly AudioDeviceOption[]>([])
   const [outputDevices, setOutputDevices] = useState<readonly AudioDeviceOption[]>([])
@@ -145,7 +145,7 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
   if (open !== prevOpen) {
     setPrevOpen(open)
     if (open) {
-      setEstimatedMs(getEstimatedRoundTripLatencyMs())
+      setLatencyBreakdown(getAudioLatencyBreakdown())
     } else if (inputTestActive) {
       setInputTestActive(false)
     }
@@ -323,7 +323,10 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
         const sr = sharedSettings?.sampleRate
         sampleRate = typeof sr === 'number' && Number.isFinite(sr) && sr > 0 ? Math.round(sr) : null
       } else {
-        const acquired = await acquireAudioInputStream(inputDeviceId)
+        const acquired = await acquireAudioInputStream(
+          inputDeviceId,
+          getAudioLatencyBreakdown().outputSampleRate ?? undefined,
+        )
         if (myGen !== inputTestGenRef.current) {
           for (const track of acquired.stream.getTracks()) {
             try {
@@ -434,7 +437,7 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
       stopInputTest()
       setInputTestError(formatMicErrorNotice(error))
     }
-  }, [inputDeviceId, inputChannelMode, getLiveSharedMonitorStream, stopInputTest])
+  }, [inputDeviceId, inputChannelMode, getLiveSharedMonitorStream, getAudioLatencyBreakdown, stopInputTest])
 
   const refreshAudioDevices = useCallback(async () => {
     setDevicesLoading(true)
@@ -581,6 +584,8 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
   }, [open, testRunning, recordTap])
 
   const displayedInput = draftValue ?? String(manualLatencyOffsetMs)
+  const estimatedMs =
+    Math.round((latencyBreakdown.baseLatencyMs + latencyBreakdown.outputLatencyMs) * 10) / 10
   const totalEstimatedMs = Math.round((estimatedMs + manualLatencyOffsetMs) * 10) / 10
   const avgTapDeltaMs =
     tapDeltas.length > 0
@@ -618,6 +623,32 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
             </span>
           </div>
         </div>
+
+        <p className={`${styles.breakdownLine} tabular-nums`} data-testid="latency-breakdown-line">
+          出力: base {latencyBreakdown.baseLatencyMs.toFixed(1)}ms + OS{' '}
+          {latencyBreakdown.outputLatencyMs.toFixed(1)}ms
+          {latencyBreakdown.inputLatencyMs !== null
+            ? ` · 入力: ${latencyBreakdown.inputLatencyMs.toFixed(1)}ms`
+            : ''}
+          {latencyBreakdown.outputSampleRate !== null
+            ? ` · ${latencyBreakdown.outputSampleRate} Hz`
+            : ''}
+        </p>
+
+        {latencyBreakdown.inputSampleRate !== null &&
+          latencyBreakdown.outputSampleRate !== null &&
+          latencyBreakdown.inputSampleRate !== latencyBreakdown.outputSampleRate && (
+            <p className={styles.warnHint} role="alert" data-testid="sample-rate-mismatch-warn">
+              入力（{latencyBreakdown.inputSampleRate} Hz）と出力（{latencyBreakdown.outputSampleRate}{' '}
+              Hz）が不一致のためリサンプリング遅延が発生しています。OS サウンド設定で同じ Hz に揃えてください
+            </p>
+          )}
+
+        {latencyBreakdown.outputLatencyMs >= 25 && (
+          <p className={styles.hint} data-testid="os-output-latency-hint">
+            OS 出力バッファが大きめ（{latencyBreakdown.outputLatencyMs.toFixed(1)} ms）です。さらなる低遅延には OS の『オーディオの拡張機能』を OFF にするか、オーディオ IF 本体のダイレクトモニター（0ms）を併用してください
+          </p>
+        )}
 
         <div className={styles.section}>
           <div className={styles.sectionHeader}>
@@ -809,6 +840,8 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
                     setOutputDeviceError(
                       '出力デバイスの切替に失敗しました。デバイスが接続されているか確認してください。',
                     )
+                  } else {
+                    setLatencyBreakdown(getAudioLatencyBreakdown())
                   }
                 })
               }}
@@ -879,7 +912,7 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
                 <span>超低遅延モニターモード</span>
               </span>
               <span className={styles.hint}>
-                モニター中はマスター 6ms ルックアヘッド＆オーバーサンプリングを回避して遅延を最小化します。
+                トラック Comp (6ms)・内蔵キャビネット畳み込み・マスター Limiter (6ms) を 0ms 経路へ自動切替して遅延を最小化します。
               </span>
             </div>
             <button
@@ -890,7 +923,10 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
               className={`${styles.switchBtn} ${
                 lowLatencyMonitorMode ? styles.switchBtnOn : ''
               }`}
-              onClick={() => setLowLatencyMonitorMode(!lowLatencyMonitorMode)}
+              onClick={() => {
+                setLowLatencyMonitorMode(!lowLatencyMonitorMode)
+                setLatencyBreakdown(getAudioLatencyBreakdown())
+              }}
               data-testid="low-latency-monitor-toggle"
             >
               <span className={styles.switchThumb} aria-hidden="true" />

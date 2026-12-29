@@ -23,13 +23,17 @@ import {
   fetchPublicProject,
   type SongstarterResult,
 } from '../cloud/cloudClient.ts'
-import { LatencyCalibrationModal } from '../components/modals/LatencyCalibrationModal.tsx'
 import { ModalFrame } from '../components/modals/ModalFrame.tsx'
 import { NewTrackModal, type SongstarterApplyMode } from '../components/modals/NewTrackModal.tsx'
 
 const ExportShareModal = lazy(() =>
   import('../components/modals/ExportShareModal.tsx').then((m) => ({
     default: m.ExportShareModal,
+  })),
+)
+const LatencyCalibrationModal = lazy(() =>
+  import('../components/modals/LatencyCalibrationModal.tsx').then((m) => ({
+    default: m.LatencyCalibrationModal,
   })),
 )
 import { BottomDock, TrackDetailSheet } from '../components/studio/BottomDock.tsx'
@@ -1111,7 +1115,9 @@ function StudioWorkspace() {
       )}
 
       {ui.activeModal === 'latencyCalibration' && (
-        <LatencyCalibrationModal open={true} onClose={closeModal} />
+        <Suspense fallback={null}>
+          <LatencyCalibrationModal open={true} onClose={closeModal} />
+        </Suspense>
       )}
 
       <ModalFrame

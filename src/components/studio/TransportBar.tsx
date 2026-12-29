@@ -31,7 +31,7 @@ import {
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Link } from 'react-router-dom'
 import { MASTERING_PRESETS } from '../../domain/aiMastering.ts'
-import { isTrackAudible } from '../../domain/audible.ts'
+import { getTrackInaudibleReason } from '../../domain/audible.ts'
 import { peakToMeterRatio } from '../../domain/automation.ts'
 import { collectBandFolders, MAX_PROJECT_TITLE_LENGTH } from '../../domain/bandFolder.ts'
 import {
@@ -181,9 +181,14 @@ export function TransportBar() {
   const hasMonitoredAudio = monitoredAudioTracks.length > 0
   const isMasterMeterActive =
     snapshot.isPlaying || snapshot.phase === 'countIn' || hasMonitoredAudio
-  const hasMutedMonitoredAudio = monitoredAudioTracks.some(
-    (track) => !isTrackAudible(track, project.tracks),
-  )
+  const inaudibleMonitorReasons = monitoredAudioTracks
+    .map((track) => getTrackInaudibleReason(track, project.tracks))
+    .filter((reason): reason is 'muted' | 'other-solo' => reason !== null)
+  const monitorInaudibleReason = inaudibleMonitorReasons.includes('other-solo')
+    ? 'other-solo'
+    : inaudibleMonitorReasons.includes('muted')
+      ? 'muted'
+      : null
   const showRecStrip = armedTrack !== null || isInputLocked || hasMonitoredAudio
 
   const audioStatusLabel =
@@ -1047,9 +1052,11 @@ export function TransportBar() {
             ) : (
               <span className={styles.headphoneHint}>
                 {hasMonitoredAudio
-                  ? hasMutedMonitoredAudio
-                    ? 'モニター ON（トラックがミュート中のためモニター音が出ません）'
-                    : 'ライブモニター ON · ヘッドホン推奨'
+                  ? monitorInaudibleReason === 'other-solo'
+                    ? 'モニター ON（他トラックがソロ（S）中のためモニター音が出ません）'
+                    : monitorInaudibleReason === 'muted'
+                      ? 'モニター ON（トラックがミュート（M）中のためモニター音が出ません）'
+                      : 'ライブモニター ON · ヘッドホン推奨'
                   : '入力モニター OFF · ヘッドホン推奨'}
               </span>
             )}

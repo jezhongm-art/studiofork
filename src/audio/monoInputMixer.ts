@@ -2,6 +2,7 @@ import type { InputChannelMode } from '../types/studio.ts'
 
 export interface LowLatencyAudioTrackConstraints extends MediaTrackConstraints {
   latency?: ConstrainDouble
+  voiceIsolation?: ConstrainBoolean
 }
 
 export interface AcquiredAudioInputStream {
@@ -120,6 +121,7 @@ export function configureIosAudioSession(type: 'play-and-record' | 'playback'): 
 
 export async function acquireAudioInputStream(
   inputDeviceId?: string,
+  preferredSampleRate?: number,
 ): Promise<AcquiredAudioInputStream> {
   const mediaDevices = globalThis.navigator?.mediaDevices
   if (!mediaDevices || typeof mediaDevices.getUserMedia !== 'function') {
@@ -128,17 +130,33 @@ export async function acquireAudioInputStream(
 
   configureIosAudioSession('play-and-record')
 
-  const rawBase: LowLatencyAudioTrackConstraints = {
+  const minimalBase: LowLatencyAudioTrackConstraints = {
     echoCancellation: false,
     noiseSuppression: false,
     autoGainControl: false,
   }
+  const rawBase: LowLatencyAudioTrackConstraints = {
+    ...minimalBase,
+    voiceIsolation: false,
+  }
+  const sampleRateConstraint: LowLatencyAudioTrackConstraints =
+    typeof preferredSampleRate === 'number' &&
+    Number.isFinite(preferredSampleRate) &&
+    preferredSampleRate >= 8000 &&
+    preferredSampleRate <= 192000
+      ? { sampleRate: { ideal: Math.round(preferredSampleRate) } }
+      : {}
 
   const acquireDefault = async (fellBackToDefault: boolean): Promise<AcquiredAudioInputStream> => {
     const attempts: readonly LowLatencyAudioTrackConstraints[] = [
-      { ...rawBase, channelCount: { ideal: MAX_MIXER_CHANNELS }, latency: 0 },
+      {
+        ...rawBase,
+        channelCount: { ideal: MAX_MIXER_CHANNELS },
+        latency: { ideal: 0 },
+        ...sampleRateConstraint,
+      },
       { ...rawBase, channelCount: { ideal: MAX_MIXER_CHANNELS } },
-      { ...rawBase },
+      { ...minimalBase },
     ]
     let lastError: unknown
     for (let i = 0; i < attempts.length; i++) {
@@ -163,9 +181,15 @@ export async function acquireAudioInputStream(
 
   const exactDevice: ConstrainDOMString = { exact: trimmed }
   const deviceAttempts: readonly LowLatencyAudioTrackConstraints[] = [
-    { ...rawBase, deviceId: exactDevice, channelCount: { ideal: MAX_MIXER_CHANNELS }, latency: 0 },
+    {
+      ...rawBase,
+      deviceId: exactDevice,
+      channelCount: { ideal: MAX_MIXER_CHANNELS },
+      latency: { ideal: 0 },
+      ...sampleRateConstraint,
+    },
     { ...rawBase, deviceId: exactDevice, channelCount: { ideal: MAX_MIXER_CHANNELS } },
-    { ...rawBase, deviceId: exactDevice },
+    { ...minimalBase, deviceId: exactDevice },
     { deviceId: exactDevice },
   ]
 

@@ -2,6 +2,7 @@ import { createContext, useContext } from 'react'
 import type {
   ActiveModal,
   AssetPeaksResult,
+  AudioLatencyBreakdown,
   AudioTransportPort,
   AutomationLaneKind,
   AutoPitchTrackStatus,
@@ -71,6 +72,7 @@ export interface StudioSessionContextValue {
     },
   ) => Promise<{ readonly importedCount: number; readonly failedCount: number }>
   readonly getEstimatedRoundTripLatencyMs: () => number
+  readonly getAudioLatencyBreakdown: () => AudioLatencyBreakdown
   readonly playCalibrationClick: (isAccent: boolean) => void
   readonly toggleTrackMonitor: (trackId: string) => void
   readonly getLiveSharedMonitorStream: () => MediaStream | null

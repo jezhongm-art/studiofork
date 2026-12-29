@@ -17,7 +17,7 @@ import {
   stopNativeMonitor,
 } from '../../audio/nativeAudioInput.ts'
 import type { createWebAudioEngine } from '../../audio/webAudioEngine.ts'
-import { isTrackAudible } from '../../domain/audible.ts'
+import { getTrackInaudibleReason } from '../../domain/audible.ts'
 import {
   loadAudioCalibration,
   saveAudioCalibration,
@@ -191,6 +191,11 @@ export function useAudioInputMonitor({
     [audioEngine],
   )
 
+  const getAudioLatencyBreakdown = useCallback(
+    () => audioEngine.getAudioLatencyBreakdown(),
+    [audioEngine],
+  )
+
   const playCalibrationClick = useCallback(
     (isAccent: boolean) => {
       void audioEngine.resumeAudio()
@@ -215,6 +220,29 @@ export function useAudioInputMonitor({
     sharedMonitorStreamRef.current = null
     stopStreamTracks(stream)
   }, [audioEngine, detachMonitorTrackListeners])
+
+  const handleMonitorConnectFailure = useCallback(
+    (options: { readonly trackId?: string; readonly stopStream: boolean }) => {
+      const latestProject = projectRef.current
+      if (options.trackId !== undefined) {
+        toggleMonitor(latestProject.id, options.trackId, false)
+      } else {
+        for (const track of latestProject.tracks) {
+          if (track.kind === 'audio' && track.monitorEnabled === true) {
+            toggleMonitor(latestProject.id, track.id, false)
+          }
+        }
+      }
+      if (options.stopStream) {
+        stopSharedMonitorStream()
+      }
+      setUi((prev) => ({
+        ...prev,
+        notice: 'モニター音声の接続に失敗しました。入力デバイスを確認してください',
+      }))
+    },
+    [projectRef, toggleMonitor, stopSharedMonitorStream, setUi],
+  )
 
   const attachMonitorStream = useCallback(
     (stream: MediaStream, gen: number) => {
@@ -416,7 +444,10 @@ export function useAudioInputMonitor({
           if (!mediaDevices || typeof mediaDevices.getUserMedia !== 'function') {
             return
           }
-          const acquired = await acquireAudioInputStream(saved.inputDeviceId)
+          const acquired = await acquireAudioInputStream(
+            saved.inputDeviceId,
+            audioEngine.getAudioContext()?.sampleRate,
+          )
           if (myGen !== monitorRequestGenRef.current) {
             stopStreamTracks(acquired.stream)
             return
@@ -432,17 +463,7 @@ export function useAudioInputMonitor({
               inputChannelModeRef.current,
             )
             if (!ok) {
-              const latestProject = projectRef.current
-              for (const track of latestProject.tracks) {
-                if (track.kind === 'audio' && track.monitorEnabled === true) {
-                  toggleMonitor(latestProject.id, track.id, false)
-                }
-              }
-              stopSharedMonitorStream()
-              setUi((prev) => ({
-                ...prev,
-                notice: 'モニター音声の接続に失敗しました。入力デバイスを確認してください',
-              }))
+              handleMonitorConnectFailure({ stopStream: true })
               return
             }
             void audioEngine.recoverMonitorAudio()
@@ -479,6 +500,7 @@ export function useAudioInputMonitor({
       projectRef,
       recordKindRef,
       stopSharedMonitorStream,
+      handleMonitorConnectFailure,
       attachMonitorStream,
       toggleMonitor,
       setUi,
@@ -531,21 +553,28 @@ export function useAudioInputMonitor({
       const nextMonitorIds = nextTracks
         .filter((track) => track.kind === 'audio' && track.monitorEnabled === true)
         .map((track) => track.id)
-      const audible = isTrackAudible(target, nextTracks)
+      const inaudibleReason = getTrackInaudibleReason(target, nextTracks)
 
       const showMonitorNotice = () => {
+        const inaudibleMsg =
+          inaudibleReason === 'other-solo'
+            ? 'モニター ON：他のトラックがソロ（S）中のためモニター音が出ません'
+            : inaudibleReason === 'muted'
+              ? 'モニター ON：トラックがミュート（M）中のためモニター音が出ません'
+              : null
         if (!monitorTipShownRef.current) {
           monitorTipShownRef.current = true
           setUi((prev) => ({
             ...prev,
-            notice: audible
-              ? 'モニター ON：ハウリング防止のためイヤホン／ヘッドホンの使用を推奨します'
-              : 'モニター ON：トラックがミュート中のためモニター音が出ません（ハウリング防止のためイヤホン／ヘッドホン推奨）',
+            notice:
+              inaudibleMsg !== null
+                ? `${inaudibleMsg}（ハウリング防止のためイヤホン／ヘッドホン推奨）`
+                : 'モニター ON：ハウリング防止のためイヤホン／ヘッドホンの使用を推奨します',
           }))
-        } else if (!audible) {
+        } else if (inaudibleMsg !== null) {
           setUi((prev) => ({
             ...prev,
-            notice: 'モニター ON：トラックがミュート中のためモニター音が出ません',
+            notice: inaudibleMsg,
           }))
         }
       }
@@ -610,11 +639,7 @@ export function useAudioInputMonitor({
           inputChannelModeRef.current,
         )
         if (!ok) {
-          toggleMonitor(currentProject.id, trackId, false)
-          setUi((prev) => ({
-            ...prev,
-            notice: 'モニター音声の接続に失敗しました。入力デバイスを確認してください',
-          }))
+          handleMonitorConnectFailure({ trackId, stopStream: false })
           return
         }
         void audioEngine.recoverMonitorAudio()
@@ -632,7 +657,10 @@ export function useAudioInputMonitor({
           if (!mediaDevices || typeof mediaDevices.getUserMedia !== 'function') {
             throw new MicRecorderError('not-supported', 'getUserMedia unavailable')
           }
-          const acquired = await acquireAudioInputStream(inputDeviceIdRef.current)
+          const acquired = await acquireAudioInputStream(
+            inputDeviceIdRef.current,
+            audioEngine.getAudioContext()?.sampleRate,
+          )
           if (myGen !== monitorRequestGenRef.current) {
             stopStreamTracks(acquired.stream)
             return
@@ -648,14 +676,10 @@ export function useAudioInputMonitor({
             inputChannelModeRef.current,
           )
           if (!ok) {
-            toggleMonitor(currentProject.id, trackId, false)
-            if (!latestIds.some((id) => id !== trackId)) {
-              stopSharedMonitorStream()
-            }
-            setUi((prev) => ({
-              ...prev,
-              notice: 'モニター音声の接続に失敗しました。入力デバイスを確認してください',
-            }))
+            handleMonitorConnectFailure({
+              trackId,
+              stopStream: !latestIds.some((id) => id !== trackId),
+            })
             return
           }
           void audioEngine.recoverMonitorAudio()
@@ -687,6 +711,7 @@ export function useAudioInputMonitor({
       toggleMonitor,
       syncOrReleaseMonitorStream,
       stopSharedMonitorStream,
+      handleMonitorConnectFailure,
       attachMonitorStream,
       setUi,
     ],
@@ -710,6 +735,7 @@ export function useAudioInputMonitor({
     lowLatencyMonitorMode,
     setLowLatencyMonitorMode,
     getEstimatedRoundTripLatencyMs,
+    getAudioLatencyBreakdown,
     playCalibrationClick,
     toggleTrackMonitor,
     syncOrReleaseMonitorStream,

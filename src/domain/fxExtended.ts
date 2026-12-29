@@ -751,7 +751,7 @@ function applyBiquadInPlace(samples: Float32Array, c: BiquadCoeffs): void {
   }
 }
 
-interface CabinetSpec {
+export interface CabinetSpec {
   readonly hpfHz: number
   readonly resHz: number
   readonly resDb: number
@@ -768,7 +768,7 @@ interface CabinetSpec {
   readonly seed: number
 }
 
-const CABINET_SPECS: Record<Exclude<CabinetModel, 'off' | 'custom_ir'>, CabinetSpec> = {
+export const CABINET_SPECS: Record<Exclude<CabinetModel, 'off' | 'custom_ir'>, CabinetSpec> = {
   '1x12_combo': {
     hpfHz: 85,
     resHz: 135,

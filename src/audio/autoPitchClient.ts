@@ -44,7 +44,7 @@ export function createAutoPitchClient(options: AutoPitchClientOptions = {}): Aut
   let worker: Worker | null = null
   let workerPort: AutoPitchWorkerPort | null = null
   const audioBufferCache = new Map<string, AudioBuffer>()
-  const debounceTimers = new Map<string, number>()
+  const debounceTimers = new Map<string, ReturnType<typeof globalThis.setTimeout>>()
 
   function ensureWorkerPort(): AutoPitchWorkerPort | null {
     if (workerPort) {

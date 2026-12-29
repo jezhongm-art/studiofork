@@ -1,13 +1,23 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import { buildTrackFxChain } from '../src/audio/fxGraphBuilder.ts'
 import {
   acquireAudioInputStream,
   computeMonoMixedPeak,
   createMonoInputMixer,
   getMultiChannelModeGains,
 } from '../src/audio/monoInputMixer.ts'
+import { createWebAudioEngine } from '../src/audio/webAudioEngine.ts'
+import { getTrackInaudibleReason } from '../src/domain/audible.ts'
+import { CABINET_SPECS } from '../src/domain/fxExtended.ts'
 import { sanitizeInputChannelMode } from '../src/storage/audioCalibrationStore.ts'
-import type { InputChannelMode } from '../src/types/studio.ts'
+import type {
+  AssetStorePort,
+  InputChannelMode,
+  Project,
+  Track,
+  TrackFxSummary,
+} from '../src/types/studio.ts'
 
 interface MockAudioParam {
   value: number
@@ -287,7 +297,7 @@ describe('Audio Input Channels: acquireAudioInputStream staged fallback', () => 
         const first = calls[0].audio as Record<string, unknown>
         const second = calls[1].audio as Record<string, unknown>
         assert.deepEqual(first.deviceId, { exact: 'ur44c-digital-id' })
-        assert.equal(first.latency, 0)
+        assert.deepEqual(first.latency, { ideal: 0 })
         assert.deepEqual(second.deviceId, { exact: 'ur44c-digital-id' })
         assert.equal('latency' in second, false)
         assert.deepEqual(second.channelCount, { ideal: 8 })
@@ -381,5 +391,461 @@ describe('Audio Input Channels: acquireAudioInputStream staged fallback', () => 
         assert.equal(res.channelCount, 8)
       },
     )
+  })
+
+  it('passes preferredSampleRate, voiceIsolation: false, and latency: { ideal: 0 } on first attempt', async () => {
+    const calls: MediaStreamConstraints[] = []
+    await withMockGetUserMedia(
+      async (constraints) => {
+        calls.push(constraints)
+        return createMockStream({ label: 'USB IF 48k', channelCount: 2, sampleRate: 48000 })
+      },
+      async () => {
+        const res = await acquireAudioInputStream('usb-48k-id', 48000)
+        assert.equal(calls.length, 1)
+        const first = calls[0].audio as Record<string, unknown>
+        assert.deepEqual(first.deviceId, { exact: 'usb-48k-id' })
+        assert.deepEqual(first.sampleRate, { ideal: 48000 })
+        assert.equal(first.voiceIsolation, false)
+        assert.deepEqual(first.latency, { ideal: 0 })
+        assert.equal(res.sampleRate, 48000)
+      },
+    )
+  })
+})
+
+function makeTestTrack(overrides: Partial<Track> & { readonly id: string }): Track {
+  return {
+    id: overrides.id,
+    name: overrides.name ?? overrides.id,
+    kind: overrides.kind ?? 'audio',
+    color: overrides.color ?? '#3b82f6',
+    volume: overrides.volume ?? 0.8,
+    pan: overrides.pan ?? 0,
+    muted: overrides.muted ?? false,
+    solo: overrides.solo ?? false,
+    armed: overrides.armed ?? false,
+    monitorEnabled: overrides.monitorEnabled,
+    fx: overrides.fx ?? { fxEnabled: false, autoPitchEnabled: false },
+    clips: overrides.clips ?? [],
+  }
+}
+
+describe('Audibility: getTrackInaudibleReason', () => {
+  it('distinguishes audible (null), muted, and other-solo accurately', () => {
+    const trackA = makeTestTrack({ id: 'a' })
+    const trackB = makeTestTrack({ id: 'b', muted: true })
+    assert.equal(getTrackInaudibleReason(trackA, [trackA, trackB]), null)
+    assert.equal(getTrackInaudibleReason(trackB, [trackA, trackB]), 'muted')
+
+    const soloTrack = makeTestTrack({ id: 'c', solo: true })
+    const unmutedOther = makeTestTrack({ id: 'd', muted: false, solo: false })
+    const mutedOther = makeTestTrack({ id: 'e', muted: true, solo: false })
+    const all = [soloTrack, unmutedOther, mutedOther]
+    assert.equal(getTrackInaudibleReason(soloTrack, all), null)
+    assert.equal(getTrackInaudibleReason(unmutedOther, all), 'other-solo')
+    assert.equal(getTrackInaudibleReason(mutedOther, all), 'other-solo')
+  })
+})
+
+interface MockFxAudioParam extends MockAudioParam {
+  linearRampToValueAtTime: (v: number, t: number) => void
+  cancelScheduledValues: (t: number) => void
+}
+
+function createMockFxParam(initial = 0): MockFxAudioParam {
+  return {
+    value: initial,
+    setValueAtTime(v: number) {
+      this.value = v
+    },
+    setTargetAtTime(v: number) {
+      this.value = v
+    },
+    linearRampToValueAtTime(v: number) {
+      this.value = v
+    },
+    cancelScheduledValues() {},
+  }
+}
+
+interface MockBiquadNode extends MockNode {
+  type: BiquadFilterType
+  readonly frequency: MockFxAudioParam
+  readonly Q: MockFxAudioParam
+  readonly gain: MockFxAudioParam
+}
+
+interface MockGainFxNode extends MockNode {
+  readonly gain: MockFxAudioParam
+}
+
+function createMockFxContext() {
+  const biquads: MockBiquadNode[] = []
+  const gains: MockGainFxNode[] = []
+  const compressors: MockNode[] = []
+  const convolvers: MockNode[] = []
+
+  const ctx = {
+    currentTime: 0,
+    sampleRate: 48000,
+    createGain() {
+      const node = createMockNode('gain') as MockGainFxNode
+      ;(node as { gain: MockFxAudioParam }).gain = createMockFxParam(1)
+      gains.push(node)
+      return node as unknown as GainNode
+    },
+    createDynamicsCompressor() {
+      const node = createMockNode('compressor') as MockNode & {
+        threshold: MockFxAudioParam
+        ratio: MockFxAudioParam
+        knee: MockFxAudioParam
+        attack: MockFxAudioParam
+        release: MockFxAudioParam
+      }
+      node.threshold = createMockFxParam(-24)
+      node.ratio = createMockFxParam(4)
+      node.knee = createMockFxParam(6)
+      node.attack = createMockFxParam(0.005)
+      node.release = createMockFxParam(0.15)
+      compressors.push(node)
+      return node as unknown as DynamicsCompressorNode
+    },
+    createBiquadFilter() {
+      const node = createMockNode('biquad') as MockBiquadNode
+      node.type = 'lowpass'
+      ;(node as { frequency: MockFxAudioParam }).frequency = createMockFxParam(350)
+      ;(node as { Q: MockFxAudioParam }).Q = createMockFxParam(1)
+      ;(node as { gain: MockFxAudioParam }).gain = createMockFxParam(0)
+      biquads.push(node)
+      return node as unknown as BiquadFilterNode
+    },
+    createWaveShaper() {
+      const node = createMockNode('waveshaper') as MockNode & {
+        curve: Float32Array | null
+        oversample: OverSampleType
+      }
+      node.curve = null
+      node.oversample = 'none'
+      return node as unknown as WaveShaperNode
+    },
+    createConvolver() {
+      const node = createMockNode('convolver') as MockNode & {
+        normalize: boolean
+        buffer: AudioBuffer | null
+      }
+      node.normalize = true
+      node.buffer = null
+      convolvers.push(node)
+      return node as unknown as ConvolverNode
+    },
+    createBuffer(channels: number, length: number, sampleRate: number) {
+      const data = Array.from({ length: channels }, () => new Float32Array(length))
+      return {
+        numberOfChannels: channels,
+        length,
+        sampleRate,
+        copyToChannel(source: Float32Array, ch: number) {
+          data[ch].set(source.subarray(0, length))
+        },
+        getChannelData(ch: number) {
+          return data[ch]
+        },
+      } as unknown as AudioBuffer
+    },
+  } as unknown as BaseAudioContext
+
+  return { ctx, biquads, gains, compressors, convolvers }
+}
+
+describe('Low-latency FX chain: buildTrackFxChain', () => {
+  const ampAndCompFx: TrackFxSummary = {
+    fxEnabled: true,
+    autoPitchEnabled: false,
+    compressor: {
+      enabled: true,
+      thresholdDb: -18,
+      ratio: 4,
+    },
+    amp: {
+      enabled: true,
+      drive: 65,
+      tone: 70,
+      ampModel: 'british_plexi',
+      cabSimEnabled: true,
+      cabinetModel: '4x12_v30',
+    },
+  }
+
+  it('bypasses compressor and replaces built-in cabinet convolver with 5-stage IIR cascade when lowLatency is true', () => {
+    const { ctx, biquads, gains, compressors, convolvers } = createMockFxContext()
+    const target = createMockNode('output') as unknown as AudioNode
+
+    const handle = buildTrackFxChain(ctx, ampAndCompFx, 120, target, { lowLatency: true })
+    assert.equal(handle.hasComp, false)
+    assert.equal(handle.comp, null)
+    assert.equal(handle.compMakeup, null)
+    assert.equal(compressors.length, 0)
+    assert.equal(handle.ampCabConvolver, null)
+    assert.equal(convolvers.length, 0)
+    assert.equal(handle.ampShaper?.oversample, 'none')
+
+    const spec = CABINET_SPECS['4x12_v30']
+    assert.ok(
+      biquads.some(
+        (b) =>
+          b.type === 'highpass' &&
+          b.frequency.value === spec.hpfHz &&
+          Math.abs(b.Q.value - 0.707) < 1e-6,
+      ),
+    )
+    assert.ok(
+      biquads.some(
+        (b) =>
+          b.type === 'peaking' &&
+          b.frequency.value === spec.resHz &&
+          b.Q.value === spec.resQ &&
+          b.gain.value === spec.resDb,
+      ),
+    )
+    assert.ok(
+      biquads.some(
+        (b) =>
+          b.type === 'peaking' &&
+          b.frequency.value === spec.midHz &&
+          b.Q.value === spec.midQ &&
+          b.gain.value === spec.midDb,
+      ),
+    )
+    assert.ok(
+      biquads.some(
+        (b) =>
+          b.type === 'peaking' &&
+          b.frequency.value === spec.notchHz &&
+          b.Q.value === 2.5 &&
+          b.gain.value === spec.notchDb,
+      ),
+    )
+    assert.ok(
+      biquads.some(
+        (b) =>
+          b.type === 'lowpass' &&
+          b.frequency.value === spec.lpfHz &&
+          b.Q.value === spec.lpfQ,
+      ),
+    )
+    const cabLevelGain = gains.find((g) => Math.abs(g.gain.value - 0.68) < 1e-6)
+    assert.ok(cabLevelGain)
+    assert.ok(handle.allNodes.includes(cabLevelGain as unknown as AudioNode))
+  })
+
+  it('keeps compressor, cabinet convolver, and 2x oversampling when lowLatency is false', () => {
+    const { ctx, compressors, convolvers } = createMockFxContext()
+    const target = createMockNode('output') as unknown as AudioNode
+
+    const handle = buildTrackFxChain(ctx, ampAndCompFx, 120, target, { lowLatency: false })
+    assert.equal(handle.hasComp, true)
+    assert.ok(handle.comp !== null)
+    assert.equal(compressors.length, 1)
+    assert.ok(handle.ampCabConvolver !== null)
+    assert.equal(convolvers.length, 1)
+    assert.equal(handle.ampShaper?.oversample, '2x')
+  })
+})
+
+describe('WebAudioEngine: recoverMonitorAudio', () => {
+  function createMinimalProject(): Project {
+    return {
+      id: 'proj-monitor-test',
+      title: 'Monitor Test',
+      bpm: 120,
+      timeSignature: { numerator: 4, denominator: 4 },
+      loop: { enabled: false, startTick: 0, endTick: 1920 },
+      tracks: [makeTestTrack({ id: 'track-audio-1', kind: 'audio', monitorEnabled: true })],
+      isSeedDemo: false,
+      forkedFromId: null,
+      forkedFromTitle: null,
+      forkedAt: null,
+      createdAt: 1,
+      updatedAt: 1,
+    }
+  }
+
+  function createNoopAssetStore(): AssetStorePort {
+    return {
+      async getPeaks() {
+        return { status: 'missing', peaks: null }
+      },
+      async getAudioBuffer() {
+        return null
+      },
+      releaseInactiveBuffers() {},
+    }
+  }
+
+  interface FakeAudioContextInstance {
+    readonly options?: AudioContextOptions
+    state: AudioContextState
+    closed: boolean
+    readonly mediaStreams: MediaStream[]
+  }
+
+  function withFakeAudioContext(
+    config: { readonly advanceClock: boolean },
+    fn: (instances: FakeAudioContextInstance[]) => Promise<void>,
+  ): Promise<void> {
+    const instances: FakeAudioContextInstance[] = []
+    const originalAudioContext = globalThis.AudioContext
+
+    class FakeAudioContext {
+      readonly options?: AudioContextOptions
+      state: AudioContextState = 'running'
+      sampleRate = 48000
+      baseLatency = 0.005
+      outputLatency = 0.01
+      closed = false
+      readonly mediaStreams: MediaStream[] = []
+      readonly destination = createMockNode('destination')
+      private readonly createdAtMs = Date.now()
+
+      constructor(options?: AudioContextOptions) {
+        this.options = options
+        instances.push(this)
+      }
+
+      get currentTime(): number {
+        if (!config.advanceClock) {
+          return 0
+        }
+        return (Date.now() - this.createdAtMs) / 1000
+      }
+
+      addEventListener() {}
+      removeEventListener() {}
+
+      async resume(): Promise<void> {
+        if (!this.closed) {
+          this.state = 'running'
+        }
+      }
+
+      async close(): Promise<void> {
+        this.closed = true
+        this.state = 'closed'
+      }
+
+      createGain() {
+        const node = createMockNode('gain') as MockGainFxNode
+        ;(node as { gain: MockFxAudioParam }).gain = createMockFxParam(1)
+        return node as unknown as GainNode
+      }
+
+      createDynamicsCompressor() {
+        const node = createMockNode('compressor') as MockNode & {
+          threshold: MockFxAudioParam
+          ratio: MockFxAudioParam
+          knee: MockFxAudioParam
+          attack: MockFxAudioParam
+          release: MockFxAudioParam
+        }
+        node.threshold = createMockFxParam(-1)
+        node.ratio = createMockFxParam(20)
+        node.knee = createMockFxParam(6)
+        node.attack = createMockFxParam(0.003)
+        node.release = createMockFxParam(0.1)
+        return node as unknown as DynamicsCompressorNode
+      }
+
+      createWaveShaper() {
+        const node = createMockNode('waveshaper') as MockNode & {
+          curve: Float32Array | null
+          oversample: OverSampleType
+        }
+        node.curve = null
+        node.oversample = 'none'
+        return node as unknown as WaveShaperNode
+      }
+
+      createStereoPanner() {
+        const node = createMockNode('panner') as MockNode & { pan: MockFxAudioParam }
+        node.pan = createMockFxParam(0)
+        return node as unknown as StereoPannerNode
+      }
+
+      createChannelSplitter(count = 2) {
+        const node = createMockNode(`splitter(${count})`)
+        node.channelCount = count
+        node.channelCountMode = 'explicit'
+        return node as unknown as ChannelSplitterNode
+      }
+
+      createMediaStreamSource(stream: MediaStream) {
+        this.mediaStreams.push(stream)
+        return createMockNode('mediaStreamSource') as unknown as MediaStreamAudioSourceNode
+      }
+    }
+
+    Object.defineProperty(globalThis, 'AudioContext', {
+      configurable: true,
+      writable: true,
+      value: FakeAudioContext,
+    })
+
+    return fn(instances).finally(() => {
+      Object.defineProperty(globalThis, 'AudioContext', {
+        configurable: true,
+        writable: true,
+        value: originalAudioContext,
+      })
+    })
+  }
+
+  it('closes stalled AudioContext, recreates with interactive latencyHint, and keeps monitor stream', async () => {
+    await withFakeAudioContext({ advanceClock: false }, async (instances) => {
+      const { audioEngine } = createWebAudioEngine({
+        initialProject: createMinimalProject(),
+        assetStore: createNoopAssetStore(),
+      })
+      const stream = createMockStream({ label: 'Test IF', channelCount: 2, sampleRate: 48000 })
+      try {
+        const ok = audioEngine.setMonitorInput(['track-audio-1'], stream, 'auto-mono')
+        assert.equal(ok, true)
+        assert.equal(instances.length, 1)
+        assert.equal(instances[0].options?.latencyHint, 0.002)
+
+        const status = await audioEngine.recoverMonitorAudio()
+        assert.equal(status, 'running')
+        assert.equal(instances.length, 2)
+        assert.equal(instances[0].closed, true)
+        assert.equal(instances[1].options?.latencyHint, 'interactive')
+        assert.equal(audioEngine.getAudioContext(), instances[1] as unknown as AudioContext)
+        assert.equal(instances[1].mediaStreams.includes(stream), true)
+      } finally {
+        audioEngine.dispose()
+      }
+    })
+  })
+
+  it('keeps existing AudioContext open when currentTime advances normally', async () => {
+    await withFakeAudioContext({ advanceClock: true }, async (instances) => {
+      const { audioEngine } = createWebAudioEngine({
+        initialProject: createMinimalProject(),
+        assetStore: createNoopAssetStore(),
+      })
+      const stream = createMockStream({ label: 'Test IF', channelCount: 2, sampleRate: 48000 })
+      try {
+        const ok = audioEngine.setMonitorInput(['track-audio-1'], stream, 'auto-mono')
+        assert.equal(ok, true)
+        assert.equal(instances.length, 1)
+
+        const status = await audioEngine.recoverMonitorAudio()
+        assert.equal(status, 'running')
+        assert.equal(instances.length, 1)
+        assert.equal(instances[0].closed, false)
+        assert.equal(audioEngine.getAudioContext(), instances[0] as unknown as AudioContext)
+      } finally {
+        audioEngine.dispose()
+      }
+    })
   })
 })

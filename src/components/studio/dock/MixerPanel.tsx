@@ -1,6 +1,6 @@
 import { Headphones, Pencil } from 'lucide-react'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { isTrackAudible } from '../../../domain/audible.ts'
+import { getTrackInaudibleReason } from '../../../domain/audible.ts'
 import {
   formatPan,
   formatVolumeDb,
@@ -168,7 +168,8 @@ export function MixerPanel() {
 
         <div className={styles.stripList} role="region" aria-label="ミキサーチャンネル一覧">
           {project.tracks.map((track) => {
-            const audible = isTrackAudible(track, project.tracks)
+            const inaudibleReason = getTrackInaudibleReason(track, project.tracks)
+            const audible = inaudibleReason === null
             const selected = ui.selectedTrackId === track.id
             const volDbLabel = formatVolumeDb(track.volume)
             const panAutoActive = isPanAutomationActive(track)
@@ -240,8 +241,20 @@ export function MixerPanel() {
                     className={`${styles.audibleDot} ${
                       audible ? styles.audibleOn : styles.audibleOff
                     }`}
-                    title={audible ? '出力オン' : 'ミュート中'}
-                    aria-label={audible ? `${track.name} 出力オン` : `${track.name} ミュート中`}
+                    title={
+                      audible
+                        ? '出力オン'
+                        : inaudibleReason === 'other-solo'
+                          ? '他トラックソロ中'
+                          : 'ミュート中'
+                    }
+                    aria-label={
+                      audible
+                        ? `${track.name} 出力オン`
+                        : inaudibleReason === 'other-solo'
+                          ? `${track.name} 他トラックソロ中`
+                          : `${track.name} ミュート中`
+                    }
                   />
                 </div>
 
@@ -439,7 +452,9 @@ export function MixerPanel() {
                         track.monitorEnabled
                           ? audible
                             ? 'ライブモニター ON'
-                            : 'トラックがミュート中のためモニター音が出ません'
+                            : inaudibleReason === 'other-solo'
+                              ? '他トラックがソロ（S）中のためモニター音が出ません'
+                              : 'トラックがミュート（M）中のためモニター音が出ません'
                           : 'ライブモニター'
                       }
                       onClick={() => toggleTrackMonitor(track.id)}

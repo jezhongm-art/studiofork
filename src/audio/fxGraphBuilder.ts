@@ -26,6 +26,7 @@ import {
 } from '../domain/fx.ts'
 import {
   AMP_MODEL_PROFILES,
+  CABINET_SPECS,
   createAmpModelCurve,
   generateCabinetIrSamples,
   generateReverbIrSamples,
@@ -385,8 +386,8 @@ export function buildTrackFxChain(
     }
   }
 
-  // 3. Compressor
-  const compActive = isCompressorActive(fx)
+  // 3. Compressor (bypassed in low-latency live monitor mode to avoid 6ms lookahead)
+  const compActive = isCompressorActive(fx) && !options.lowLatency
   let comp: DynamicsCompressorNode | null = null
   let compMakeup: GainNode | null = null
   if (compActive) {
@@ -528,26 +529,74 @@ export function buildTrackFxChain(
 
     let ampPost: AudioNode = ampTreble
     if (a.cabSimEnabled) {
-      let cabIr: AudioBuffer | null = null
-      if (a.cabinetModel === 'custom_ir') {
-        if (options.customCabinetIrBuffer) {
-          cabIr = options.customCabinetIrBuffer
-          hasCustomIr = true
-          activeCustomIrId = a.customIrId
-        } else {
-          // Safe fallback to built-in 4x12 V30 while custom IR is loading or missing
-          cabIr = getCabinetIrBuffer(ctx, '4x12_v30')
-        }
+      if (
+        options.lowLatency === true &&
+        a.cabinetModel !== 'off' &&
+        a.cabinetModel !== 'custom_ir'
+      ) {
+        // Invariant: cabinetModel changes mutate computeFxTopologyKey(fx) and trigger a full branch rebuild, so these local IIR nodes are safely recreated.
+        const spec = CABINET_SPECS[a.cabinetModel]
+        const cabHpf = ctx.createBiquadFilter()
+        cabHpf.type = 'highpass'
+        cabHpf.frequency.setValueAtTime(clampFilterHz(spec.hpfHz, sr), now)
+        cabHpf.Q.setValueAtTime(0.707, now)
+
+        const cabRes = ctx.createBiquadFilter()
+        cabRes.type = 'peaking'
+        cabRes.frequency.setValueAtTime(clampFilterHz(spec.resHz, sr), now)
+        cabRes.Q.setValueAtTime(spec.resQ, now)
+        cabRes.gain.setValueAtTime(spec.resDb, now)
+
+        const cabMid = ctx.createBiquadFilter()
+        cabMid.type = 'peaking'
+        cabMid.frequency.setValueAtTime(clampFilterHz(spec.midHz, sr), now)
+        cabMid.Q.setValueAtTime(spec.midQ, now)
+        cabMid.gain.setValueAtTime(spec.midDb, now)
+
+        const cabNotch = ctx.createBiquadFilter()
+        cabNotch.type = 'peaking'
+        cabNotch.frequency.setValueAtTime(clampFilterHz(spec.notchHz, sr), now)
+        cabNotch.Q.setValueAtTime(2.5, now)
+        cabNotch.gain.setValueAtTime(spec.notchDb, now)
+
+        const cabLpf = ctx.createBiquadFilter()
+        cabLpf.type = 'lowpass'
+        cabLpf.frequency.setValueAtTime(clampFilterHz(spec.lpfHz, sr), now)
+        cabLpf.Q.setValueAtTime(spec.lpfQ, now)
+
+        const cabLevel = ctx.createGain()
+        cabLevel.gain.setValueAtTime(0.68, now)
+
+        ampPost.connect(cabHpf)
+        cabHpf.connect(cabRes)
+        cabRes.connect(cabMid)
+        cabMid.connect(cabNotch)
+        cabNotch.connect(cabLpf)
+        cabLpf.connect(cabLevel)
+        ampPost = cabLevel
+        allNodes.push(cabHpf, cabRes, cabMid, cabNotch, cabLpf, cabLevel)
       } else {
-        cabIr = getCabinetIrBuffer(ctx, a.cabinetModel)
-      }
-      if (cabIr) {
-        ampCabConvolver = ctx.createConvolver()
-        ampCabConvolver.normalize = false
-        ampCabConvolver.buffer = cabIr
-        ampPost.connect(ampCabConvolver)
-        ampPost = ampCabConvolver
-        allNodes.push(ampCabConvolver)
+        let cabIr: AudioBuffer | null = null
+        if (a.cabinetModel === 'custom_ir') {
+          if (options.customCabinetIrBuffer) {
+            cabIr = options.customCabinetIrBuffer
+            hasCustomIr = true
+            activeCustomIrId = a.customIrId
+          } else {
+            // Safe fallback to built-in 4x12 V30 while custom IR is loading or missing
+            cabIr = getCabinetIrBuffer(ctx, '4x12_v30')
+          }
+        } else {
+          cabIr = getCabinetIrBuffer(ctx, a.cabinetModel)
+        }
+        if (cabIr) {
+          ampCabConvolver = ctx.createConvolver()
+          ampCabConvolver.normalize = false
+          ampCabConvolver.buffer = cabIr
+          ampPost.connect(ampCabConvolver)
+          ampPost = ampCabConvolver
+          allNodes.push(ampCabConvolver)
+        }
       }
       ampCabLpf = ctx.createBiquadFilter()
       ampCabLpf.type = 'lowpass'

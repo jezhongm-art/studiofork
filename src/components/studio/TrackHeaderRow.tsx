@@ -10,6 +10,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { memo, type PointerEvent } from 'react'
+import type { TrackInaudibleReason } from '../../domain/audible.ts'
 import { isTrackFxNeutral } from '../../domain/fx.ts'
 import { TRACK_COLOR_PALETTE } from '../../domain/seedProjects.ts'
 import type { FxCategory, Track, TrackKind } from '../../types/studio.ts'
@@ -31,6 +32,7 @@ export interface TrackHeaderRowProps {
   readonly totalTracks: number
   readonly gridRow: number
   readonly audible: boolean
+  readonly inaudibleReason: TrackInaudibleReason | null
   readonly selected: boolean
   readonly isEditingAuto: boolean
   readonly hasActiveAuto: boolean
@@ -72,6 +74,7 @@ export const TrackHeaderRow = memo(function TrackHeaderRow({
   totalTracks,
   gridRow,
   audible,
+  inaudibleReason,
   selected,
   isEditingAuto,
   hasActiveAuto,
@@ -254,7 +257,9 @@ export const TrackHeaderRow = memo(function TrackHeaderRow({
                 track.monitorEnabled
                   ? audible
                     ? 'ライブモニター ON（クリックで OFF）'
-                    : 'モニター ON（トラックがミュート中のためモニター音が出ません）'
+                    : inaudibleReason === 'other-solo'
+                      ? 'モニター ON（他トラックがソロ（S）中のためモニター音が出ません）'
+                      : 'モニター ON（トラックがミュート（M）中のためモニター音が出ません）'
                   : 'ライブモニター（入力音をリアルタイムで聴く）'
               }
               onClick={() => onToggleMonitor(track.id)}

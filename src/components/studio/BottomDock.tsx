@@ -23,7 +23,7 @@ import {
   type KeyboardEvent,
   type PointerEvent,
 } from 'react'
-import { isTrackAudible } from '../../domain/audible.ts'
+import { getTrackInaudibleReason } from '../../domain/audible.ts'
 import {
   formatPan,
   isPanAutomationActive,
@@ -541,7 +541,8 @@ export function TrackDetailSheet() {
     return null
   }
 
-  const audible = isTrackAudible(track, project.tracks)
+  const inaudibleReason = getTrackInaudibleReason(track, project.tracks)
+  const audible = inaudibleReason === null
   const isArmable = track.kind === 'audio' || track.kind === 'midi'
   const panAutoActive = isPanAutomationActive(track)
   const volAutoActive = isVolumeAutomationActive(track)
@@ -560,7 +561,12 @@ export function TrackDetailSheet() {
           <div className={styles.trackSheetTitles}>
             <h2 className={styles.trackSheetTitle}>{track.name}</h2>
             <span className={styles.trackSheetSub}>
-              {track.kind} · {audible ? '出力オン' : 'ミュート中'}
+              {track.kind} ·{' '}
+              {audible
+                ? '出力オン'
+                : inaudibleReason === 'other-solo'
+                  ? '他トラックソロ中'
+                  : 'ミュート中'}
             </span>
           </div>
         </div>
@@ -742,9 +748,11 @@ export function TrackDetailSheet() {
             </button>
           )}
         </div>
-        {track.kind === 'audio' && track.monitorEnabled === true && !audible && (
+        {track.kind === 'audio' && track.monitorEnabled === true && inaudibleReason !== null && (
           <p className={styles.sheetMonitorWarn} role="status">
-            トラックがミュート中のためモニター音が出ません
+            {inaudibleReason === 'other-solo'
+              ? '他トラックがソロ（S）中のためモニター音が出ません'
+              : 'トラックがミュート（M）中のためモニター音が出ません'}
           </p>
         )}
 
