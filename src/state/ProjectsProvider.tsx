@@ -655,6 +655,43 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
     [],
   )
 
+  const trimClip = useCallback(
+    (
+      projectId: string,
+      trackId: string,
+      clipId: string,
+      edge: 'left' | 'right',
+      nextEdgeTick: Tick,
+    ) => {
+      if (readOnlyRef.current) return
+      dispatch({
+        type: 'TRIM_CLIP',
+        projectId,
+        trackId,
+        clipId,
+        edge,
+        nextEdgeTick,
+        now: Date.now(),
+      })
+    },
+    [],
+  )
+
+  const nudgeAudioClipTiming = useCallback(
+    (projectId: string, trackId: string, clipId: string, deltaMs: number) => {
+      if (readOnlyRef.current) return
+      dispatch({
+        type: 'NUDGE_AUDIO_CLIP_TIMING',
+        projectId,
+        trackId,
+        clipId,
+        deltaMs,
+        now: Date.now(),
+      })
+    },
+    [],
+  )
+
   const pasteClip = useCallback((projectId: string, trackId: string, clip: Clip) => {
     if (readOnlyRef.current) return
     dispatch({
@@ -981,6 +1018,8 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
       canRedo,
       splitClip,
       moveClip,
+      trimClip,
+      nudgeAudioClipTiming,
       pasteClip,
       createPatternClip,
       toggleStep,
@@ -1044,6 +1083,8 @@ export function ProjectsProvider({ children, store: injectedStore }: ProjectsPro
       canRedo,
       splitClip,
       moveClip,
+      trimClip,
+      nudgeAudioClipTiming,
       pasteClip,
       createPatternClip,
       toggleStep,

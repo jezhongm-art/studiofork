@@ -97,6 +97,7 @@ function sanitizeClip(rawClip: Record<string, unknown>, isSeedDemo: boolean): Cl
   const base = rawClip as unknown as Clip
   const {
     notes: _rawNotes,
+    trimStartTicks: _rawTrimStart,
     durationSec: _rawDurSec,
     sourceOffsetSec: _rawSrcOffset,
     sourceTotalDurationSec: _rawSrcTotal,
@@ -107,6 +108,7 @@ function sanitizeClip(rawClip: Record<string, unknown>, isSeedDemo: boolean): Cl
     ...rest
   } = rawClip
   void _rawNotes
+  void _rawTrimStart
   void _rawDurSec
   void _rawSrcOffset
   void _rawSrcTotal
@@ -126,6 +128,15 @@ function sanitizeClip(rawClip: Record<string, unknown>, isSeedDemo: boolean): Cl
   ) {
     notes = DEFAULT_SEED_MIDI_NOTES[base.id].map((n) => ({ ...n }))
   }
+
+  const trimStartTicks =
+    base.kind === 'midi' &&
+    typeof rawClip.trimStartTicks === 'number' &&
+    Number.isFinite(rawClip.trimStartTicks) &&
+    Number.isInteger(rawClip.trimStartTicks) &&
+    rawClip.trimStartTicks > 0
+      ? rawClip.trimStartTicks
+      : undefined
 
   const durationSec =
     typeof rawClip.durationSec === 'number' &&
@@ -166,6 +177,7 @@ function sanitizeClip(rawClip: Record<string, unknown>, isSeedDemo: boolean): Cl
   return {
     ...(rest as unknown as Clip),
     ...(notes !== undefined ? { notes } : {}),
+    ...(trimStartTicks !== undefined ? { trimStartTicks } : {}),
     ...(durationSec !== undefined ? { durationSec } : {}),
     ...(sourceOffsetSec !== undefined ? { sourceOffsetSec } : {}),
     ...(sourceTotalDurationSec !== undefined ? { sourceTotalDurationSec } : {}),

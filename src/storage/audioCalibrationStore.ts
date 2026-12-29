@@ -181,3 +181,144 @@ export function computeTapCalibrationOffsetMs(tapDeltasMs: readonly number[]): n
   const mean = finite.reduce((sum, v) => sum + v, 0) / finite.length
   return clampManualLatencyOffsetMs(mean)
 }
+
+export const ONSET_CALIBRATION_BEATS = 4 as const
+export const ONSET_CALIBRATION_COUNT_IN_BEATS = 2 as const
+export const ONSET_CALIBRATION_BEAT_MS = 600 as const // 100 BPM
+export const ONSET_NOISE_FLOOR_WINDOW_MS = 400 as const
+export const ONSET_SEARCH_PRE_MS = -40 as const
+export const ONSET_SEARCH_POST_MS = 350 as const
+export const ONSET_REFRACTORY_MS = 250 as const
+export const ONSET_MIN_THRESHOLD = 0.08 as const
+export const ONSET_NOISE_MULTIPLIER = 3.5 as const
+export const ONSET_MIN_VALID_BEATS = 3 as const
+
+export interface InputPeakSample {
+  readonly timeMs: number
+  readonly peak: number
+}
+
+export interface OnsetBeatResult {
+  readonly beatIndex: number
+  readonly clickTimeMs: number
+  readonly onsetTimeMs: number | null
+  readonly deltaMs: number | null
+}
+
+export interface OnsetCalibrationResult {
+  readonly threshold: number
+  readonly beats: readonly OnsetBeatResult[]
+  readonly validDeltasMs: readonly number[]
+  readonly medianDeltaMs: number | null
+  readonly recommendedOffsetMs: number | null
+}
+
+export function computeOnsetThreshold(noiseFloorPeak: number): number {
+  const safeFloor =
+    Number.isFinite(noiseFloorPeak) && noiseFloorPeak > 0 ? noiseFloorPeak : 0
+  return Math.max(ONSET_MIN_THRESHOLD, safeFloor * ONSET_NOISE_MULTIPLIER)
+}
+
+/**
+ * Estimate ambient noise floor from peak samples collected during the initial ~400ms window.
+ * Uses the 90th percentile so a single stray transient does not blind onset detection.
+ */
+export function computeNoiseFloorFromSamples(samples: readonly InputPeakSample[]): number {
+  const peaks: number[] = []
+  for (const s of samples) {
+    if (Number.isFinite(s.peak) && s.peak >= 0) {
+      peaks.push(s.peak)
+    }
+  }
+  if (peaks.length === 0) {
+    return 0
+  }
+  peaks.sort((a, b) => a - b)
+  const idx = Math.min(peaks.length - 1, Math.floor((peaks.length - 1) * 0.9))
+  return peaks[idx]
+}
+
+export function computeMedianDeltaMs(deltasMs: readonly number[]): number | null {
+  const finite = deltasMs.filter((v) => Number.isFinite(v))
+  if (finite.length === 0) {
+    return null
+  }
+  const sorted = [...finite].sort((a, b) => a - b)
+  const mid = Math.floor(sorted.length / 2)
+  if (sorted.length % 2 === 1) {
+    return Math.round(sorted[mid])
+  }
+  return Math.round((sorted[mid - 1] + sorted[mid]) / 2)
+}
+
+/**
+ * Detect rising-edge acoustic onsets against scheduled click timestamps.
+ * - Threshold = max(0.08, noiseFloorPeak * 3.5)
+ * - Match window per click: [clickTimeMs - 40ms, clickTimeMs + 350ms]
+ * - Refractory period: 250ms after any detected onset to suppress double-triggers
+ * - Computes median & clamped recommendedOffsetMs when >= 3 valid beats are detected.
+ */
+export function detectOnsetDeltasFromPeaks(
+  clickTimesMs: readonly number[],
+  samples: readonly InputPeakSample[],
+  noiseFloorPeak: number,
+): OnsetCalibrationResult {
+  const threshold = computeOnsetThreshold(noiseFloorPeak)
+  const sortedSamples = [...samples]
+    .filter((s) => Number.isFinite(s.timeMs) && Number.isFinite(s.peak))
+    .sort((a, b) => a.timeMs - b.timeMs)
+
+  // Extract rising-edge onset candidates respecting the 250ms refractory period
+  const onsetTimes: number[] = []
+  let prevAbove = false
+  let lastOnsetTimeMs = -Infinity
+  for (const sample of sortedSamples) {
+    const isAbove = sample.peak >= threshold
+    if (isAbove && !prevAbove && sample.timeMs - lastOnsetTimeMs >= ONSET_REFRACTORY_MS) {
+      onsetTimes.push(sample.timeMs)
+      lastOnsetTimeMs = sample.timeMs
+    }
+    prevAbove = isAbove
+  }
+
+  const beats: OnsetBeatResult[] = []
+  const validDeltasMs: number[] = []
+  let nextOnsetIdx = 0
+
+  for (let i = 0; i < clickTimesMs.length; i++) {
+    const clickTimeMs = clickTimesMs[i]
+    if (!Number.isFinite(clickTimeMs)) {
+      beats.push({ beatIndex: i, clickTimeMs, onsetTimeMs: null, deltaMs: null })
+      continue
+    }
+    const winStart = clickTimeMs + ONSET_SEARCH_PRE_MS
+    const winEnd = clickTimeMs + ONSET_SEARCH_POST_MS
+
+    while (nextOnsetIdx < onsetTimes.length && onsetTimes[nextOnsetIdx] < winStart) {
+      nextOnsetIdx += 1
+    }
+
+    if (nextOnsetIdx < onsetTimes.length && onsetTimes[nextOnsetIdx] <= winEnd) {
+      const onsetTimeMs = onsetTimes[nextOnsetIdx]
+      nextOnsetIdx += 1
+      const deltaMs = Math.round(onsetTimeMs - clickTimeMs)
+      beats.push({ beatIndex: i, clickTimeMs, onsetTimeMs, deltaMs })
+      validDeltasMs.push(deltaMs)
+    } else {
+      beats.push({ beatIndex: i, clickTimeMs, onsetTimeMs: null, deltaMs: null })
+    }
+  }
+
+  const hasEnough = validDeltasMs.length >= ONSET_MIN_VALID_BEATS
+  const medianDeltaMs = hasEnough ? computeMedianDeltaMs(validDeltasMs) : null
+  const recommendedOffsetMs =
+    medianDeltaMs !== null ? clampManualLatencyOffsetMs(medianDeltaMs) : null
+
+  return {
+    threshold,
+    beats,
+    validDeltasMs,
+    medianDeltaMs,
+    recommendedOffsetMs,
+  }
+}

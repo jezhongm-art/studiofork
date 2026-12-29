@@ -19,8 +19,11 @@ import {
   isVolumeAutomationActive,
 } from '../../domain/automation.ts'
 import {
+  computeClipTrimBounds,
   computeMagneticDragTick,
+  computeMagneticTrimTick,
   getAudioClipWaveformRange,
+  type ClipTrimEdge,
   type SiblingClipRange,
 } from '../../domain/clipEdit.ts'
 import {
@@ -79,6 +82,29 @@ interface ClipDragSession {
   windowBlurHandler: (() => void) | null
   hasMoved: boolean
   lastTargetTick: number
+  lastSnapKey: string
+}
+
+interface ClipTrimSession {
+  readonly pointerId: number
+  readonly edge: ClipTrimEdge
+  readonly trackId: string
+  readonly clipId: string
+  readonly element: HTMLDivElement
+  readonly handleElement: HTMLDivElement
+  readonly startClientX: number
+  readonly origStartTick: number
+  readonly origEndTick: number
+  readonly origEdgeTick: number
+  readonly origLeftPx: number
+  readonly origWidthPx: number
+  readonly minTick: number
+  readonly maxTick: number
+  readonly tooltipY: number
+  readonly siblingClips: readonly SiblingClipRange[]
+  windowBlurHandler: (() => void) | null
+  hasMoved: boolean
+  lastEdgeTick: number
   lastSnapKey: string
 }
 
@@ -176,22 +202,39 @@ const ClipVisual = memo(function ClipVisual({
 
   if (clip.notes && clip.notes.length > 0) {
     const safeDur = Math.max(1, clip.durationTicks)
-    let minPitch = clip.notes[0].pitch
-    let maxPitch = clip.notes[0].pitch
-    for (const note of clip.notes) {
-      if (note.pitch < minPitch) minPitch = note.pitch
-      if (note.pitch > maxPitch) maxPitch = note.pitch
+    const trimStart =
+      typeof clip.trimStartTicks === 'number' &&
+      Number.isFinite(clip.trimStartTicks) &&
+      clip.trimStartTicks > 0
+        ? Math.floor(clip.trimStartTicks)
+        : 0
+    const visibleNotes = clip.notes
+      .map((note) => {
+        const relStart = note.startTick - trimStart
+        const visStart = Math.max(0, relStart)
+        const visEnd = Math.min(safeDur, relStart + note.durationTicks)
+        return visEnd > visStart ? { note, visStart, visDur: visEnd - visStart } : null
+      })
+      .filter((item): item is { readonly note: (typeof clip.notes)[number]; readonly visStart: number; readonly visDur: number } => item !== null)
+    if (visibleNotes.length === 0) {
+      return <div className={styles.midiNotes} aria-hidden="true" />
+    }
+    let minPitch = visibleNotes[0].note.pitch
+    let maxPitch = visibleNotes[0].note.pitch
+    for (const item of visibleNotes) {
+      if (item.note.pitch < minPitch) minPitch = item.note.pitch
+      if (item.note.pitch > maxPitch) maxPitch = item.note.pitch
     }
     const pitchSpan = Math.max(12, maxPitch - minPitch)
     return (
       <div className={styles.midiNotes} aria-hidden="true">
-        {clip.notes.map((note, idx) => {
-          const leftPct = Math.min(98, (note.startTick / safeDur) * 100)
-          const widthPct = Math.max(1.2, Math.min(100 - leftPct, (note.durationTicks / safeDur) * 100))
+        {visibleNotes.map(({ note, visStart, visDur }, idx) => {
+          const leftPct = Math.min(98, (visStart / safeDur) * 100)
+          const widthPct = Math.max(1.2, Math.min(100 - leftPct, (visDur / safeDur) * 100))
           const topPct = 14 + (1 - (note.pitch - minPitch) / pitchSpan) * 68
           return (
             <span
-              key={idx}
+              key={note.id ?? idx}
               className={styles.midiNote}
               style={{
                 left: `${leftPct}%`,
@@ -252,6 +295,8 @@ export function TimelineGrid({
     project,
     transport,
     ui,
+    rewindScrollSeq,
+    trimClip,
     getAssetPeaks,
     getAssetAudioBuffer,
     togglePlay,
@@ -305,6 +350,7 @@ export function TimelineGrid({
   const wasPlayingRef = useRef(false)
   const lastScrubTickRef = useRef<number | null>(null)
   const clipDragRef = useRef<ClipDragSession | null>(null)
+  const clipTrimRef = useRef<ClipTrimSession | null>(null)
   const suppressClipClickRef = useRef(false)
   const headerResizeRef = useRef<{
     pointerId: number
@@ -394,6 +440,23 @@ export function TimelineGrid({
     updatePosition(transport.getCurrentTick())
     return transport.subscribeFrame(updatePosition)
   }, [transport, ui.pxPerBeat, project.bpm, project.timeSignature, hasTracks])
+
+  // Snap horizontal scroll back to the start whenever rewind() is triggered (playing or stopped)
+  useEffect(() => {
+    if (rewindScrollSeq === 0) {
+      return
+    }
+    const resetScrollLeft = () => {
+      if (scrollContainerRef.current) {
+        scrollContainerRef.current.scrollLeft = 0
+      }
+    }
+    resetScrollLeft()
+    const rafId = window.requestAnimationFrame(resetScrollLeft)
+    return () => {
+      window.cancelAnimationFrame(rafId)
+    }
+  }, [rewindScrollSeq])
 
   const getTickFromClientX = (clientX: number, snapGridTicks: number | null): number => {
     const rect = rulerCellRef.current?.getBoundingClientRect()
@@ -787,7 +850,7 @@ export function TimelineGrid({
   }
 
   const updateDragTooltip = (
-    session: ClipDragSession,
+    tooltipY: number,
     targetTick: number,
     snappedKind: 'none' | 'playhead' | 'clip-edge' | 'grid',
   ) => {
@@ -798,9 +861,27 @@ export function TimelineGrid({
       Math.max(4, timelineWidthPx - 56),
     )
     tooltip.textContent = formatDragBarBeat(targetTick, project.timeSignature)
-    tooltip.style.transform = `translate3d(${x}px, ${session.tooltipY}px, 0)`
+    tooltip.style.transform = `translate3d(${x}px, ${tooltipY}px, 0)`
     tooltip.dataset.active = 'true'
     tooltip.dataset.snapKind = snappedKind
+  }
+
+  const cleanupClipTrimSession = (session: ClipTrimSession, restoreOriginalStyle: boolean) => {
+    if (session.windowBlurHandler) {
+      window.removeEventListener('blur', session.windowBlurHandler)
+      session.windowBlurHandler = null
+    }
+    if (restoreOriginalStyle) {
+      session.element.style.left = `${session.origLeftPx}px`
+      session.element.style.width = `${session.origWidthPx}px`
+    }
+    delete session.element.dataset.trimming
+    delete session.element.dataset.snapKind
+    if (dragTooltipRef.current) {
+      delete dragTooltipRef.current.dataset.active
+      delete dragTooltipRef.current.dataset.snapKind
+    }
+    clearSnapFeedback()
   }
 
   const cleanupClipDragSession = (session: ClipDragSession) => {
@@ -839,6 +920,11 @@ export function TimelineGrid({
       if (session) {
         clipDragRef.current = null
         cleanupClipDragSession(session)
+      }
+      const trimSession = clipTrimRef.current
+      if (trimSession) {
+        clipTrimRef.current = null
+        cleanupClipTrimSession(trimSession, true)
       }
       if (rulerBlurHandlerRef.current) {
         window.removeEventListener('blur', rulerBlurHandlerRef.current)
@@ -888,7 +974,7 @@ export function TimelineGrid({
     session.element.style.transform = `translate3d(${dxPx}px, -4px, 0) scale(1.02)`
     session.element.dataset.snapKind = result.snappedKind
     updateSnapFeedback(result.snappedKind, result.guideTick)
-    updateDragTooltip(session, result.tick, result.snappedKind)
+    updateDragTooltip(session.tooltipY, result.tick, result.snappedKind)
 
     const nextSnapKey =
       result.snappedKind === 'none'
@@ -913,6 +999,10 @@ export function TimelineGrid({
       isEditingAuto ||
       event.button !== 0
     ) {
+      return
+    }
+    const targetEl = event.target instanceof HTMLElement ? event.target : null
+    if (targetEl?.closest('[data-trim-edge]')) {
       return
     }
     event.stopPropagation()
@@ -1005,7 +1095,7 @@ export function TimelineGrid({
         }
         session.element.dataset.dragging = 'true'
         session.element.style.transform = 'translate3d(0px, -4px, 0) scale(1.02)'
-        updateDragTooltip(session, session.origStartTick, 'none')
+        updateDragTooltip(session.tooltipY, session.origStartTick, 'none')
         triggerHaptic(14)
       }, TOUCH_LONG_PRESS_MS)
     }
@@ -1070,6 +1160,188 @@ export function TimelineGrid({
         moveClip(project.id, trackId, clipId, finalTick)
       }
       selectClip(trackId, clipId)
+    }
+  }
+
+  const handleClipTrimPointerDown = (
+    event: PointerEvent<HTMLDivElement>,
+    track: Track,
+    clip: Clip,
+    edge: ClipTrimEdge,
+    effectiveDurationTicks: number,
+    origLeftPx: number,
+    origWidthPx: number,
+    isEditingAuto: boolean,
+  ) => {
+    if (isInputLocked || isReadOnly || isEditingAuto || event.button !== 0) {
+      return
+    }
+    event.preventDefault()
+    event.stopPropagation()
+
+    if (clipDragRef.current) {
+      cleanupClipDragSession(clipDragRef.current)
+      clipDragRef.current = null
+    }
+    if (clipTrimRef.current) {
+      cleanupClipTrimSession(clipTrimRef.current, true)
+      clipTrimRef.current = null
+    }
+
+    const handleElement = event.currentTarget
+    const clipElement = handleElement.closest<HTMLDivElement>('[data-clip-id]')
+    if (!clipElement) {
+      return
+    }
+
+    const siblingClips: SiblingClipRange[] = []
+    for (const sibling of track.clips) {
+      if (sibling.id === clip.id) continue
+      const dur = getEffectiveClipDurationTicks(sibling, project.bpm)
+      siblingClips.push({
+        startTick: sibling.startTick,
+        endTick: sibling.startTick + dur,
+      })
+    }
+
+    const bounds = computeClipTrimBounds(clip, edge, project.bpm)
+    const origEndTick = clip.startTick + effectiveDurationTicks
+    const origEdgeTick = edge === 'left' ? clip.startTick : origEndTick
+    const laneEl = clipElement.parentElement
+    const overlayTop = playheadOverlayRef.current?.offsetTop ?? 0
+    const laneTop = laneEl ? laneEl.offsetTop - overlayTop : 0
+    const tooltipY = laneTop >= 28 ? laneTop - 26 : laneTop + 4
+
+    const session: ClipTrimSession = {
+      pointerId: event.pointerId,
+      edge,
+      trackId: track.id,
+      clipId: clip.id,
+      element: clipElement,
+      handleElement,
+      startClientX: event.clientX,
+      origStartTick: clip.startTick,
+      origEndTick,
+      origEdgeTick,
+      origLeftPx,
+      origWidthPx,
+      minTick: bounds.minTick,
+      maxTick: bounds.maxTick,
+      tooltipY,
+      siblingClips,
+      windowBlurHandler: null,
+      hasMoved: false,
+      lastEdgeTick: origEdgeTick,
+      lastSnapKey: 'none',
+    }
+
+    try {
+      handleElement.setPointerCapture(event.pointerId)
+    } catch {
+      // ignore if pointer capture unavailable
+    }
+
+    const onWindowBlur = () => {
+      if (clipTrimRef.current !== session) {
+        return
+      }
+      clipTrimRef.current = null
+      try {
+        if (session.handleElement.hasPointerCapture(session.pointerId)) {
+          session.handleElement.releasePointerCapture(session.pointerId)
+        }
+      } catch {
+        // ignore
+      }
+      cleanupClipTrimSession(session, true)
+    }
+    session.windowBlurHandler = onWindowBlur
+    window.addEventListener('blur', onWindowBlur)
+
+    clipElement.dataset.trimming = edge
+    updateDragTooltip(tooltipY, origEdgeTick, 'none')
+    clipTrimRef.current = session
+    selectClip(track.id, clip.id)
+  }
+
+  const handleClipTrimPointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    const session = clipTrimRef.current
+    if (!session || session.pointerId !== event.pointerId) {
+      return
+    }
+    event.preventDefault()
+    event.stopPropagation()
+
+    const rawDxPx = event.clientX - session.startClientX
+    if (!session.hasMoved && Math.abs(rawDxPx) >= 1) {
+      session.hasMoved = true
+    }
+    const deltaTicks = Math.round((rawDxPx / ui.pxPerBeat) * PPQ)
+    const rawEdgeTick = session.origEdgeTick + deltaTicks
+
+    const result = computeMagneticTrimTick({
+      rawEdgeTick,
+      minTick: session.minTick,
+      maxTick: session.maxTick,
+      pxPerBeat: ui.pxPerBeat,
+      playheadTick: transport.getCurrentTick(),
+      siblingClips: session.siblingClips,
+      timeSignature: project.timeSignature,
+      magneticEnabled: !event.shiftKey,
+    })
+
+    session.lastEdgeTick = result.tick
+    if (session.edge === 'right') {
+      const nextWidthPx = Math.max(
+        18,
+        ticksToPx(result.tick - session.origStartTick, ui.pxPerBeat),
+      )
+      session.element.style.width = `${nextWidthPx}px`
+    } else {
+      const nextLeftPx = ticksToPx(result.tick, ui.pxPerBeat)
+      const nextWidthPx = Math.max(
+        18,
+        ticksToPx(session.origEndTick - result.tick, ui.pxPerBeat),
+      )
+      session.element.style.left = `${nextLeftPx}px`
+      session.element.style.width = `${nextWidthPx}px`
+    }
+
+    session.element.dataset.snapKind = result.snappedKind
+    updateSnapFeedback(result.snappedKind, result.guideTick)
+    updateDragTooltip(session.tooltipY, result.tick, result.snappedKind)
+
+    const nextSnapKey =
+      result.snappedKind === 'none'
+        ? 'none'
+        : `${result.snappedKind}:${String(result.guideTick)}`
+    if (nextSnapKey !== 'none' && nextSnapKey !== session.lastSnapKey) {
+      triggerHaptic(8)
+    }
+    session.lastSnapKey = nextSnapKey
+  }
+
+  const finishClipTrim = (event: PointerEvent<HTMLDivElement>, commit: boolean) => {
+    const session = clipTrimRef.current
+    if (!session || session.pointerId !== event.pointerId) {
+      return
+    }
+    event.stopPropagation()
+    clipTrimRef.current = null
+    try {
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId)
+      }
+    } catch {
+      // ignore
+    }
+
+    const shouldCommit = commit && session.hasMoved && session.lastEdgeTick !== session.origEdgeTick
+    cleanupClipTrimSession(session, !shouldCommit)
+    suppressClipClickRef.current = true
+
+    if (shouldCommit) {
+      trimClip(project.id, session.trackId, session.clipId, session.edge, session.lastEdgeTick)
     }
   }
 
@@ -1665,6 +1937,58 @@ export function TimelineGrid({
                           </span>
                         )}
                       </div>
+                      {!isReadOnly && !isInputLocked && !isEditingAuto && (
+                        <>
+                          <div
+                            className={`${styles.clipTrimHandle} ${styles.clipTrimHandleLeft}`}
+                            data-trim-edge="left"
+                            data-testid={`clip-trim-left-${clip.id}`}
+                            title="左端をドラッグしてトリム / 再伸長（Shiftで吸着OFF）"
+                            aria-hidden="true"
+                            onPointerDown={(event) =>
+                              handleClipTrimPointerDown(
+                                event,
+                                track,
+                                clip,
+                                'left',
+                                effectiveDurationTicks,
+                                leftPx,
+                                widthPx,
+                                isEditingAuto,
+                              )
+                            }
+                            onPointerMove={handleClipTrimPointerMove}
+                            onPointerUp={(event) => finishClipTrim(event, true)}
+                            onPointerCancel={(event) => finishClipTrim(event, false)}
+                            onLostPointerCapture={(event) => finishClipTrim(event, false)}
+                            onClick={(event) => event.stopPropagation()}
+                          />
+                          <div
+                            className={`${styles.clipTrimHandle} ${styles.clipTrimHandleRight}`}
+                            data-trim-edge="right"
+                            data-testid={`clip-trim-right-${clip.id}`}
+                            title="右端をドラッグしてトリム / 再伸長（Shiftで吸着OFF）"
+                            aria-hidden="true"
+                            onPointerDown={(event) =>
+                              handleClipTrimPointerDown(
+                                event,
+                                track,
+                                clip,
+                                'right',
+                                effectiveDurationTicks,
+                                leftPx,
+                                widthPx,
+                                isEditingAuto,
+                              )
+                            }
+                            onPointerMove={handleClipTrimPointerMove}
+                            onPointerUp={(event) => finishClipTrim(event, true)}
+                            onPointerCancel={(event) => finishClipTrim(event, false)}
+                            onLostPointerCapture={(event) => finishClipTrim(event, false)}
+                            onClick={(event) => event.stopPropagation()}
+                          />
+                        </>
+                      )}
                       <div className={styles.clipBody}>
                         <ClipVisual
                           clip={clip}

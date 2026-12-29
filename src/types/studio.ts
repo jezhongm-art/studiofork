@@ -56,6 +56,7 @@ export interface Clip {
   readonly assetId: string | null
   readonly pattern?: StepPattern // kind === 'pattern' 時のみ使用
   readonly notes?: readonly MidiNote[] // kind === 'midi' 用の最小ノート列 (M1)
+  readonly trimStartTicks?: Tick // MIDI クリップ左端非破壊トリム量 (非負整数 tick、既定 0)
   readonly durationSec?: number // マイク録音の実秒数 (playbackRate = 1.0 正本)
   readonly sourceOffsetSec?: number // Audio クリップの元音声内開始オフセット秒 (非破壊分割用、既定 0)
   readonly sourceTotalDurationSec?: number // 元音声の総秒数 (波形切り出し比率算出用)

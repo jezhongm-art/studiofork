@@ -147,7 +147,13 @@ export function upsertMidiNoteInClip(
     : currentNotes.map((item, idx) => (idx === existingIndex ? normalized : item))
   nextNotes.sort(compareMidiNotes)
 
-  const requiredDuration = safeStart + safeDur
+  const trimStart =
+    typeof clip.trimStartTicks === 'number' &&
+    Number.isFinite(clip.trimStartTicks) &&
+    clip.trimStartTicks > 0
+      ? Math.floor(clip.trimStartTicks)
+      : 0
+  const requiredDuration = Math.max(MIN_CLIP_TICKS, safeStart - trimStart + safeDur)
   const nextDurationTicks = Math.min(
     MAX_PROJECT_TICKS - clip.startTick,
     Math.max(clip.durationTicks, requiredDuration),

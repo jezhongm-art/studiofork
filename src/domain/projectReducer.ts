@@ -18,7 +18,14 @@ import {
 } from './automation.ts'
 import { sanitizeBandId } from './band.ts'
 import { sanitizeFolderName, sanitizeProjectTitle } from './bandFolder.ts'
-import { moveClipToTick, normalizeClipFades, splitClipAtTick } from './clipEdit.ts'
+import {
+  moveClipToTick,
+  normalizeClipFades,
+  nudgeAudioClipTimingMs,
+  splitClipAtTick,
+  trimClipEdge,
+  type ClipTrimEdge,
+} from './clipEdit.ts'
 import { cloneTrack, formatDuplicateTrackName } from './fork.ts'
 import { mergeTrackFxPatch, type TrackFxPatch } from './fx.ts'
 import {
@@ -201,6 +208,23 @@ export type ProjectAction =
       readonly trackId: string
       readonly clipId: string
       readonly nextStartTick: Tick
+      readonly now: number
+    }
+  | {
+      readonly type: 'TRIM_CLIP'
+      readonly projectId: string
+      readonly trackId: string
+      readonly clipId: string
+      readonly edge: ClipTrimEdge
+      readonly nextEdgeTick: Tick
+      readonly now: number
+    }
+  | {
+      readonly type: 'NUDGE_AUDIO_CLIP_TIMING'
+      readonly projectId: string
+      readonly trackId: string
+      readonly clipId: string
+      readonly deltaMs: number
       readonly now: number
     }
   | {
@@ -783,6 +807,65 @@ export function projectReducer(
               trackChanged = true
             }
             return moved
+          })
+          if (!trackChanged) {
+            return track
+          }
+          changed = true
+          return { ...track, clips }
+        })
+        return changed ? { ...project, tracks } : project
+      })
+
+    case 'TRIM_CLIP':
+      return updateProject(state, action.projectId, action.now, (project) => {
+        let changed = false
+        const tracks = project.tracks.map((track) => {
+          if (track.id !== action.trackId) {
+            return track
+          }
+          let trackChanged = false
+          const clips = track.clips.map((clip) => {
+            if (clip.id !== action.clipId) {
+              return clip
+            }
+            const trimmed = trimClipEdge(clip, action.edge, action.nextEdgeTick, project.bpm)
+            if (trimmed !== clip) {
+              trackChanged = true
+            }
+            return trimmed
+          })
+          if (!trackChanged) {
+            return track
+          }
+          changed = true
+          return { ...track, clips }
+        })
+        return changed ? { ...project, tracks } : project
+      })
+
+    case 'NUDGE_AUDIO_CLIP_TIMING':
+      return updateProject(state, action.projectId, action.now, (project) => {
+        let changed = false
+        const tracks = project.tracks.map((track) => {
+          if (track.id !== action.trackId) {
+            return track
+          }
+          let trackChanged = false
+          const clips = track.clips.map((clip) => {
+            if (clip.id !== action.clipId || clip.kind !== 'audio') {
+              return clip
+            }
+            const { clip: nudged, appliedDeltaMs } = nudgeAudioClipTimingMs(
+              clip,
+              action.deltaMs,
+              project.bpm,
+            )
+            if (appliedDeltaMs !== 0 && nudged !== clip) {
+              trackChanged = true
+              return nudged
+            }
+            return clip
           })
           if (!trackChanged) {
             return track

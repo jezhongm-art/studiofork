@@ -234,8 +234,18 @@ export function collectScheduledEvents(
         }
 
         if (clip.kind === 'midi' && clip.notes) {
+          const trimStart =
+            typeof clip.trimStartTicks === 'number' &&
+            Number.isFinite(clip.trimStartTicks) &&
+            clip.trimStartTicks > 0
+              ? Math.floor(clip.trimStartTicks)
+              : 0
           for (const note of clip.notes) {
-            const noteTick = clipStart + note.startTick
+            const relStart = note.startTick - trimStart
+            if (relStart < 0 || relStart >= clipDuration) {
+              continue
+            }
+            const noteTick = clipStart + relStart
             if (noteTick < segStart || noteTick >= segEnd || noteTick >= clipEnd) {
               continue
             }

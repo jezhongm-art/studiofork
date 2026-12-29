@@ -15,7 +15,12 @@ import {
   type WebMidiAdapter,
 } from '../audio/webMidiAdapter.ts'
 import { isTrackAudible } from '../domain/audible.ts'
-import { cloneClipForPaste, moveClipToTick } from '../domain/clipEdit.ts'
+import {
+  cloneClipForPaste,
+  moveClipToTick,
+  nudgeAudioClipTimingMs,
+  type ClipTrimEdge,
+} from '../domain/clipEdit.ts'
 import {
   countProjectMidiNotes,
   createMidiRecordingSession,
@@ -78,6 +83,8 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
     deleteClip,
     splitClip,
     moveClip,
+    trimClip: trimClipInProject,
+    nudgeAudioClipTiming,
     pasteClip,
     deleteMidiNote,
     deleteAutomationPoint,
@@ -1004,11 +1011,14 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
     transport.stop()
   }, [transport, cancelCountIn, finalizeRecording])
 
+  const [rewindScrollSeq, setRewindScrollSeq] = useState(0)
+
   const rewind = useCallback(() => {
     if (transport.getSnapshot().isInputLocked) {
       return
     }
     transport.seek(0)
+    setRewindScrollSeq((prev) => prev + 1)
   }, [transport])
 
   const toggleRecord = useCallback(() => {
@@ -1545,6 +1555,44 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
     [resolvedUi.selectedClipId, transport, moveClip],
   )
 
+  const trimClip = useCallback(
+    (
+      projectId: string,
+      trackId: string,
+      clipId: string,
+      edge: ClipTrimEdge,
+      nextEdgeTick: Tick,
+    ) => {
+      if (isReadOnlyRef.current || transport.getSnapshot().isInputLocked) {
+        return
+      }
+      trimClipInProject(projectId, trackId, clipId, edge, nextEdgeTick)
+    },
+    [transport, trimClipInProject],
+  )
+
+  const nudgeSelectedAudioClipTimingMs = useCallback(
+    (deltaMs: number): number => {
+      const targetClipId = resolvedUi.selectedClipId
+      if (!targetClipId || isReadOnlyRef.current || transport.getSnapshot().isInputLocked) {
+        return 0
+      }
+      const currentProject = projectRef.current
+      for (const track of currentProject.tracks) {
+        const clip = track.clips.find((c) => c.id === targetClipId && c.kind === 'audio')
+        if (clip) {
+          const { appliedDeltaMs } = nudgeAudioClipTimingMs(clip, deltaMs, currentProject.bpm)
+          if (appliedDeltaMs !== 0) {
+            nudgeAudioClipTiming(currentProject.id, track.id, clip.id, deltaMs)
+          }
+          return appliedDeltaMs
+        }
+      }
+      return 0
+    },
+    [resolvedUi.selectedClipId, transport, nudgeAudioClipTiming],
+  )
+
   const moveSelectedClipToPlayhead = useCallback((): boolean => {
     const targetClipId = resolvedUi.selectedClipId
     if (!targetClipId || isReadOnlyRef.current || transport.getSnapshot().isInputLocked) {
@@ -1775,6 +1823,7 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       togglePlay,
       stop,
       rewind,
+      rewindScrollSeq,
       toggleRecord,
       toggleMetronome,
       toggleCountIn,
@@ -1831,6 +1880,8 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       pasteCopiedClip,
       splitSelectedClipAtPlayhead,
       nudgeSelectedClip,
+      trimClip,
+      nudgeSelectedAudioClipTimingMs,
       moveSelectedClipToPlayhead,
       setPxPerBeat,
       toggleDock,
@@ -1856,6 +1907,7 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       togglePlay,
       stop,
       rewind,
+      rewindScrollSeq,
       toggleRecord,
       toggleMetronome,
       toggleCountIn,
@@ -1912,6 +1964,8 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       pasteCopiedClip,
       splitSelectedClipAtPlayhead,
       nudgeSelectedClip,
+      trimClip,
+      nudgeSelectedAudioClipTimingMs,
       moveSelectedClipToPlayhead,
       setPxPerBeat,
       toggleDock,

@@ -99,9 +99,20 @@ function collectMidiTrackEvents(track: Track, channel: number, bpm: number): Raw
       continue
     }
     const clipStart = clip.startTick
-    const clipEnd = clipStart + getEffectiveClipDurationTicks(clip, bpm)
+    const clipDuration = getEffectiveClipDurationTicks(clip, bpm)
+    const clipEnd = clipStart + clipDuration
+    const trimStart =
+      typeof clip.trimStartTicks === 'number' &&
+      Number.isFinite(clip.trimStartTicks) &&
+      clip.trimStartTicks > 0
+        ? Math.floor(clip.trimStartTicks)
+        : 0
     for (const note of clip.notes) {
-      const noteStart = clipStart + note.startTick
+      const relStart = note.startTick - trimStart
+      if (relStart < 0 || relStart >= clipDuration) {
+        continue
+      }
+      const noteStart = clipStart + relStart
       if (noteStart >= clipEnd) {
         continue
       }

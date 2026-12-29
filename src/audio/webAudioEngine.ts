@@ -2225,13 +2225,66 @@ export function createWebAudioEngine({
     },
   }
 
+  function hasProjectClipTimingChanged(prev: Project, next: Project): boolean {
+    if (prev === next || prev.tracks === next.tracks) {
+      return false
+    }
+    if (prev.tracks.length !== next.tracks.length) {
+      return true
+    }
+    for (let i = 0; i < prev.tracks.length; i++) {
+      const prevTrack = prev.tracks[i]
+      const nextTrack = next.tracks[i]
+      if (prevTrack === nextTrack) {
+        continue
+      }
+      if (prevTrack.id !== nextTrack.id || prevTrack.clips.length !== nextTrack.clips.length) {
+        return true
+      }
+      for (let j = 0; j < prevTrack.clips.length; j++) {
+        const a = prevTrack.clips[j]
+        const b = nextTrack.clips[j]
+        if (a === b) {
+          continue
+        }
+        if (
+          a.id !== b.id ||
+          a.startTick !== b.startTick ||
+          a.durationTicks !== b.durationTicks ||
+          a.durationSec !== b.durationSec ||
+          a.sourceOffsetSec !== b.sourceOffsetSec ||
+          a.trimStartTicks !== b.trimStartTicks ||
+          a.fadeInSec !== b.fadeInSec ||
+          a.fadeOutSec !== b.fadeOutSec
+        ) {
+          return true
+        }
+      }
+    }
+    return false
+  }
+
   const audioEngine: AudioEnginePort = {
     syncProject(nextProject: Project): void {
+      const prevProject = project
       project = nextProject
       if (ctx) {
         applyTrackBusParams(ctx, nextProject)
         syncMasterChain(ctx, nextProject.mastering)
         preloadAudioAssets(nextProject)
+        if (
+          isPlayingState() &&
+          !isRecording &&
+          hasProjectClipTimingChanged(prevProject, nextProject)
+        ) {
+          const liveTick = computeAudioLiveTick(ctx.currentTime).tick
+          anchorTick = liveTick
+          anchorAudioSec = ctx.currentTime
+          lastSchedulerAudioSec = ctx.currentTime
+          scheduledOffsetTicks = 0
+          cancelActiveSources()
+          runSchedulerTick()
+        }
       }
     },
 

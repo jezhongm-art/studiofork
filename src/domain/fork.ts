@@ -69,6 +69,9 @@ function cloneClip(clip: Clip, idFactory: () => string): Clip {
     assetId: clip.assetId,
     ...(clip.pattern ? { pattern: clonePattern(clip.pattern) } : {}),
     ...(clip.notes ? { notes: cloneNotes(clip.notes, idFactory) } : {}),
+    ...(clip.trimStartTicks !== undefined && clip.trimStartTicks > 0
+      ? { trimStartTicks: clip.trimStartTicks }
+      : {}),
     ...(clip.durationSec !== undefined ? { durationSec: clip.durationSec } : {}),
     ...(clip.sourceOffsetSec !== undefined ? { sourceOffsetSec: clip.sourceOffsetSec } : {}),
     ...(clip.sourceTotalDurationSec !== undefined

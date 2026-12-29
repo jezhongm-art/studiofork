@@ -1,4 +1,5 @@
 import { createContext, useContext } from 'react'
+import type { ClipTrimEdge } from '../domain/clipEdit.ts'
 import type { TrackFxPatch } from '../domain/fx.ts'
 import type {
   AutomationLaneKind,
@@ -113,6 +114,19 @@ export interface ProjectsContextValue {
     trackId: string,
     clipId: string,
     nextStartTick: Tick,
+  ) => void
+  readonly trimClip: (
+    projectId: string,
+    trackId: string,
+    clipId: string,
+    edge: ClipTrimEdge,
+    nextEdgeTick: Tick,
+  ) => void
+  readonly nudgeAudioClipTiming: (
+    projectId: string,
+    trackId: string,
+    clipId: string,
+    deltaMs: number,
   ) => void
   readonly pasteClip: (projectId: string, trackId: string, clip: Clip) => void
   readonly createPatternClip: (projectId: string, trackId: string, clip: Clip) => void

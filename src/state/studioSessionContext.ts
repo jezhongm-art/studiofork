@@ -1,4 +1,5 @@
 import { createContext, useContext } from 'react'
+import type { ClipTrimEdge } from '../domain/clipEdit.ts'
 import type {
   ActiveModal,
   AssetPeaksResult,
@@ -45,6 +46,7 @@ export interface StudioSessionContextValue {
   readonly togglePlay: () => void
   readonly stop: () => void
   readonly rewind: () => void
+  readonly rewindScrollSeq: number
   readonly toggleRecord: () => void
   readonly toggleMetronome: () => void
   readonly toggleCountIn: () => void
@@ -108,6 +110,14 @@ export interface StudioSessionContextValue {
   readonly pasteCopiedClip: () => boolean
   readonly splitSelectedClipAtPlayhead: () => boolean
   readonly nudgeSelectedClip: (deltaTicks: number) => boolean
+  readonly trimClip: (
+    projectId: string,
+    trackId: string,
+    clipId: string,
+    edge: ClipTrimEdge,
+    nextEdgeTick: Tick,
+  ) => void
+  readonly nudgeSelectedAudioClipTimingMs: (deltaMs: number) => number
   readonly moveSelectedClipToPlayhead: () => boolean
   readonly setPxPerBeat: (pxPerBeat: number) => void
   readonly toggleDock: (tab?: DockTab) => void

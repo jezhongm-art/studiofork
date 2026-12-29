@@ -227,8 +227,18 @@ export function PianoRollPanel() {
   }
 
   const notes = activeClip.notes ?? []
+  const trimStartTicks =
+    typeof activeClip.trimStartTicks === 'number' &&
+    Number.isFinite(activeClip.trimStartTicks) &&
+    activeClip.trimStartTicks > 0
+      ? Math.floor(activeClip.trimStartTicks)
+      : 0
+  const visibleNotes = notes.filter((note) => {
+    const relStart = note.startTick - trimStartTicks
+    return relStart >= 0 && relStart < activeClip.durationTicks
+  })
   const selectedNote =
-    (ui.selectedNoteId ? notes.find((n) => n.id === ui.selectedNoteId) : null) ?? null
+    (ui.selectedNoteId ? visibleNotes.find((n) => n.id === ui.selectedNoteId) : null) ?? null
 
   const setBaseOctave = (next: number) => {
     const clamped = Math.min(MAX_BASE_OCTAVE, Math.max(MIN_BASE_OCTAVE, next))
@@ -237,9 +247,9 @@ export function PianoRollPanel() {
 
   const handleCellClick = (pitch: number, stepIndex: number) => {
     if (!canEdit) return
-    const startTick = stepIndex * TICKS_PER_SIXTEENTH
+    const startTick = trimStartTicks + stepIndex * TICKS_PER_SIXTEENTH
     // If clicking an existing note cell, select it instead of stacking duplicates
-    const existing = notes.find(
+    const existing = visibleNotes.find(
       (n) =>
         n.pitch === pitch &&
         startTick >= n.startTick &&
@@ -452,7 +462,7 @@ export function PianoRollPanel() {
           {pitches.map((pitch) => {
             const isBlack = BLACK_PITCH_CLASSES.has(pitch % 12)
             const isC = pitch % 12 === 0
-            const rowNotes = notes.filter((note) => note.pitch === pitch)
+            const rowNotes = visibleNotes.filter((note) => note.pitch === pitch)
             return (
               <div
                 key={pitch}
@@ -483,7 +493,8 @@ export function PianoRollPanel() {
                 >
                   {rowNotes.map((note, idx) => {
                     const noteId = note.id ?? `note-${pitch}-${idx}`
-                    const leftPct = (note.startTick / (totalSteps * TICKS_PER_SIXTEENTH)) * 100
+                    const relStart = note.startTick - trimStartTicks
+                    const leftPct = (relStart / (totalSteps * TICKS_PER_SIXTEENTH)) * 100
                     const widthPct = Math.max(
                       100 / totalSteps,
                       (note.durationTicks / (totalSteps * TICKS_PER_SIXTEENTH)) * 100,

@@ -41,9 +41,14 @@ import { RightDrawer } from '../components/studio/RightDrawer.tsx'
 import { TimelineGrid } from '../components/studio/TimelineGrid.tsx'
 import { TransportBar } from '../components/studio/TransportBar.tsx'
 import {
+  MAX_MANUAL_LATENCY_OFFSET_MS,
+  MIN_MANUAL_LATENCY_OFFSET_MS,
+} from '../audio/wavCodec.ts'
+import {
   buildTracksFromBlueprint,
   createProjectFromBlueprint,
 } from '../domain/aiSongstarter.ts'
+import { computeManualLatencyOffsetFromClipNudge } from '../domain/clipEdit.ts'
 import { COLLAB_POLL_INTERVAL_MS, shouldPollCollabProject } from '../domain/collab.ts'
 import { getTicksPerBeat } from '../domain/timebase.ts'
 import { useAuthSync } from '../state/authSyncContext.ts'
@@ -110,7 +115,10 @@ function StudioWorkspace() {
     pasteCopiedClip,
     splitSelectedClipAtPlayhead,
     nudgeSelectedClip,
+    nudgeSelectedAudioClipTimingMs,
     moveSelectedClipToPlayhead,
+    manualLatencyOffsetMs,
+    setManualLatencyOffsetMs,
     setActiveDrawerTab,
     setMobileOverlay,
     openModal,
@@ -268,6 +276,49 @@ function StudioWorkspace() {
     readonly value: string
   } | null>(null)
   const clipRenameCancelledRef = useRef(false)
+  const [timingNudgeState, setTimingNudgeState] = useState<{
+    readonly clipId: string
+    readonly deltaMs: number
+  } | null>(null)
+
+  const accumulatedTimingDeltaMs =
+    selectedClipEntry &&
+    selectedClipEntry.clip.kind === 'audio' &&
+    timingNudgeState?.clipId === selectedClipEntry.clip.id
+      ? timingNudgeState.deltaMs
+      : 0
+
+  const handleAudioTimingNudge = (deltaMs: number) => {
+    if (!selectedClipEntry || selectedClipEntry.clip.kind !== 'audio') {
+      return
+    }
+    const applied = nudgeSelectedAudioClipTimingMs(deltaMs)
+    if (applied === 0) {
+      return
+    }
+    const clipId = selectedClipEntry.clip.id
+    setTimingNudgeState((prev) => {
+      const base = prev && prev.clipId === clipId ? prev.deltaMs : 0
+      const next = Math.round((base + applied) * 10) / 10
+      return { clipId, deltaMs: next }
+    })
+  }
+
+  const handleSaveAudioTimingAsDeviceCalibration = () => {
+    if (accumulatedTimingDeltaMs === 0) {
+      return
+    }
+    const nextOffsetMs = computeManualLatencyOffsetFromClipNudge(
+      manualLatencyOffsetMs,
+      accumulatedTimingDeltaMs,
+      MIN_MANUAL_LATENCY_OFFSET_MS,
+      MAX_MANUAL_LATENCY_OFFSET_MS,
+    )
+    setManualLatencyOffsetMs(nextOffsetMs)
+    setTimingNudgeState(null)
+    const sign = nextOffsetMs > 0 ? `+${nextOffsetMs}` : String(nextOffsetMs)
+    setNotice(`この端末の録音補正値を ${sign}ms に保存しました。`)
+  }
 
   const canEditClips = !isReadOnly && !isInputLocked
   const canDeleteSelectedClip = selectedClipEntry !== null && canEditClips
@@ -937,6 +988,73 @@ function StudioWorkspace() {
                         ))}
                       </select>
                     </label>
+                  </div>
+                )}
+                {selectedClipEntry.clip.kind === 'audio' && (
+                  <div
+                    className={styles.clipTimingGroup}
+                    role="group"
+                    aria-label="Audio クリップタイミング微調整"
+                    data-testid="clip-timing-nudge-group"
+                  >
+                    <div className={styles.clipTimingBtns}>
+                      <button
+                        type="button"
+                        className={styles.clipTimingBtn}
+                        onClick={() => handleAudioTimingNudge(-10)}
+                        title="発音を 10ms 早める（ループ再生中も即時反映）"
+                        data-testid="clip-timing-nudge--10"
+                      >
+                        ◀ -10ms
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.clipTimingBtn}
+                        onClick={() => handleAudioTimingNudge(-5)}
+                        title="発音を 5ms 早める（ループ再生中も即時反映）"
+                        data-testid="clip-timing-nudge--5"
+                      >
+                        ◀ -5ms
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.clipTimingBtn}
+                        onClick={() => handleAudioTimingNudge(5)}
+                        title="発音を 5ms 遅らせる（ループ再生中も即時反映）"
+                        data-testid="clip-timing-nudge-5"
+                      >
+                        +5ms ▶
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.clipTimingBtn}
+                        onClick={() => handleAudioTimingNudge(10)}
+                        title="発音を 10ms 遅らせる（ループ再生中も即時反映）"
+                        data-testid="clip-timing-nudge-10"
+                      >
+                        +10ms ▶
+                      </button>
+                    </div>
+                    <span
+                      className={`${styles.clipTimingReadout} tabular-nums`}
+                      data-testid="clip-timing-accumulated"
+                    >
+                      タイミング調整:{' '}
+                      {accumulatedTimingDeltaMs > 0
+                        ? `+${Math.round(accumulatedTimingDeltaMs)}`
+                        : Math.round(accumulatedTimingDeltaMs)}
+                      ms
+                    </span>
+                    <button
+                      type="button"
+                      className={styles.clipTimingSaveBtn}
+                      disabled={accumulatedTimingDeltaMs === 0}
+                      onClick={handleSaveAudioTimingAsDeviceCalibration}
+                      title="この微調整量を現在の端末録音補正値（manualLatencyOffsetMs）へ加算して保存"
+                      data-testid="clip-timing-save-calibration-btn"
+                    >
+                      この端末の録音補正値として保存
+                    </button>
                   </div>
                 )}
               </>

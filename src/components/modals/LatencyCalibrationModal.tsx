@@ -14,7 +14,21 @@ import {
   MAX_MANUAL_LATENCY_OFFSET_MS,
   MIN_MANUAL_LATENCY_OFFSET_MS,
 } from '../../audio/wavCodec.ts'
-import { computeTapCalibrationOffsetMs } from '../../storage/audioCalibrationStore.ts'
+import {
+  computeNoiseFloorFromSamples,
+  computeOnsetThreshold,
+  computeTapCalibrationOffsetMs,
+  detectOnsetDeltasFromPeaks,
+  ONSET_CALIBRATION_BEAT_MS,
+  ONSET_CALIBRATION_BEATS,
+  ONSET_CALIBRATION_COUNT_IN_BEATS,
+  ONSET_NOISE_FLOOR_WINDOW_MS,
+  ONSET_REFRACTORY_MS,
+  ONSET_SEARCH_POST_MS,
+  ONSET_SEARCH_PRE_MS,
+  type InputPeakSample,
+  type OnsetCalibrationResult,
+} from '../../storage/audioCalibrationStore.ts'
 import { useStudioSession } from '../../state/studioSessionContext.ts'
 import type { AudioLatencyBreakdown, InputChannelMode } from '../../types/studio.ts'
 import { ModalFrame } from './ModalFrame.tsx'
@@ -39,6 +53,18 @@ interface InputTestInfo {
 
 const CALIBRATION_BEATS = 4
 const CALIBRATION_BEAT_MS = 500 // 120 BPM
+const MANUAL_LATENCY_NUDGE_STEPS: readonly {
+  readonly deltaMs: number
+  readonly label: string
+}[] = [
+  { deltaMs: -10, label: '◀ -10ms' },
+  { deltaMs: -5, label: '◀ -5ms' },
+  { deltaMs: 5, label: '+5ms ▶' },
+  { deltaMs: 10, label: '+10ms ▶' },
+]
+
+type CalibrationTestMode = 'tap' | 'onset'
+type OnsetTestPhase = 'idle' | 'measuringNoise' | 'countIn' | 'listening' | 'done'
 
 const INPUT_CHANNEL_OPTIONS: readonly {
   readonly mode: InputChannelMode
@@ -140,14 +166,31 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
   const [currentBeat, setCurrentBeat] = useState<number>(0)
   const [tapDeltas, setTapDeltas] = useState<number[]>([])
   const [recommendedMs, setRecommendedMs] = useState<number | null>(null)
+  const [calibrationMode, setCalibrationMode] = useState<CalibrationTestMode>('tap')
+  const [onsetPhase, setOnsetPhase] = useState<OnsetTestPhase>('idle')
+  const [onsetCountInBeat, setOnsetCountInBeat] = useState<number>(0)
+  const [onsetCurrentBeat, setOnsetCurrentBeat] = useState<number>(0)
+  const [onsetBeatDeltas, setOnsetBeatDeltas] = useState<readonly (number | null)[]>(() =>
+    Array.from({ length: ONSET_CALIBRATION_BEATS }, () => null),
+  )
+  const [onsetResult, setOnsetResult] = useState<OnsetCalibrationResult | null>(null)
+  const [onsetError, setOnsetError] = useState<string | null>(null)
   const [inputTestActive, setInputTestActive] = useState(false)
   const [prevOpen, setPrevOpen] = useState(open)
   if (open !== prevOpen) {
     setPrevOpen(open)
     if (open) {
       setLatencyBreakdown(getAudioLatencyBreakdown())
-    } else if (inputTestActive) {
-      setInputTestActive(false)
+    } else {
+      if (inputTestActive) {
+        setInputTestActive(false)
+      }
+      if (testRunning) {
+        setTestRunning(false)
+      }
+      if (onsetPhase !== 'idle' && onsetPhase !== 'done') {
+        setOnsetPhase('idle')
+      }
     }
   }
   const [inputTestInfo, setInputTestInfo] = useState<InputTestInfo | null>(null)
@@ -168,6 +211,14 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
   const inputTestRafRef = useRef<number | null>(null)
   const inputTestIntervalRef = useRef<number | null>(null)
   const inputTestNativeActiveRef = useRef(false)
+  const onsetGenRef = useRef(0)
+  const onsetTimersRef = useRef<number[]>([])
+  const onsetRafRef = useRef<number | null>(null)
+  const onsetIntervalRef = useRef<number | null>(null)
+  const onsetStreamRef = useRef<MediaStream | null>(null)
+  const onsetOwnsStreamRef = useRef(false)
+  const onsetCtxRef = useRef<AudioContext | null>(null)
+  const onsetNativeActiveRef = useRef(false)
   const meterFillRefs = useRef<(HTMLDivElement | null)[]>([])
   const meterDbRefs = useRef<(HTMLSpanElement | null)[]>([])
   const mixWarnRef = useRef<HTMLParagraphElement | null>(null)
@@ -223,13 +274,60 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
     setInputTestActive(false)
   }, [releaseInputTestResources])
 
+  const releaseOnsetTestResources = useCallback(() => {
+    onsetGenRef.current += 1
+    for (const id of onsetTimersRef.current) {
+      window.clearTimeout(id)
+    }
+    onsetTimersRef.current = []
+    if (onsetRafRef.current !== null) {
+      window.cancelAnimationFrame(onsetRafRef.current)
+      onsetRafRef.current = null
+    }
+    if (onsetIntervalRef.current !== null) {
+      window.clearInterval(onsetIntervalRef.current)
+      onsetIntervalRef.current = null
+    }
+    if (onsetNativeActiveRef.current) {
+      onsetNativeActiveRef.current = false
+      void stopNativeMonitor('test').catch(() => {})
+    }
+    const stream = onsetStreamRef.current
+    const ownsStream = onsetOwnsStreamRef.current
+    onsetStreamRef.current = null
+    onsetOwnsStreamRef.current = false
+    if (stream && ownsStream) {
+      for (const track of stream.getTracks()) {
+        try {
+          track.stop()
+        } catch {
+          // ignore
+        }
+      }
+    }
+    const ctx = onsetCtxRef.current
+    onsetCtxRef.current = null
+    if (ctx) {
+      void ctx.close().catch(() => {})
+    }
+  }, [])
+
+  const stopOnsetTest = useCallback(() => {
+    releaseOnsetTestResources()
+    setOnsetPhase('idle')
+    setOnsetCountInBeat(0)
+    setOnsetCurrentBeat(0)
+  }, [releaseOnsetTestResources])
+
   const handleClose = useCallback(() => {
     clearTestTimers()
     stopInputTest()
+    stopOnsetTest()
     onClose()
-  }, [clearTestTimers, stopInputTest, onClose])
+  }, [clearTestTimers, stopInputTest, stopOnsetTest, onClose])
 
   const startInputTest = useCallback(async () => {
+    stopOnsetTest()
     stopInputTest()
     const myGen = inputTestGenRef.current
     setInputTestError(null)
@@ -437,7 +535,7 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
       stopInputTest()
       setInputTestError(formatMicErrorNotice(error))
     }
-  }, [inputDeviceId, inputChannelMode, getLiveSharedMonitorStream, getAudioLatencyBreakdown, stopInputTest])
+  }, [inputDeviceId, inputChannelMode, getLiveSharedMonitorStream, getAudioLatencyBreakdown, stopInputTest, stopOnsetTest])
 
   const refreshAudioDevices = useCallback(async () => {
     setDevicesLoading(true)
@@ -459,6 +557,7 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
     if (!open) {
       clearTestTimers()
       releaseInputTestResources()
+      releaseOnsetTestResources()
       return
     }
     let active = true
@@ -477,8 +576,15 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
       active = false
       clearTestTimers()
       releaseInputTestResources()
+      releaseOnsetTestResources()
     }
-  }, [open, supportsOutputDeviceSelection, clearTestTimers, releaseInputTestResources])
+  }, [
+    open,
+    supportsOutputDeviceSelection,
+    clearTestTimers,
+    releaseInputTestResources,
+    releaseOnsetTestResources,
+  ])
 
   const finishTest = useCallback(
     (deltas: number[]) => {
@@ -491,6 +597,7 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
   )
 
   const startTapTest = useCallback(() => {
+    stopOnsetTest()
     clearTestTimers()
     void resumeAudio()
     setTapDeltas([])
@@ -529,13 +636,278 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
       })
     }, endDelay)
     timersRef.current.push(endId)
-  }, [clearTestTimers, resumeAudio, playCalibrationClick, finishTest])
+  }, [stopOnsetTest, clearTestTimers, resumeAudio, playCalibrationClick, finishTest])
 
   const stopTapTest = useCallback(() => {
     clearTestTimers()
     setTestRunning(false)
     setCurrentBeat(0)
   }, [clearTestTimers])
+
+  const startOnsetTest = useCallback(async () => {
+    stopTapTest()
+    stopInputTest()
+    releaseOnsetTestResources()
+    const myGen = onsetGenRef.current
+    void resumeAudio()
+
+    setOnsetError(null)
+    setOnsetResult(null)
+    setOnsetBeatDeltas(Array.from({ length: ONSET_CALIBRATION_BEATS }, () => null))
+    setOnsetCountInBeat(0)
+    setOnsetCurrentBeat(0)
+    setOnsetPhase('measuringNoise')
+
+    const noiseSamples: InputPeakSample[] = []
+    const measureSamples: InputPeakSample[] = []
+    const scheduledClickTimes: number[] = []
+    const actualClickTimes: number[] = []
+    const liveBeatDeltas: (number | null)[] = Array.from(
+      { length: ONSET_CALIBRATION_BEATS },
+      () => null,
+    )
+    let noiseWindowEndMs = Number.POSITIVE_INFINITY
+    let noiseFloorPeak = 0
+    let activeThreshold = computeOnsetThreshold(0)
+    let prevAbove = false
+    let lastLiveOnsetMs = -Infinity
+
+    const handlePeakSample = (nowMs: number, peak: number) => {
+      if (myGen !== onsetGenRef.current) {
+        return
+      }
+      if (nowMs <= noiseWindowEndMs) {
+        noiseSamples.push({ timeMs: nowMs, peak })
+        return
+      }
+      measureSamples.push({ timeMs: nowMs, peak })
+
+      const isAbove = peak >= activeThreshold
+      if (isAbove && !prevAbove && nowMs - lastLiveOnsetMs >= ONSET_REFRACTORY_MS) {
+        for (let i = 0; i < actualClickTimes.length; i++) {
+          if (liveBeatDeltas[i] !== null) {
+            continue
+          }
+          const clickMs = actualClickTimes[i]
+          if (nowMs >= clickMs + ONSET_SEARCH_PRE_MS && nowMs <= clickMs + ONSET_SEARCH_POST_MS) {
+            const deltaMs = Math.round(nowMs - clickMs)
+            liveBeatDeltas[i] = deltaMs
+            lastLiveOnsetMs = nowMs
+            setOnsetBeatDeltas([...liveBeatDeltas])
+            break
+          }
+        }
+      }
+      prevAbove = isAbove
+    }
+
+    try {
+      if (isIosNativeAudioAvailable()) {
+        await startNativeMonitor({
+          inputDeviceId,
+          channelMode: inputChannelModeRef.current,
+          outputEnabled: false,
+          scope: 'test',
+        })
+        if (myGen !== onsetGenRef.current) {
+          void stopNativeMonitor('test').catch(() => {})
+          return
+        }
+        onsetNativeActiveRef.current = true
+        let pollInFlight = false
+        const pollNative = () => {
+          if (pollInFlight || myGen !== onsetGenRef.current) {
+            return
+          }
+          pollInFlight = true
+          void getNativeInputLevels()
+            .then((levels) => {
+              if (myGen !== onsetGenRef.current) {
+                return
+              }
+              handlePeakSample(performance.now(), levels.monoPeak)
+            })
+            .catch(() => {})
+            .finally(() => {
+              pollInFlight = false
+            })
+        }
+        pollNative()
+        onsetIntervalRef.current = window.setInterval(pollNative, 20)
+      } else {
+        const shared = getLiveSharedMonitorStream()
+        const sharedTrack = shared?.getAudioTracks().find((t) => t.readyState === 'live')
+        const sharedSettings =
+          typeof sharedTrack?.getSettings === 'function' ? sharedTrack.getSettings() : undefined
+        const sharedDeviceId = sharedSettings?.deviceId ?? ''
+        const canReuseShared =
+          shared !== null &&
+          sharedTrack !== undefined &&
+          (inputDeviceId === '' || sharedDeviceId === inputDeviceId)
+
+        let stream: MediaStream
+        let rawChannels: number
+        if (canReuseShared) {
+          stream = shared
+          onsetOwnsStreamRef.current = false
+          const ch = sharedSettings?.channelCount
+          rawChannels =
+            typeof ch === 'number' && Number.isFinite(ch) && ch > 0 ? Math.floor(ch) : 2
+        } else {
+          const acquired = await acquireAudioInputStream(
+            inputDeviceId,
+            getAudioLatencyBreakdown().outputSampleRate ?? undefined,
+          )
+          if (myGen !== onsetGenRef.current) {
+            for (const track of acquired.stream.getTracks()) {
+              try {
+                track.stop()
+              } catch {
+                // ignore
+              }
+            }
+            return
+          }
+          stream = acquired.stream
+          onsetOwnsStreamRef.current = true
+          rawChannels = acquired.channelCount
+        }
+
+        const AudioCtxCtor =
+          window.AudioContext ??
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+        if (!AudioCtxCtor) {
+          throw new Error('AudioContext unavailable')
+        }
+        const ctx = new AudioCtxCtor()
+        onsetStreamRef.current = stream
+        onsetCtxRef.current = ctx
+        if (ctx.state === 'suspended') {
+          await ctx.resume()
+        }
+        if (myGen !== onsetGenRef.current) {
+          stopOnsetTest()
+          return
+        }
+
+        const source = ctx.createMediaStreamSource(stream)
+        const detectedChannels = Math.max(
+          2,
+          Math.min(8, Math.max(rawChannels, source.channelCount || 0)),
+        )
+        const splitter = ctx.createChannelSplitter(detectedChannels)
+        source.connect(splitter)
+
+        const analysers: AnalyserNode[] = []
+        const buffers: Float32Array<ArrayBuffer>[] = []
+        for (let i = 0; i < detectedChannels; i++) {
+          const analyser = ctx.createAnalyser()
+          analyser.fftSize = 256
+          analyser.smoothingTimeConstant = 0
+          splitter.connect(analyser, i)
+          analysers.push(analyser)
+          buffers.push(new Float32Array(new ArrayBuffer(analyser.fftSize * 4)))
+        }
+
+        const sampleLoop = () => {
+          if (myGen !== onsetGenRef.current) {
+            return
+          }
+          for (let ch = 0; ch < analysers.length; ch++) {
+            analysers[ch].getFloatTimeDomainData(buffers[ch])
+          }
+          const peak = computeMonoMixedPeak(buffers, inputChannelModeRef.current)
+          handlePeakSample(performance.now(), peak)
+          onsetRafRef.current = window.requestAnimationFrame(sampleLoop)
+        }
+        onsetRafRef.current = window.requestAnimationFrame(sampleLoop)
+      }
+
+      if (myGen !== onsetGenRef.current) {
+        return
+      }
+
+      const startNowMs = performance.now()
+      noiseWindowEndMs = startNowMs + ONSET_NOISE_FLOOR_WINDOW_MS
+      const countInStartMs = noiseWindowEndMs + 80
+      const measureStartMs =
+        countInStartMs + ONSET_CALIBRATION_COUNT_IN_BEATS * ONSET_CALIBRATION_BEAT_MS
+
+      for (let i = 0; i < ONSET_CALIBRATION_BEATS; i++) {
+        const scheduledMs = measureStartMs + i * ONSET_CALIBRATION_BEAT_MS
+        scheduledClickTimes.push(scheduledMs)
+        actualClickTimes.push(scheduledMs)
+      }
+
+      // Finalize noise floor right before count-in starts
+      const noiseDoneId = window.setTimeout(() => {
+        if (myGen !== onsetGenRef.current) return
+        noiseFloorPeak = computeNoiseFloorFromSamples(noiseSamples)
+        activeThreshold = computeOnsetThreshold(noiseFloorPeak)
+        setOnsetPhase('countIn')
+      }, Math.max(0, noiseWindowEndMs - performance.now()))
+      onsetTimersRef.current.push(noiseDoneId)
+
+      // Schedule count-in clicks
+      for (let i = 0; i < ONSET_CALIBRATION_COUNT_IN_BEATS; i++) {
+        const beatNum = i + 1
+        const targetMs = countInStartMs + i * ONSET_CALIBRATION_BEAT_MS
+        const id = window.setTimeout(() => {
+          if (myGen !== onsetGenRef.current) return
+          setOnsetPhase('countIn')
+          setOnsetCountInBeat(beatNum)
+          playCalibrationClick(beatNum === 1)
+        }, Math.max(0, targetMs - performance.now()))
+        onsetTimersRef.current.push(id)
+      }
+
+      // Schedule 4 measurement clicks
+      for (let i = 0; i < ONSET_CALIBRATION_BEATS; i++) {
+        const beatNum = i + 1
+        const targetMs = scheduledClickTimes[i]
+        const id = window.setTimeout(() => {
+          if (myGen !== onsetGenRef.current) return
+          actualClickTimes[i] = performance.now()
+          setOnsetPhase('listening')
+          setOnsetCountInBeat(0)
+          setOnsetCurrentBeat(beatNum)
+          playCalibrationClick(beatNum === 1)
+        }, Math.max(0, targetMs - performance.now()))
+        onsetTimersRef.current.push(id)
+      }
+
+      // Finalize after the post-click detection window of the last beat
+      const endTargetMs =
+        scheduledClickTimes[ONSET_CALIBRATION_BEATS - 1] + ONSET_SEARCH_POST_MS + 50
+      const endId = window.setTimeout(() => {
+        if (myGen !== onsetGenRef.current) return
+        const result = detectOnsetDeltasFromPeaks(actualClickTimes, measureSamples, noiseFloorPeak)
+        releaseOnsetTestResources()
+        setOnsetResult(result)
+        setOnsetBeatDeltas(result.beats.map((b) => b.deltaMs))
+        setOnsetCurrentBeat(0)
+        setOnsetCountInBeat(0)
+        setOnsetPhase('done')
+      }, Math.max(0, endTargetMs - performance.now()))
+      onsetTimersRef.current.push(endId)
+    } catch (error) {
+      if (myGen !== onsetGenRef.current) {
+        return
+      }
+      stopOnsetTest()
+      setOnsetError(formatMicErrorNotice(error))
+    }
+  }, [
+    stopTapTest,
+    stopInputTest,
+    releaseOnsetTestResources,
+    stopOnsetTest,
+    resumeAudio,
+    inputDeviceId,
+    getLiveSharedMonitorStream,
+    getAudioLatencyBreakdown,
+    playCalibrationClick,
+  ])
 
   const recordTap = useCallback(() => {
     if (!testActiveRef.current) {
@@ -1025,6 +1397,35 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
               <span className={styles.unit}>ms</span>
             </div>
           </div>
+
+          <div
+            className={styles.nudgeRow}
+            role="group"
+            aria-label="手動レイテンシ補正微調整ボタン"
+          >
+            {MANUAL_LATENCY_NUDGE_STEPS.map((step) => {
+              const disabled =
+                (step.deltaMs < 0 && manualLatencyOffsetMs <= MIN_MANUAL_LATENCY_OFFSET_MS) ||
+                (step.deltaMs > 0 && manualLatencyOffsetMs >= MAX_MANUAL_LATENCY_OFFSET_MS)
+              return (
+                <button
+                  key={step.deltaMs}
+                  type="button"
+                  className={styles.nudgeBtn}
+                  disabled={disabled}
+                  onClick={() => {
+                    setDraftValue(null)
+                    setManualLatencyOffsetMs(
+                      clampManualLatencyOffsetMs(manualLatencyOffsetMs + step.deltaMs),
+                    )
+                  }}
+                  data-testid={`latency-nudge-${step.deltaMs}`}
+                >
+                  {step.label}
+                </button>
+              )
+            })}
+          </div>
           <p className={styles.hint}>
             正値（+）は録音クリップを前へ詰めます（Bluetooth 等の遅れ補正）。負値（-）は後方へずらします。
           </p>
@@ -1034,67 +1435,222 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
           <div className={styles.sectionHeader}>
             <span className={styles.sectionLabel}>
               <Gauge size={14} aria-hidden="true" />
-              ワンクリック遅延テスト（4拍タップ計測）
+              ワンクリック遅延テスト（4拍計測）
             </span>
           </div>
-          <p className={styles.hint}>
-            4拍のクリック音に合わせて「タップ」ボタンまたは Space キーを4回押すと推奨補正値を計算します。
-          </p>
 
-          <div className={styles.tapActions}>
-            {testRunning ? (
-              <>
-                <button
-                  type="button"
-                  className={styles.tapBtn}
-                  onClick={recordTap}
-                  data-testid="latency-tap-btn"
-                >
-                  ここをタップ / Space（{tapDeltas.length}/{CALIBRATION_BEATS} · 拍 {currentBeat}）
-                </button>
-                <button
-                  type="button"
-                  className={styles.secondaryBtn}
-                  onClick={stopTapTest}
-                  aria-label="遅延テストを中止"
-                >
-                  <Square size={14} aria-hidden="true" />
-                  <span>中止</span>
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                className={styles.primaryBtn}
-                onClick={startTapTest}
-                data-testid="latency-test-start-btn"
-              >
-                <Play size={14} aria-hidden="true" />
-                <span>4拍クリックで計測開始</span>
-              </button>
-            )}
+          <div
+            className={styles.modeSwitchRow}
+            role="tablist"
+            aria-label="遅延計測モード切替"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={calibrationMode === 'tap'}
+              className={`${styles.modeTabBtn} ${
+                calibrationMode === 'tap' ? styles.modeTabBtnActive : ''
+              }`}
+              onClick={() => {
+                if (calibrationMode !== 'tap') {
+                  stopOnsetTest()
+                  setCalibrationMode('tap')
+                }
+              }}
+              data-testid="calibration-mode-tap"
+            >
+              タップ計測
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={calibrationMode === 'onset'}
+              className={`${styles.modeTabBtn} ${
+                calibrationMode === 'onset' ? styles.modeTabBtnActive : ''
+              }`}
+              onClick={() => {
+                if (calibrationMode !== 'onset') {
+                  stopTapTest()
+                  setCalibrationMode('onset')
+                }
+              }}
+              data-testid="calibration-mode-onset"
+            >
+              実音自動計測（ギター・手拍子）
+            </button>
           </div>
 
-          {!testRunning && recommendedMs !== null && avgTapDeltaMs !== null && (
-            <div className={styles.resultBox} role="status">
-              <div className={styles.resultText}>
-                <span>平均ズレ: {avgTapDeltaMs >= 0 ? `+${avgTapDeltaMs}` : avgTapDeltaMs} ms</span>
-                <span>
-                  推奨補正: <strong>{recommendedMs >= 0 ? `+${recommendedMs}` : recommendedMs} ms</strong>
-                </span>
+          {calibrationMode === 'tap' ? (
+            <>
+              <p className={styles.hint}>
+                4拍のクリック音に合わせて「タップ」ボタンまたは Space キーを4回押すと推奨補正値を計算します。
+              </p>
+
+              <div className={styles.tapActions}>
+                {testRunning ? (
+                  <>
+                    <button
+                      type="button"
+                      className={styles.tapBtn}
+                      onClick={recordTap}
+                      data-testid="latency-tap-btn"
+                    >
+                      ここをタップ / Space（{tapDeltas.length}/{CALIBRATION_BEATS} · 拍 {currentBeat}）
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.secondaryBtn}
+                      onClick={stopTapTest}
+                      aria-label="遅延テストを中止"
+                    >
+                      <Square size={14} aria-hidden="true" />
+                      <span>中止</span>
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className={styles.primaryBtn}
+                    onClick={startTapTest}
+                    data-testid="latency-test-start-btn"
+                  >
+                    <Play size={14} aria-hidden="true" />
+                    <span>4拍クリックで計測開始</span>
+                  </button>
+                )}
               </div>
-              <button
-                type="button"
-                className={styles.applyBtn}
-                onClick={() => {
-                  setDraftValue(null)
-                  setManualLatencyOffsetMs(recommendedMs)
-                }}
-                data-testid="latency-apply-recommended-btn"
-              >
-                推奨値を適用
-              </button>
-            </div>
+
+              {!testRunning && recommendedMs !== null && avgTapDeltaMs !== null && (
+                <div className={styles.resultBox} role="status">
+                  <div className={styles.resultText}>
+                    <span>平均ズレ: {avgTapDeltaMs >= 0 ? `+${avgTapDeltaMs}` : avgTapDeltaMs} ms</span>
+                    <span>
+                      推奨補正: <strong>{recommendedMs >= 0 ? `+${recommendedMs}` : recommendedMs} ms</strong>
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className={styles.applyBtn}
+                    onClick={() => {
+                      setDraftValue(null)
+                      setManualLatencyOffsetMs(recommendedMs)
+                    }}
+                    data-testid="latency-apply-recommended-btn"
+                  >
+                    推奨値を適用
+                  </button>
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              <p className={styles.hint}>
+                環境ノイズ測定（0.4秒）→ カウントイン2拍の後、4拍のクリックに合わせてギターを1音鳴らすか手拍子してください（BPM 100）。中央値から往復ズレを自動算出します。
+              </p>
+
+              {onsetError && (
+                <p className={styles.errorHint} role="alert">
+                  {onsetError}
+                </p>
+              )}
+
+              <div className={styles.tapActions}>
+                {onsetPhase === 'measuringNoise' ||
+                onsetPhase === 'countIn' ||
+                onsetPhase === 'listening' ? (
+                  <>
+                    <div className={styles.onsetStatusBadge} role="status" data-testid="onset-status-badge">
+                      {onsetPhase === 'measuringNoise'
+                        ? '環境ノイズ測定中…（静かにしてください）'
+                        : onsetPhase === 'countIn'
+                          ? `カウントイン ${onsetCountInBeat}/${ONSET_CALIBRATION_COUNT_IN_BEATS}…`
+                          : `計測中: 拍 ${onsetCurrentBeat}/${ONSET_CALIBRATION_BEATS} に合わせて発音`}
+                    </div>
+                    <button
+                      type="button"
+                      className={styles.secondaryBtn}
+                      onClick={stopOnsetTest}
+                      aria-label="実音自動計測を中止"
+                      data-testid="onset-test-stop-btn"
+                    >
+                      <Square size={14} aria-hidden="true" />
+                      <span>中止</span>
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className={styles.primaryBtn}
+                    onClick={() => void startOnsetTest()}
+                    data-testid="onset-test-start-btn"
+                  >
+                    <Play size={14} aria-hidden="true" />
+                    <span>実音自動計測を開始</span>
+                  </button>
+                )}
+              </div>
+
+              {(onsetPhase !== 'idle' || onsetResult !== null) && (
+                <div className={styles.onsetBeatGrid} data-testid="onset-beat-grid">
+                  {onsetBeatDeltas.map((delta, idx) => {
+                    const isActive = onsetPhase === 'listening' && onsetCurrentBeat === idx + 1
+                    return (
+                      <div
+                        key={idx}
+                        className={`${styles.onsetBeatCell} ${
+                          isActive ? styles.onsetBeatCellActive : ''
+                        } ${delta !== null ? styles.onsetBeatCellDetected : ''}`}
+                      >
+                        <span className={styles.onsetBeatLabel}>拍 {idx + 1}</span>
+                        <span className={`${styles.onsetBeatVal} tabular-nums`}>
+                          {delta !== null ? `${delta >= 0 ? `+${delta}` : delta} ms` : '—'}
+                        </span>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+
+              {onsetPhase === 'done' && onsetResult && (
+                onsetResult.recommendedOffsetMs !== null && onsetResult.medianDeltaMs !== null ? (
+                  <div className={styles.resultBox} role="status" data-testid="onset-result-box">
+                    <div className={styles.resultText}>
+                      <span>
+                        検出 {onsetResult.validDeltasMs.length}/{ONSET_CALIBRATION_BEATS} 拍 · 中央値:{' '}
+                        {onsetResult.medianDeltaMs >= 0
+                          ? `+${onsetResult.medianDeltaMs}`
+                          : onsetResult.medianDeltaMs}{' '}
+                        ms
+                      </span>
+                      <span>
+                        推奨補正:{' '}
+                        <strong>
+                          {onsetResult.recommendedOffsetMs >= 0
+                            ? `+${onsetResult.recommendedOffsetMs}`
+                            : onsetResult.recommendedOffsetMs}{' '}
+                          ms
+                        </strong>
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className={styles.applyBtn}
+                      onClick={() => {
+                        setDraftValue(null)
+                        setManualLatencyOffsetMs(onsetResult.recommendedOffsetMs!)
+                      }}
+                      data-testid="onset-apply-recommended-btn"
+                    >
+                      この値を適用
+                    </button>
+                  </div>
+                ) : (
+                  <p className={styles.warnHint} role="status" data-testid="onset-insufficient-warn">
+                    有効な発音が {onsetResult.validDeltasMs.length}/{ONSET_CALIBRATION_BEATS} 拍しか検出できませんでした（3拍以上必要）。入力ゲインやマイク距離を近づけて再計測してください。
+                  </p>
+                )
+              )}
+            </>
           )}
         </div>
 
