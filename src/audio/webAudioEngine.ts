@@ -2616,7 +2616,11 @@ export function createWebAudioEngine({
       if (!audioCtx) {
         return false
       }
-      return syncMonitorRouting(audioCtx)
+      const ok = syncMonitorRouting(audioCtx)
+      if (ok && audioCtx.state !== 'running') {
+        void resumeAudioContextSync()
+      }
+      return ok
     },
 
     async ensureNativeOutputBridge(preferredBufferSize?: number): Promise<boolean> {

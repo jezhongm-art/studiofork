@@ -550,6 +550,7 @@ export async function configureNativePlaybackOutput(
 }
 
 let playbackPushUsesBase64 = false
+let pullMonitorUsesBase64 = false
 
 function encodeBytesToBase64(bytes: Uint8Array): string {
   const chunkSize = 0x8000
@@ -563,6 +564,11 @@ function encodeBytesToBase64(bytes: Uint8Array): string {
 
 export function resetPlaybackPushTransportForTest(): void {
   playbackPushUsesBase64 = false
+  pullMonitorUsesBase64 = false
+}
+
+export function resetMonitorPullTransportForTest(): void {
+  pullMonitorUsesBase64 = false
 }
 
 export async function pushNativePlaybackPcm(bytes: Uint8Array | ArrayBuffer): Promise<void> {
@@ -587,6 +593,7 @@ export async function pushNativePlaybackPcm(bytes: Uint8Array | ArrayBuffer): Pr
     const msg = err instanceof Error ? err.message : String(err)
     if (msg.includes('Expected raw binary')) {
       playbackPushUsesBase64 = true
+      pullMonitorUsesBase64 = true
       await invoke('native_audio_push_playback_pcm', { pcmBase64: encodeBytesToBase64(u8) })
       return
     }
@@ -603,7 +610,18 @@ export async function pullNativeMonitorPcm(maxFrames = 2048): Promise<Float32Arr
     typeof maxFrames === 'number' && Number.isFinite(maxFrames) && maxFrames >= 0
       ? Math.floor(maxFrames)
       : 2048
-  const raw = await invoke('native_audio_pull_monitor_pcm', { maxFrames: safeMaxFrames })
+  const useBase64 = pullMonitorUsesBase64 || playbackPushUsesBase64
+  const raw = await invoke(
+    'native_audio_pull_monitor_pcm',
+    useBase64 ? { maxFrames: safeMaxFrames, encoding: 'base64' } : { maxFrames: safeMaxFrames },
+  )
+  if (raw && typeof raw === 'object' && typeof (raw as { readonly pcmBase64?: unknown }).pcmBase64 === 'string') {
+    const bytes = decodeBase64ToBytes((raw as { readonly pcmBase64: string }).pcmBase64)
+    const usableBytes = bytes.byteLength - (bytes.byteLength % 4)
+    return usableBytes > 0
+      ? new Float32Array(bytes.buffer, bytes.byteOffset, usableBytes / 4)
+      : new Float32Array(0)
+  }
   if (raw instanceof ArrayBuffer) {
     const sampleCount = Math.floor(raw.byteLength / 4)
     return sampleCount > 0 ? new Float32Array(raw, 0, sampleCount) : new Float32Array(0)
@@ -623,6 +641,9 @@ export async function pullNativeMonitorPcm(maxFrames = 2048): Promise<Float32Arr
     return new Float32Array(aligned.buffer, 0, usableBytes / 4)
   }
   if (Array.isArray(raw)) {
+    // Tauri 2 postMessage fallback serializes InvokeResponseBody::Raw as a JSON number array;
+    // switch subsequent pulls to compact base64 JSON to avoid 15KB JSON.parse eval overhead.
+    pullMonitorUsesBase64 = true
     const usableBytes = raw.length - (raw.length % 4)
     if (usableBytes <= 0) {
       return new Float32Array(0)

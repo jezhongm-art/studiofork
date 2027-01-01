@@ -435,6 +435,7 @@ export function useAudioInputMonitor({
         readonly inputDeviceId?: string
         readonly inputGainDb?: number
         readonly preferredBufferSize?: NativeBufferSize
+        readonly fallbackTrackIds?: readonly string[]
       },
     ): Promise<NativeMonitorInfo | null> => {
       await audioEngine.resumeAudio()
@@ -488,11 +489,17 @@ export function useAudioInputMonitor({
       const latestIds = projectRef.current.tracks
         .filter((track) => track.kind === 'audio' && track.monitorEnabled === true)
         .map((track) => track.id)
-      if (latestIds.length === 0) {
+      const activeIds =
+        latestIds.length > 0
+          ? latestIds
+          : (overrides?.fallbackTrackIds ?? []).filter((id) =>
+              projectRef.current.tracks.some((track) => track.id === id && track.kind === 'audio'),
+            )
+      if (activeIds.length === 0) {
         stopSharedMonitorStream()
         return null
       }
-      const ok = audioEngine.setMonitorInputNode?.(latestIds, bridge.node) ?? false
+      const ok = audioEngine.setMonitorInputNode?.(activeIds, bridge.node) ?? false
       if (!ok) {
         stopSharedMonitorStream()
         throw new Error('Failed to route native FX monitor node')
@@ -1000,6 +1007,10 @@ export function useAudioInputMonitor({
       const inaudibleReason = getTrackInaudibleReason(target, nextTracks)
 
       const showMonitorNotice = () => {
+        const directModeHint =
+          getNativeAudioBackend() === 'windows' && nativeMonitorModeRef.current === 'direct'
+            ? '（現在ダイレクト生音モード：FX を聴くには設定で「FX 経由」へ切替）'
+            : ''
         const inaudibleMsg =
           inaudibleReason === 'other-solo'
             ? 'モニター ON：他のトラックがソロ（S）中のためモニター音が出ません'
@@ -1012,13 +1023,18 @@ export function useAudioInputMonitor({
             ...prev,
             notice:
               inaudibleMsg !== null
-                ? `${inaudibleMsg}（ハウリング防止のためイヤホン／ヘッドホン推奨）`
-                : 'モニター ON：ハウリング防止のためイヤホン／ヘッドホンの使用を推奨します',
+                ? `${inaudibleMsg}（ハウリング防止のためイヤホン／ヘッドホン推奨）${directModeHint}`
+                : `モニター ON：ハウリング防止のためイヤホン／ヘッドホンの使用を推奨します${directModeHint}`,
           }))
         } else if (inaudibleMsg !== null) {
           setUi((prev) => ({
             ...prev,
-            notice: inaudibleMsg,
+            notice: `${inaudibleMsg}${directModeHint}`,
+          }))
+        } else if (directModeHint) {
+          setUi((prev) => ({
+            ...prev,
+            notice: `モニター ON${directModeHint}`,
           }))
         }
       }
@@ -1026,7 +1042,7 @@ export function useAudioInputMonitor({
       if (isNativeAudioAvailable()) {
         const isWinFx =
           getNativeAudioBackend() === 'windows' && nativeMonitorModeRef.current === 'fx'
-        if (nativeMonitorActiveRef.current) {
+        if (nativeMonitorActiveRef.current && (!isWinFx || nativeInputBridgeRef.current !== null)) {
           if (isWinFx && nativeInputBridgeRef.current) {
             audioEngine.setMonitorInputNode?.(nextMonitorIds, nativeInputBridgeRef.current.node)
           } else if (getNativeAudioBackend() === 'windows' && !isWinFx) {
@@ -1045,7 +1061,7 @@ export function useAudioInputMonitor({
         void (async () => {
           try {
             const started = isWinFx
-              ? await startWindowsFxMonitorPipeline(myGen)
+              ? await startWindowsFxMonitorPipeline(myGen, { fallbackTrackIds: nextMonitorIds })
               : await startNativeMonitor(
                   buildNativeTrackStartOptions({ tracks: nextTracks }),
                 )
@@ -1060,7 +1076,10 @@ export function useAudioInputMonitor({
             const latestIds = projectRef.current.tracks
               .filter((track) => track.kind === 'audio' && track.monitorEnabled === true)
               .map((track) => track.id)
-            if (latestIds.length === 0) {
+            const trackStillExists = projectRef.current.tracks.some(
+              (track) => track.id === trackId && track.kind === 'audio',
+            )
+            if (latestIds.length === 0 && !trackStillExists) {
               stopSharedMonitorStream()
               return
             }

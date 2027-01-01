@@ -4,8 +4,8 @@ export const NATIVE_INPUT_BRIDGE_PROCESSOR_NAME = 'native-input-bridge-processor
 export const NATIVE_INPUT_BRIDGE_WORKLET_URL = '/worklets/native-input-bridge-processor.js'
 export const NATIVE_INPUT_BRIDGE_PULL_INTERVAL_FRAMES = 256
 export const NATIVE_INPUT_BRIDGE_RING_CAPACITY = 8192
-export const NATIVE_INPUT_BRIDGE_MAX_LAG_FRAMES = 1024
-export const NATIVE_INPUT_BRIDGE_DEFAULT_MAX_FRAMES = 1024
+export const NATIVE_INPUT_BRIDGE_MAX_LAG_FRAMES = 2048
+export const NATIVE_INPUT_BRIDGE_DEFAULT_MAX_FRAMES = 2048
 
 const loadedInputBridgeContexts = new WeakSet<AudioContext>()
 
@@ -248,6 +248,7 @@ export async function createNativeInputBridge(
 
   let disposed = false
   let pullInFlight = false
+  let loggedPullError = false
 
   workletNode.port.onmessage = (event: MessageEvent<unknown>) => {
     if (disposed || pullInFlight) {
@@ -271,8 +272,11 @@ export async function createNativeInputBridge(
             : pcm.slice().buffer
         workletNode.port.postMessage(transferBuf, [transferBuf])
       })
-      .catch(() => {
-        // Ignore transient IPC pull errors during shutdown/device switch
+      .catch((err) => {
+        if (!loggedPullError && !disposed) {
+          loggedPullError = true
+          console.warn('[audio]', { event: 'native-input-pull-failed', error: String(err) })
+        }
       })
       .finally(() => {
         pullInFlight = false

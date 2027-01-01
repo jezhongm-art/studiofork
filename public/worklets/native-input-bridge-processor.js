@@ -3,7 +3,7 @@ class NativeInputBridgeProcessor extends AudioWorkletProcessor {
     super();
     this._capacity = 8192;
     this._mask = 8191;
-    this._maxLag = 1024;
+    this._maxLag = 2048;
     this._ring = new Float32Array(this._capacity);
     this._readIdx = 0;
     this._writeIdx = 0;

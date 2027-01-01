@@ -429,7 +429,23 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
     }
     try {
       const diag = await diagnoseNativeAudio()
-      const jsonText = JSON.stringify(diag, null, 2)
+      const monitoredTrackIds = project.tracks
+        .filter((track) => track.kind === 'audio' && track.monitorEnabled === true)
+        .map((track) => track.id)
+      const enriched = {
+        ...diag,
+        webAudio: {
+          nativeMonitorMode,
+          lowLatencyMonitorMode,
+          inputChannelMode,
+          inputDeviceId,
+          outputDeviceId,
+          preferredBufferSize,
+          monitoredTrackIds,
+          latencyBreakdown: getAudioLatencyBreakdown(),
+        },
+      }
+      const jsonText = JSON.stringify(enriched, null, 2)
       let copied = false
       if (globalThis.navigator?.clipboard?.writeText) {
         try {
@@ -467,7 +483,18 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
         setDiagFeedback(null)
       }, 4000)
     }
-  }, [isNative, diagCopying])
+  }, [
+    isNative,
+    diagCopying,
+    project.tracks,
+    nativeMonitorMode,
+    lowLatencyMonitorMode,
+    inputChannelMode,
+    inputDeviceId,
+    outputDeviceId,
+    preferredBufferSize,
+    getAudioLatencyBreakdown,
+  ])
 
   const clearAutoGainTimers = useCallback(() => {
     autoGainGenRef.current += 1

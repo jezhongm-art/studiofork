@@ -67,9 +67,16 @@ fn native_audio_push_playback_pcm(
 fn native_audio_pull_monitor_pcm(
     engine: State<'_, AudioEngineHandle>,
     max_frames: Option<usize>,
+    encoding: Option<String>,
 ) -> tauri::ipc::Response {
     let limit = max_frames.unwrap_or(2048);
     let bytes = engine.pull_fx_monitor_pcm_bytes(limit);
+    if encoding.as_deref() == Some("base64") {
+        use base64::Engine;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        let json = serde_json::json!({ "pcmBase64": b64 }).to_string();
+        return tauri::ipc::Response::new(json);
+    }
     tauri::ipc::Response::new(bytes)
 }
 

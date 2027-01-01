@@ -14,6 +14,8 @@ import {
   listNativeAudioOutputs,
   pullNativeMonitorPcm,
   pushNativePlaybackPcm,
+  resetMonitorPullTransportForTest,
+  resetPlaybackPushTransportForTest,
   startNativeMonitor,
   startNativeRecording,
   stopNativeMonitor,
@@ -22,6 +24,7 @@ import {
 import {
   buildNativeInputBridgeWorkletSource,
   createNativeInputBridge,
+  NATIVE_INPUT_BRIDGE_MAX_LAG_FRAMES,
   NATIVE_INPUT_BRIDGE_PROCESSOR_NAME,
   NATIVE_INPUT_BRIDGE_PULL_INTERVAL_FRAMES,
 } from '../src/audio/nativeInputBridge.ts'
@@ -1590,5 +1593,359 @@ describe('NativeAudioInput: Windows Tauri 2 ASIO bridge', () => {
       JSON.stringify({ nativeMonitorMode: 'invalid-mode' }),
     )
     assert.equal(loadAudioCalibration(storage).nativeMonitorMode, 'fx')
+  })
+
+  it('switches pullNativeMonitorPcm to compact base64 JSON on Tauri postMessage fallback and shares playback fallback state', async () => {
+    resetPlaybackPushTransportForTest()
+    resetMonitorPullTransportForTest()
+
+    const srcFloats = new Float32Array([0.5, -0.25, 0.125, -0.75])
+    const srcBytes = new Uint8Array(srcFloats.buffer)
+    const srcBase64 = Buffer.from(srcBytes).toString('base64')
+    const calls: { readonly cmd: string; readonly arg: unknown }[] = []
+
+    const invoke = async (cmd: string, arg?: unknown) => {
+      calls.push({ cmd, arg })
+      if (cmd === 'native_audio_pull_monitor_pcm') {
+        const obj = arg as { readonly encoding?: string } | undefined
+        if (obj?.encoding === 'base64') {
+          return { pcmBase64: srcBase64 }
+        }
+        // Simulate Tauri 2.13.1 postMessage fallback serializing InvokeResponseBody::Raw as number[]
+        return Array.from(srcBytes)
+      }
+      if (cmd === 'native_audio_push_playback_pcm') {
+        if (arg instanceof ArrayBuffer || arg instanceof Uint8Array) {
+          throw new Error('Expected raw binary interleaved f32 PCM payload')
+        }
+        return undefined
+      }
+      return {}
+    }
+
+    try {
+      await withMockCapacitor(undefined, async () => {
+        await withMockTauri({ core: { invoke } }, async () => {
+          // 1. First pull receives number[] from postMessage fallback -> parses and upgrades transport to base64
+          const first = await pullNativeMonitorPcm(1024)
+          assert.deepEqual(Array.from(first), [0.5, -0.25, 0.125, -0.75])
+          assert.deepEqual(calls[0].arg, { maxFrames: 1024 })
+
+          // 2. Second pull automatically requests encoding: 'base64' and decodes { pcmBase64 }
+          const second = await pullNativeMonitorPcm(2048)
+          assert.deepEqual(Array.from(second), [0.5, -0.25, 0.125, -0.75])
+          assert.deepEqual(calls[1].arg, { maxFrames: 2048, encoding: 'base64' })
+
+          // 3. After reset, playback push hitting postMessage fallback immediately switches pull to base64 on call #1
+          resetPlaybackPushTransportForTest()
+          calls.length = 0
+          await pushNativePlaybackPcm(new Float32Array([0.1, -0.1]).buffer)
+          const afterPush = await pullNativeMonitorPcm(1024)
+          assert.deepEqual(Array.from(afterPush), [0.5, -0.25, 0.125, -0.75])
+          const pullCall = calls.find((c) => c.cmd === 'native_audio_pull_monitor_pcm')
+          assert.deepEqual(pullCall?.arg, { maxFrames: 1024, encoding: 'base64' })
+        })
+      })
+    } finally {
+      resetPlaybackPushTransportForTest()
+      resetMonitorPullTransportForTest()
+    }
+  })
+
+  it('preserves 1024-frame ASIO bursts in NativeInputBridgeProcessor and logs first pull error once', async () => {
+    assert.equal(NATIVE_INPUT_BRIDGE_MAX_LAG_FRAMES, 2048)
+
+    // Verify worklet holds a 256-sample residual + 1024-frame ASIO burst (1280 <= 2048) without dropping
+    const source = buildNativeInputBridgeWorkletSource()
+    type WorkletInstance = {
+      port: {
+        onmessage: ((ev: { data: unknown }) => void) | null
+        postMessage: (msg: unknown) => void
+      }
+      process: (inputs: Float32Array[][], outputs: Float32Array[][]) => boolean
+    }
+    type ProcessorCtor = new (opts?: { processorOptions?: Record<string, unknown> }) => WorkletInstance
+    const registered = new Map<string, ProcessorCtor>()
+    class MockAudioWorkletProcessor {
+      port = {
+        onmessage: null as ((ev: { data: unknown }) => void) | null,
+        postMessage: () => {},
+      }
+    }
+    new Function('AudioWorkletProcessor', 'registerProcessor', 'sampleRate', source)(
+      MockAudioWorkletProcessor,
+      (name: string, ctor: ProcessorCtor) => registered.set(name, ctor),
+      48000,
+    )
+    const Ctor = registered.get(NATIVE_INPUT_BRIDGE_PROCESSOR_NAME)!
+    const proc = new Ctor({ processorOptions: { inputSampleRate: 48000 } })
+
+    const residual = new Float32Array(256)
+    residual.fill(0.25)
+    proc.port.onmessage?.({ data: residual.buffer })
+
+    const asioBurst = new Float32Array(1024)
+    asioBurst.fill(0.75)
+    proc.port.onmessage?.({ data: asioBurst.buffer })
+
+    // First 256 frames must still be 0.25 (not truncated by 1024-frame burst!)
+    const out1 = new Float32Array(128)
+    proc.process([], [[out1]])
+    assert.ok(Math.abs(out1[0] - 0.25) < 1e-6)
+    const out2 = new Float32Array(128)
+    proc.process([], [[out2]])
+    assert.ok(Math.abs(out2[127] - 0.25) < 1e-6)
+    // Next frame transitions cleanly to the 1024-frame ASIO burst (0.75)
+    const out3 = new Float32Array(128)
+    proc.process([], [[out3]])
+    assert.ok(Math.abs(out3[0] - 0.75) < 1e-6)
+
+    // Verify createNativeInputBridge warns once on IPC pull errors instead of swallowing silently
+    const prevNodeCtor = (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode
+    const prevWarn = console.warn
+    const warnings: unknown[][] = []
+    const portState: { onmessage: ((ev: MessageEvent<unknown>) => void) | null } = { onmessage: null }
+    class FakeAudioWorkletNode {
+      port = {
+        get onmessage() {
+          return portState.onmessage
+        },
+        set onmessage(fn: ((ev: MessageEvent<unknown>) => void) | null) {
+          portState.onmessage = fn
+        },
+        postMessage() {},
+      }
+      disconnect() {}
+    }
+    try {
+      ;(globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode = FakeAudioWorkletNode
+      console.warn = (...args: unknown[]) => {
+        warnings.push(args)
+      }
+      const fakeCtx = {
+        sampleRate: 48000,
+        audioWorklet: { async addModule() {} },
+      } as unknown as AudioContext
+      const bridge = await createNativeInputBridge(fakeCtx, {
+        pullPcm: async () => {
+          throw new Error('IPC pull boom')
+        },
+      })
+      portState.onmessage?.({ data: { type: 'pull' } } as MessageEvent<unknown>)
+      await new Promise((r) => setTimeout(r, 10))
+      portState.onmessage?.({ data: { type: 'pull' } } as MessageEvent<unknown>)
+      await new Promise((r) => setTimeout(r, 10))
+      assert.equal(warnings.length, 1)
+      assert.equal((warnings[0][1] as { event?: string })?.event, 'native-input-pull-failed')
+      bridge.dispose()
+    } finally {
+      console.warn = prevWarn
+      if (prevNodeCtor === undefined) {
+        delete (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode
+      } else {
+        ;(globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode = prevNodeCtor
+      }
+    }
+  })
+
+  it('resumes suspended AudioContext on setMonitorInputNode and preserves routing across syncProject', async () => {
+    let resumeCalls = 0
+    const connections = new Map<unknown, Set<unknown>>()
+    const makeNode = (kind: string) => {
+      const param = () => ({
+        value: 1,
+        setValueAtTime(v: number) {
+          this.value = v
+        },
+        setTargetAtTime(v: number) {
+          this.value = v
+        },
+        linearRampToValueAtTime(v: number) {
+          this.value = v
+        },
+        cancelScheduledValues() {},
+      })
+      const node = {
+        kind,
+        gain: param(),
+        pan: param(),
+        frequency: param(),
+        Q: param(),
+        threshold: param(),
+        knee: param(),
+        ratio: param(),
+        attack: param(),
+        release: param(),
+        reduction: 0,
+        curve: null as Float32Array | null,
+        oversample: 'none',
+        type: 'peaking',
+        channelCount: 2,
+        channelCountMode: 'max',
+        channelInterpretation: 'speakers',
+        connect(dest: unknown) {
+          let set = connections.get(node)
+          if (!set) {
+            set = new Set()
+            connections.set(node, set)
+          }
+          set.add(dest)
+          return dest
+        },
+        disconnect(dest?: unknown) {
+          if (dest !== undefined) {
+            connections.get(node)?.delete(dest)
+          } else {
+            connections.get(node)?.clear()
+          }
+        },
+      }
+      return node
+    }
+
+    class SuspendedFakeAudioContext {
+      sampleRate = 48000
+      currentTime = 0
+      state: AudioContextState = 'suspended'
+      destination = makeNode('destination')
+      createGain() {
+        return makeNode('gain')
+      }
+      createStereoPanner() {
+        return makeNode('panner')
+      }
+      createBiquadFilter() {
+        return makeNode('biquad')
+      }
+      createDynamicsCompressor() {
+        return makeNode('comp')
+      }
+      createWaveShaper() {
+        return makeNode('shaper')
+      }
+      addEventListener() {}
+      removeEventListener() {}
+      async resume() {
+        resumeCalls += 1
+        this.state = 'running'
+      }
+      async close() {
+        this.state = 'closed'
+      }
+    }
+
+    const baseProject: Project = {
+      id: 'proj-fx-monitor',
+      title: 'FX Monitor Test',
+      bpm: 120,
+      timeSignature: { numerator: 4, denominator: 4 },
+      loop: { enabled: false, startTick: 0, endTick: 3840 },
+      isSeedDemo: false,
+      forkedFromId: null,
+      forkedFromTitle: null,
+      forkedAt: null,
+      tracks: [
+        {
+          id: 'trk-guitar',
+          name: 'Guitar',
+          kind: 'audio',
+          color: '#f97316',
+          volume: 0.85,
+          pan: 0,
+          muted: false,
+          solo: false,
+          armed: true,
+          monitorEnabled: true,
+          fx: {
+            fxEnabled: true,
+            autoPitchEnabled: false,
+            amp: {
+              enabled: true,
+              ampModel: 'british_plexi',
+              drive: 60,
+              tone: 60,
+              toneHz: 3500,
+              cabSimEnabled: false,
+              cabinetModel: '4x12_v30',
+              bassDb: 0,
+              midDb: 0,
+              trebleDb: 0,
+              outputGainDb: 0,
+              mix: 100,
+            },
+          },
+          clips: [],
+        },
+      ],
+      createdAt: 0,
+      updatedAt: 0,
+    }
+    const noopAssetStore: AssetStorePort = {
+      getPeaks: async () => ({ status: 'missing', peaks: null }),
+      getAudioBuffer: async () => null,
+      releaseInactiveBuffers: () => {},
+    }
+
+    const g = globalThis as { AudioContext?: unknown }
+    const prevAudioCtx = g.AudioContext
+    await withMockCapacitor(undefined, async () => {
+      await withMockTauri(undefined, async () => {
+        try {
+          g.AudioContext = SuspendedFakeAudioContext
+          const { audioEngine } = createWebAudioEngine({
+            initialProject: baseProject,
+            assetStore: noopAssetStore,
+          })
+          try {
+            const bridgeNode = makeNode('worklet') as unknown as AudioNode
+            const ok = audioEngine.setMonitorInputNode?.(['trk-guitar'], bridgeNode)
+            assert.equal(ok, true)
+            assert.equal(resumeCalls, 1)
+            const monitorGains = Array.from(connections.get(bridgeNode) ?? [])
+            assert.equal(monitorGains.length, 1)
+            const fxInputsBefore = Array.from(connections.get(monitorGains[0]) ?? [])
+            assert.equal(fxInputsBefore.length, 1)
+
+            // Updating track volume & FX via syncProject must keep bridgeNode -> monitorExternalGain -> bus.fxInput intact
+            audioEngine.syncProject({
+              ...baseProject,
+              tracks: [
+                {
+                  ...baseProject.tracks[0],
+                  volume: 0.65,
+                  fx: {
+                    ...baseProject.tracks[0].fx,
+                    eq: {
+                      enabled: true,
+                      lowDb: 2,
+                      lowHz: 120,
+                      midDb: 1,
+                      midHz: 1000,
+                      midQ: 1,
+                      highDb: 2,
+                      highHz: 6000,
+                      hpfEnabled: false,
+                      hpfHz: 80,
+                      lpfEnabled: false,
+                      lpfHz: 12000,
+                    },
+                  },
+                },
+              ],
+            })
+            assert.equal(connections.get(bridgeNode)?.has(monitorGains[0]), true)
+            assert.equal(connections.get(monitorGains[0])?.has(fxInputsBefore[0]), true)
+          } finally {
+            audioEngine.dispose()
+          }
+        } finally {
+          if (prevAudioCtx === undefined) {
+            delete g.AudioContext
+          } else {
+            g.AudioContext = prevAudioCtx
+          }
+        }
+      })
+    })
   })
 })
