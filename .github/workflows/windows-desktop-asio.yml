@@ -32,22 +32,23 @@ jobs:
           "LIBCLANG_PATH=$llvmBin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Write-Host "LIBCLANG_PATH configured: $llvmBin"
 
-      - name: Download & extract Steinberg ASIO SDK (bypass asio-sys PowerShell unzip bug)
-        shell: bash
+      - name: Download & extract Steinberg ASIO SDK (set CPAL_ASIO_DIR)
+        shell: pwsh
         run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/asio_sdk_raw"
-          curl -fsSL -L "https://www.steinberg.net/asiosdk" -o "$RUNNER_TEMP/asiosdk.zip"
-          tar -xf "$RUNNER_TEMP/asiosdk.zip" -C "$RUNNER_TEMP/asio_sdk_raw"
-          HEADER_PATH=$(find "$RUNNER_TEMP/asio_sdk_raw" -name "asiodrivers.h" -print -quit)
-          if [ -z "$HEADER_PATH" ]; then
-            echo "asiodrivers.h not found in extracted ASIO SDK" >&2
-            exit 1
-          fi
-          ASIO_ROOT=$(dirname "$(dirname "$HEADER_PATH")")
-          ASIO_WIN=$(cygpath -w "$ASIO_ROOT")
-          echo "CPAL_ASIO_DIR=$ASIO_WIN" >> "$GITHUB_ENV"
-          echo "CPAL_ASIO_DIR configured: $ASIO_WIN"
+          $zipPath = Join-Path $env:RUNNER_TEMP "asiosdk.zip"
+          $rawDir = Join-Path $env:RUNNER_TEMP "asio_sdk_raw"
+          if (Test-Path $rawDir) { Remove-Item -Recurse -Force $rawDir }
+          New-Item -ItemType Directory -Force -Path $rawDir | Out-Null
+          Invoke-WebRequest -Uri "https://www.steinberg.net/asiosdk" -OutFile $zipPath
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $rawDir)
+          $header = Get-ChildItem -Path $rawDir -Recurse -Filter "asiodrivers.h" | Select-Object -First 1
+          if (-not $header) {
+            throw "asiodrivers.h not found in extracted ASIO SDK"
+          }
+          $asioRoot = Split-Path (Split-Path $header.FullName -Parent) -Parent
+          "CPAL_ASIO_DIR=$asioRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "CPAL_ASIO_DIR configured: $asioRoot"
 
       - name: Run Rust audio engine unit tests (ASIO enabled)
         shell: pwsh
