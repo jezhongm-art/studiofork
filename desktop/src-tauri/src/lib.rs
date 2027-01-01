@@ -56,18 +56,35 @@ fn native_audio_push_playback_pcm(
 }
 
 #[tauri::command]
+fn native_audio_pull_monitor_pcm(
+    engine: State<'_, AudioEngineHandle>,
+    max_frames: Option<usize>,
+) -> tauri::ipc::Response {
+    let limit = max_frames.unwrap_or(2048);
+    let bytes = engine.pull_fx_monitor_pcm_bytes(limit);
+    tauri::ipc::Response::new(bytes)
+}
+
+#[tauri::command]
 fn native_audio_start_monitor(
     engine: State<'_, AudioEngineHandle>,
     input_device_id: Option<String>,
     channel_mode: Option<String>,
     output_enabled: Option<bool>,
+    fx_monitor_tap: Option<bool>,
+    monitor_output_gain: Option<f64>,
     scope: Option<String>,
     input_gain_db: Option<f64>,
     preferred_buffer_size: Option<u32>,
 ) -> Result<MonitorInfoResponse, String> {
-    let output_flag = output_enabled.unwrap_or(true);
+    let fx_tap_flag = fx_monitor_tap.unwrap_or(false);
+    let output_flag = if fx_tap_flag {
+        false
+    } else {
+        output_enabled.unwrap_or(true)
+    };
     let resolved_scope = scope.unwrap_or_else(|| {
-        if output_flag {
+        if output_flag || fx_tap_flag {
             "track".to_string()
         } else {
             "test".to_string()
@@ -77,6 +94,8 @@ fn native_audio_start_monitor(
         input_device_id: input_device_id.unwrap_or_default().trim().to_string(),
         channel_mode: ChannelMode::parse(channel_mode.as_deref()),
         output_enabled: output_flag,
+        fx_monitor_tap,
+        monitor_output_gain,
         scope: resolved_scope,
         input_gain_db,
         preferred_buffer_size: sanitize_preferred_buffer_size(preferred_buffer_size),
@@ -149,6 +168,7 @@ pub fn run() {
             native_audio_list_outputs,
             native_audio_configure_playback_output,
             native_audio_push_playback_pcm,
+            native_audio_pull_monitor_pcm,
             native_audio_start_monitor,
             native_audio_stop_monitor,
             native_audio_get_input_levels,

@@ -6,6 +6,7 @@ fn main() {
                 "native_audio_list_outputs",
                 "native_audio_configure_playback_output",
                 "native_audio_push_playback_pcm",
+                "native_audio_pull_monitor_pcm",
                 "native_audio_start_monitor",
                 "native_audio_stop_monitor",
                 "native_audio_get_input_levels",

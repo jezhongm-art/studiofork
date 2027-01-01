@@ -468,6 +468,12 @@ export interface AudioEnginePort {
     channelMode?: InputChannelMode,
     inputGainDb?: number,
   ): boolean
+  setMonitorInputNode?(
+    trackIds: readonly string[],
+    sourceNode: AudioNode | null,
+    inputGainDb?: number,
+  ): boolean
+  ensureNativeOutputBridge?(preferredBufferSize?: number): Promise<boolean>
   recoverMonitorAudio(): Promise<AudioEngineStatus>
   setMonitorChannelMode(mode: InputChannelMode): void
   setMonitorInputGainDb(gainDb: number): void

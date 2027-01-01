@@ -63,6 +63,8 @@ export interface StartNativeMonitorOptions {
   readonly inputDeviceId?: string
   readonly channelMode?: InputChannelMode
   readonly outputEnabled: boolean
+  readonly fxMonitorTap?: boolean
+  readonly monitorOutputGain?: number
   readonly scope?: NativeMonitorScope
   readonly inputGainDb?: number
   readonly preferredBufferSize?: number
@@ -75,6 +77,7 @@ export interface NativeMonitorInfo extends NativeDriverMeta {
   readonly sampleRate: number | null
   readonly fellBackToDefault: boolean
   readonly outputEnabled: boolean
+  readonly fxMonitorTap?: boolean
 }
 
 export interface NativeInputLevels extends NativeDriverMeta {
@@ -135,7 +138,7 @@ interface NativeAudioInputPluginBridge {
 type TauriInvokeFn = (
   cmd: string,
   args?: Record<string, unknown> | ArrayBuffer | Uint8Array,
-) => Promise<Record<string, unknown>>
+) => Promise<unknown>
 
 interface CapacitorGlobalLike {
   readonly isNativePlatform?: () => boolean
@@ -199,7 +202,8 @@ async function callNative(
   }
   const invoke = getTauriInvoke()
   if (invoke) {
-    return payload !== undefined ? invoke(tauriCmd, payload) : invoke(tauriCmd)
+    const res = payload !== undefined ? await invoke(tauriCmd, payload) : await invoke(tauriCmd)
+    return (res && typeof res === 'object' ? res : {}) as Record<string, unknown>
   }
   throw new Error('NativeAudioInput backend unavailable')
 }
@@ -341,6 +345,10 @@ export async function startNativeMonitor(
     inputDeviceId: options.inputDeviceId?.trim() ?? '',
     channelMode: options.channelMode ?? 'auto-mono',
     outputEnabled: options.outputEnabled,
+    ...(options.fxMonitorTap !== undefined ? { fxMonitorTap: options.fxMonitorTap } : {}),
+    ...(options.monitorOutputGain !== undefined && Number.isFinite(options.monitorOutputGain)
+      ? { monitorOutputGain: options.monitorOutputGain }
+      : {}),
     ...(options.scope !== undefined ? { scope: options.scope } : {}),
     ...(options.inputGainDb !== undefined ? { inputGainDb: options.inputGainDb } : {}),
     ...(options.preferredBufferSize !== undefined
@@ -355,6 +363,7 @@ export async function startNativeMonitor(
     sampleRate: parseOptionalSampleRate(res?.sampleRate),
     fellBackToDefault: res?.fellBackToDefault === true,
     outputEnabled: typeof res?.outputEnabled === 'boolean' ? res.outputEnabled : options.outputEnabled,
+    ...(typeof res?.fxMonitorTap === 'boolean' ? { fxMonitorTap: res.fxMonitorTap } : {}),
     ...parseDriverMeta(res),
   }
 }
@@ -446,7 +455,8 @@ export async function diagnoseNativeAudio(): Promise<Record<string, unknown>> {
   }
   const invoke = getTauriInvoke()
   if (invoke) {
-    return invoke('native_audio_diagnose')
+    const res = await invoke('native_audio_diagnose')
+    return (res && typeof res === 'object' ? res : {}) as Record<string, unknown>
   }
   throw new Error('NativeAudioInput backend unavailable')
 }
@@ -456,7 +466,7 @@ export async function listNativeAudioOutputs(): Promise<readonly NativeAudioOutp
   if (!invoke) {
     throw new Error('NativeAudioInput output backend unavailable')
   }
-  const response = await invoke('native_audio_list_outputs')
+  const response = (await invoke('native_audio_list_outputs')) as Record<string, unknown> | null
   const rawList = Array.isArray(response?.outputs)
     ? (response.outputs as readonly Record<string, unknown>[])
     : []
@@ -516,7 +526,9 @@ export async function configureNativePlaybackOutput(
   if (options.enabled !== undefined) {
     payload.enabled = options.enabled
   }
-  const res = await invoke('native_audio_configure_playback_output', payload)
+  const res = (await invoke('native_audio_configure_playback_output', payload)) as
+    | Record<string, unknown>
+    | null
   const driverType = parseDriverType(res?.driverType)
   const outputWarning =
     typeof res?.outputWarning === 'string' && res.outputWarning.trim().length > 0
@@ -549,4 +561,46 @@ export async function pushNativePlaybackPcm(bytes: Uint8Array | ArrayBuffer): Pr
         ? bytes
         : bytes.slice()
   await invoke('native_audio_push_playback_pcm', payload)
+}
+
+export async function pullNativeMonitorPcm(maxFrames = 2048): Promise<Float32Array<ArrayBuffer>> {
+  const invoke = getTauriInvoke()
+  if (!invoke) {
+    throw new Error('NativeAudioInput monitor PCM backend unavailable')
+  }
+  const safeMaxFrames =
+    typeof maxFrames === 'number' && Number.isFinite(maxFrames) && maxFrames >= 0
+      ? Math.floor(maxFrames)
+      : 2048
+  const raw = await invoke('native_audio_pull_monitor_pcm', { maxFrames: safeMaxFrames })
+  if (raw instanceof ArrayBuffer) {
+    const sampleCount = Math.floor(raw.byteLength / 4)
+    return sampleCount > 0 ? new Float32Array(raw, 0, sampleCount) : new Float32Array(0)
+  }
+  if (raw instanceof Float32Array && raw.buffer instanceof ArrayBuffer) {
+    return raw as Float32Array<ArrayBuffer>
+  }
+  if (raw instanceof Uint8Array) {
+    const usableBytes = raw.byteLength - (raw.byteLength % 4)
+    if (usableBytes <= 0) {
+      return new Float32Array(0)
+    }
+    if (raw.byteOffset % 4 === 0 && raw.buffer instanceof ArrayBuffer) {
+      return new Float32Array(raw.buffer, raw.byteOffset, usableBytes / 4)
+    }
+    const aligned = raw.slice(0, usableBytes)
+    return new Float32Array(aligned.buffer, 0, usableBytes / 4)
+  }
+  if (Array.isArray(raw)) {
+    const usableBytes = raw.length - (raw.length % 4)
+    if (usableBytes <= 0) {
+      return new Float32Array(0)
+    }
+    const bytes = new Uint8Array(new ArrayBuffer(usableBytes))
+    for (let i = 0; i < usableBytes; i++) {
+      bytes[i] = Number(raw[i]) & 0xff
+    }
+    return new Float32Array(bytes.buffer, 0, usableBytes / 4)
+  }
+  return new Float32Array(0)
 }

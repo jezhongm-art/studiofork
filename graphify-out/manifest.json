@@ -294,9 +294,9 @@
     "semantic_hash": ""
   },
   "src/state/StudioSessionProvider.tsx": {
-    "mtime": 1798789535.100568,
-    "seen": 1798789642.1446514,
-    "ast_hash": "2aeb9850bcbb8d0dd0c2605009be7da5",
+    "mtime": 1798791889.6976058,
+    "seen": 1798792002.3926806,
+    "ast_hash": "aeaf8577abe315f899879d2ad1a09b93",
     "semantic_hash": ""
   },
   "src/state/projectsContext.ts": {
@@ -306,9 +306,9 @@
     "semantic_hash": ""
   },
   "src/state/studioSessionContext.ts": {
-    "mtime": 1798789489.482484,
-    "seen": 1798789642.1446514,
-    "ast_hash": "c8b3d9579b5c5c266f9e9c9b9a07589c",
+    "mtime": 1798791859.641155,
+    "seen": 1798792002.3926806,
+    "ast_hash": "482e560b1853be3b07d2f6317646caf5",
     "semantic_hash": ""
   },
   "src/storage/projectStore.ts": {
@@ -330,9 +330,9 @@
     "semantic_hash": "cdaaae21e7a4363232e46220b79d6f12"
   },
   "src/types/studio.ts": {
-    "mtime": 1798789432.2026803,
-    "seen": 1798789642.1477675,
-    "ast_hash": "ddb978508ed264f97e67ef83d0db02c0",
+    "mtime": 1798791799.6904023,
+    "seen": 1798792002.4047668,
+    "ast_hash": "48dad59146da04bc001511eca983d79c",
     "semantic_hash": ""
   },
   "tests/domain.test.ts": {
@@ -366,9 +366,9 @@
     "semantic_hash": ""
   },
   "vite.config.ts": {
-    "mtime": 1798789432.2080617,
-    "seen": 1798789642.152767,
-    "ast_hash": "a6437f9191baba4fbdfb30f6c24a8a4b",
+    "mtime": 1798791799.6945937,
+    "seen": 1798792002.4105647,
+    "ast_hash": "6878ef5781e42c791d9813657b355e24",
     "semantic_hash": ""
   },
   ".claude/CLAUDE.md": {
@@ -468,9 +468,9 @@
     "semantic_hash": ""
   },
   "src/audio/webAudioEngine.ts": {
-    "mtime": 1798789489.4421866,
-    "seen": 1798789642.1260202,
-    "ast_hash": "805870f80dd744713439efee17491034",
+    "mtime": 1798791799.6793976,
+    "seen": 1798792002.3771973,
+    "ast_hash": "de4afaa069fbfcbd3a1d6796ca82d9ac",
     "semantic_hash": ""
   },
   "src/components/studio/WaveformCanvas.tsx": {
@@ -882,15 +882,15 @@
     "semantic_hash": ""
   },
   "src/components/modals/LatencyCalibrationModal.module.css": {
-    "mtime": 1798782403.6502056,
-    "seen": 1798782601.5906358,
-    "ast_hash": "7e91ce65b0982d60a204ddb17c8fabe8",
+    "mtime": 1798791859.6713114,
+    "seen": 1798792002.3792686,
+    "ast_hash": "b093e9363771488ab4c19ba1012b38e0",
     "semantic_hash": ""
   },
   "src/components/modals/LatencyCalibrationModal.tsx": {
-    "mtime": 1798789489.4977088,
-    "seen": 1798789642.1260202,
-    "ast_hash": "52a4c5471946895da0d97794d4119d44",
+    "mtime": 1798791859.643654,
+    "seen": 1798792002.3792686,
+    "ast_hash": "859ddbd3704dc0cd4766b6fa02f0aa91",
     "semantic_hash": ""
   },
   "src/domain/clipEdit.ts": {
@@ -900,9 +900,9 @@
     "semantic_hash": ""
   },
   "src/storage/audioCalibrationStore.ts": {
-    "mtime": 1798782335.2982688,
-    "seen": 1798782601.6094043,
-    "ast_hash": "db0d6841724429676d510700aed33771",
+    "mtime": 1798791859.6211078,
+    "seen": 1798792002.3926806,
+    "ast_hash": "3cb1e06900b8253439001ba9a8177619",
     "semantic_hash": ""
   },
   "tests/m7_editing_export.test.ts": {
@@ -1128,9 +1128,9 @@
     "semantic_hash": ""
   },
   "src/state/hooks/useAudioInputMonitor.ts": {
-    "mtime": 1798789489.4661732,
-    "seen": 1798789642.1446514,
-    "ast_hash": "462b78b10e052341617e703397edb776",
+    "mtime": 1798791859.6288142,
+    "seen": 1798792002.3926806,
+    "ast_hash": "67e4902fe62e12d79070763824018d88",
     "semantic_hash": ""
   },
   "tests/e2e/smoke.mjs": {
@@ -1362,15 +1362,15 @@
     "semantic_hash": ""
   },
   "src/audio/nativeAudioInput.ts": {
-    "mtime": 1798789432.1773942,
-    "seen": 1798789642.1236794,
-    "ast_hash": "303c58bf593f0f811a72606e066a1047",
+    "mtime": 1798791799.6644142,
+    "seen": 1798792002.3751626,
+    "ast_hash": "de76c822685ebd139dd19cb0bd25e079",
     "semantic_hash": ""
   },
   "tests/native_audio_input.test.ts": {
-    "mtime": 1798789535.129491,
-    "seen": 1798789642.1517673,
-    "ast_hash": "4e54f8a07e7ead1011c81d55641c8560",
+    "mtime": 1798791946.5357854,
+    "seen": 1798792002.4095542,
+    "ast_hash": "e531460b1fe1d60011e6b892d6f8fdd5",
     "semantic_hash": ""
   },
   "tests/clip_trim_latency.test.ts": {
@@ -1392,27 +1392,27 @@
     "semantic_hash": ""
   },
   "desktop/src-tauri/build.rs": {
-    "mtime": 1798789395.938724,
-    "seen": 1798789642.1076193,
-    "ast_hash": "140e504e36062f14bfda979a5b86195d",
+    "mtime": 1798791747.7628508,
+    "seen": 1798792002.3581238,
+    "ast_hash": "b2100c61d3d9074929c113b586ba7a07",
     "semantic_hash": ""
   },
   "desktop/src-tauri/capabilities/default.json": {
-    "mtime": 1798789395.9449337,
-    "seen": 1798789642.1076193,
-    "ast_hash": "40d7063ae2bc545da3d7a38f6b7ce89d",
+    "mtime": 1798791747.7628508,
+    "seen": 1798792002.3581238,
+    "ast_hash": "c5571ac1666d5862531162049e08edac",
     "semantic_hash": ""
   },
   "desktop/src-tauri/src/audio_engine.rs": {
-    "mtime": 1798789625.5514824,
-    "seen": 1798789642.1076193,
-    "ast_hash": "16fc5da5dfb24825d67ab74822177dd4",
+    "mtime": 1798791747.745201,
+    "seen": 1798792002.3581238,
+    "ast_hash": "79cea8473e06a8207c5c6b34a2888ea7",
     "semantic_hash": ""
   },
   "desktop/src-tauri/src/lib.rs": {
-    "mtime": 1798789395.9320283,
-    "seen": 1798789642.1076193,
-    "ast_hash": "f61676fc051edc78a77cc49616cdd73e",
+    "mtime": 1798791747.7571218,
+    "seen": 1798792002.3581238,
+    "ast_hash": "903e8421a6cad6e84a906a4908e6c7a2",
     "semantic_hash": ""
   },
   "desktop/src-tauri/src/main.rs": {
@@ -1440,9 +1440,15 @@
     "semantic_hash": ""
   },
   "src/audio/nativeOutputBridge.ts": {
-    "mtime": 1798789432.1614034,
-    "seen": 1798789642.1236794,
-    "ast_hash": "e4d1cb96e2edf167a39599458df4e4e2",
+    "mtime": 1798789878.0958364,
+    "seen": 1798792002.3751626,
+    "ast_hash": "31ba98917ee754a5cb120001b193fe41",
+    "semantic_hash": ""
+  },
+  "src/audio/nativeInputBridge.ts": {
+    "mtime": 1798791799.6714003,
+    "seen": 1798792002.3751626,
+    "ast_hash": "ebc5fe23ea8ec4165fd2ecec84ebf52f",
     "semantic_hash": ""
   },
   "package-lock.json": {

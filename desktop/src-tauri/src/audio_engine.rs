@@ -15,7 +15,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const MONITOR_RING_CAPACITY: usize = 4096;
-pub const MONITOR_MAX_LAG_FRAMES: usize = 256;
+pub const MONITOR_MAX_LAG_FRAMES: usize = 1024;
+pub const FX_MONITOR_RING_CAPACITY: usize = 8192;
+pub const FX_MONITOR_MAX_LAG_FRAMES: usize = 1024;
 pub const PLAYBACK_RING_CAPACITY: usize = 16384;
 pub const PLAYBACK_MAX_LAG_FRAMES: usize = 2048;
 pub const DEFAULT_PLAYBACK_SAMPLE_RATE: u32 = 48000;
@@ -126,6 +128,14 @@ pub fn input_gain_db_to_linear(db: f64) -> f32 {
     }
     let clamped = db.clamp(-24.0, 36.0);
     10.0_f64.powf(clamped / 20.0) as f32
+}
+
+#[inline]
+pub fn sanitize_monitor_output_gain(raw: Option<f64>) -> f32 {
+    match raw {
+        Some(v) if v.is_finite() => (v as f32).clamp(0.0, 2.0),
+        _ => 1.0,
+    }
 }
 
 #[inline]
@@ -913,6 +923,7 @@ pub fn mix_output_interleaved<T, F>(
     channels: usize,
     playback_active: bool,
     monitor_active: bool,
+    monitor_gain: f32,
     playback_ring: &SpscRingBuffer,
     monitor_ring: &SpscRingBuffer,
     playback_resampler: &mut StereoPlaybackResampler,
@@ -947,6 +958,12 @@ where
         monitor_ring.trim_to_max_lag();
     }
 
+    let safe_mon_gain = if monitor_gain.is_finite() {
+        monitor_gain.clamp(0.0, 2.0)
+    } else {
+        1.0
+    };
+
     let ch = channels.max(1);
     let frames = output.len() / ch;
     let mut had_underrun = false;
@@ -958,7 +975,7 @@ where
             (0.0, 0.0)
         };
         let mon = if monitor_active {
-            monitor_resampler.next_sample(monitor_ring)
+            monitor_resampler.next_sample(monitor_ring) * safe_mon_gain
         } else {
             0.0
         };
@@ -1063,6 +1080,7 @@ impl Default for ActiveStreamMeta {
 
 struct RealtimeSharedState {
     output_enabled: AtomicBool,
+    fx_monitor_tap_enabled: AtomicBool,
     recording_active: AtomicBool,
     recording_limit_reached: AtomicBool,
     playback_active: AtomicBool,
@@ -1072,9 +1090,12 @@ struct RealtimeSharedState {
     monitor_input_sample_rate: AtomicU32,
     channel_mode: AtomicU8,
     input_gain_linear_bits: AtomicU32,
+    monitor_output_gain_bits: AtomicU32,
     channel_peaks: [AtomicU32; MAX_METER_CHANNELS],
     mono_peak: AtomicU32,
     monitor_ring: SpscRingBuffer,
+    fx_monitor_ring: SpscRingBuffer,
+    fx_monitor_pull_lock: Mutex<()>,
     playback_ring: SpscRingBuffer,
     playback_push_lock: Mutex<()>,
     record_ring: SpscRingBuffer,
@@ -1086,6 +1107,7 @@ impl RealtimeSharedState {
     fn new() -> Self {
         Self {
             output_enabled: AtomicBool::new(false),
+            fx_monitor_tap_enabled: AtomicBool::new(false),
             recording_active: AtomicBool::new(false),
             recording_limit_reached: AtomicBool::new(false),
             playback_active: AtomicBool::new(false),
@@ -1095,9 +1117,15 @@ impl RealtimeSharedState {
             monitor_input_sample_rate: AtomicU32::new(DEFAULT_PLAYBACK_SAMPLE_RATE),
             channel_mode: AtomicU8::new(ChannelMode::AutoMono as u8),
             input_gain_linear_bits: AtomicU32::new(1.0f32.to_bits()),
+            monitor_output_gain_bits: AtomicU32::new(1.0f32.to_bits()),
             channel_peaks: std::array::from_fn(|_| AtomicU32::new(0)),
             mono_peak: AtomicU32::new(0),
             monitor_ring: SpscRingBuffer::new(MONITOR_RING_CAPACITY, Some(MONITOR_MAX_LAG_FRAMES)),
+            fx_monitor_ring: SpscRingBuffer::new(
+                FX_MONITOR_RING_CAPACITY,
+                Some(FX_MONITOR_MAX_LAG_FRAMES),
+            ),
+            fx_monitor_pull_lock: Mutex::new(()),
             playback_ring: SpscRingBuffer::new(
                 PLAYBACK_RING_CAPACITY,
                 Some(PLAYBACK_MAX_LAG_FRAMES * 2),
@@ -1161,6 +1189,7 @@ impl RealtimeSharedState {
         let mode = ChannelMode::from_u8(self.channel_mode.load(Ordering::Relaxed));
         let gain_linear = f32::from_bits(self.input_gain_linear_bits.load(Ordering::Relaxed));
         let push_monitor = self.output_enabled.load(Ordering::Relaxed);
+        let push_fx_monitor = self.fx_monitor_tap_enabled.load(Ordering::Relaxed);
         let push_record = self.recording_active.load(Ordering::Relaxed);
 
         let mut local_ch_peaks = [0.0f32; MAX_METER_CHANNELS];
@@ -1185,6 +1214,9 @@ impl RealtimeSharedState {
             }
             if push_monitor {
                 let _ = self.monitor_ring.push(processed);
+            }
+            if push_fx_monitor {
+                let _ = self.fx_monitor_ring.push(processed);
             }
             if push_record {
                 let _ = self.record_ring.push(processed);
@@ -1267,6 +1299,7 @@ pub struct MonitorInfoResponse {
     pub sample_rate: u32,
     pub fell_back_to_default: bool,
     pub output_enabled: bool,
+    pub fx_monitor_tap: bool,
     pub driver_type: String,
     pub driver_name: String,
     pub buffer_size_frames: u32,
@@ -1386,6 +1419,8 @@ pub struct ActiveStreamDiagnostics {
     pub is_recording: bool,
     pub track_monitor_active: bool,
     pub test_monitor_active: bool,
+    pub fx_monitor_tap_active: bool,
+    pub monitor_output_gain: f32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1427,6 +1462,8 @@ pub struct StartMonitorParams {
     pub input_device_id: String,
     pub channel_mode: ChannelMode,
     pub output_enabled: bool,
+    pub fx_monitor_tap: Option<bool>,
+    pub monitor_output_gain: Option<f64>,
     pub scope: String,
     pub input_gain_db: Option<f64>,
     pub preferred_buffer_size: u32,
@@ -1544,6 +1581,35 @@ impl AudioEngineHandle {
                 .fetch_add(dropped as u64, Ordering::Relaxed);
         }
         (written, dropped)
+    }
+
+    /// Lock-free consumer drain of mono little-endian f32 PCM bytes for WebView2 FX monitor bridge.
+    /// Bypasses the control thread completely; consumer-only mutex serializes concurrent IPC calls
+    /// while the real-time input callback pushes strictly lock-free.
+    pub fn pull_fx_monitor_pcm_bytes(&self, max_frames: usize) -> Vec<u8> {
+        let limit = max_frames.min(FX_MONITOR_MAX_LAG_FRAMES);
+        if limit == 0 || !self.shared.fx_monitor_tap_enabled.load(Ordering::Acquire) {
+            return Vec::new();
+        }
+        let _guard = self
+            .shared
+            .fx_monitor_pull_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if !self.shared.fx_monitor_tap_enabled.load(Ordering::Acquire) {
+            return Vec::new();
+        }
+        let mut scratch = [0.0f32; FX_MONITOR_MAX_LAG_FRAMES];
+        let count = self.shared.fx_monitor_ring.pop_slice(&mut scratch[..limit]);
+        if count == 0 {
+            return Vec::new();
+        }
+        let mut bytes = Vec::with_capacity(count * 4);
+        for &sample in &scratch[..count] {
+            let safe = if sample.is_finite() { sample } else { 0.0 };
+            bytes.extend_from_slice(&safe.to_le_bytes());
+        }
+        bytes
     }
 
     pub fn start_monitor(&self, params: StartMonitorParams) -> Result<MonitorInfoResponse, String> {
@@ -1688,6 +1754,7 @@ struct EngineWorker {
     track_monitor_active: bool,
     test_monitor_active: bool,
     track_output_enabled: bool,
+    track_fx_monitor_tap: bool,
     is_recording: bool,
     playback_enabled: bool,
     preferred_output_device_id: String,
@@ -1695,6 +1762,7 @@ struct EngineWorker {
     active_request_device_id: String,
     active_buffer_size: u32,
     current_input_gain_linear: f32,
+    current_monitor_output_gain: f32,
 }
 
 impl EngineWorker {
@@ -1707,6 +1775,7 @@ impl EngineWorker {
             track_monitor_active: false,
             test_monitor_active: false,
             track_output_enabled: true,
+            track_fx_monitor_tap: false,
             is_recording: false,
             playback_enabled: false,
             preferred_output_device_id: String::new(),
@@ -1714,6 +1783,7 @@ impl EngineWorker {
             active_request_device_id: String::new(),
             active_buffer_size: DEFAULT_PREFERRED_BUFFER_SIZE,
             current_input_gain_linear: 1.0,
+            current_monitor_output_gain: 1.0,
         }
     }
 
@@ -1722,7 +1792,30 @@ impl EngineWorker {
     }
 
     fn should_output_monitor(&self) -> bool {
-        !self.test_monitor_active && self.track_monitor_active && self.track_output_enabled
+        !self.test_monitor_active
+            && self.track_monitor_active
+            && self.track_output_enabled
+            && !self.track_fx_monitor_tap
+    }
+
+    fn should_tap_fx_monitor(&self) -> bool {
+        !self.test_monitor_active
+            && self.track_monitor_active
+            && self.track_fx_monitor_tap
+            && !self.track_output_enabled
+    }
+
+    fn disable_and_reset_fx_monitor_tap(&self) {
+        self.shared
+            .fx_monitor_tap_enabled
+            .store(false, Ordering::Release);
+        let _guard = self
+            .shared
+            .fx_monitor_pull_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut discard = [0.0f32; 1024];
+        while self.shared.fx_monitor_ring.pop_slice(&mut discard) > 0 {}
     }
 
     fn active_asio_driver_name(&self) -> Option<String> {
@@ -1786,7 +1879,9 @@ impl EngineWorker {
                     Err(_) => {
                         self.track_monitor_active = false;
                         self.test_monitor_active = false;
+                        self.track_fx_monitor_tap = false;
                         self.shared.output_enabled.store(false, Ordering::Release);
+                        self.disable_and_reset_fx_monitor_tap();
                         Err("Audio driver panicked while starting monitor".to_string())
                     }
                 };
@@ -1806,7 +1901,9 @@ impl EngineWorker {
                     Err(_) => {
                         self.track_monitor_active = false;
                         self.test_monitor_active = false;
+                        self.track_fx_monitor_tap = false;
                         self.shared.output_enabled.store(false, Ordering::Release);
+                        self.disable_and_reset_fx_monitor_tap();
                         Err("Audio driver panicked while starting recording".to_string())
                     }
                 };
@@ -1870,6 +1967,10 @@ impl EngineWorker {
                 is_recording: self.is_recording,
                 track_monitor_active: self.track_monitor_active,
                 test_monitor_active: self.test_monitor_active,
+                fx_monitor_tap_active: self.shared.fx_monitor_tap_enabled.load(Ordering::Acquire),
+                monitor_output_gain: f32::from_bits(
+                    self.shared.monitor_output_gain_bits.load(Ordering::Relaxed),
+                ),
             },
             playback_bridge: PlaybackBridgeDiagnostics {
                 active: playback_active,
@@ -2045,19 +2146,32 @@ impl EngineWorker {
         let prev_track = self.track_monitor_active;
         let prev_test = self.test_monitor_active;
         let prev_track_out = self.track_output_enabled;
+        let prev_track_fx_tap = self.track_fx_monitor_tap;
+        let prev_fx_tap_enabled = self.shared.fx_monitor_tap_enabled.load(Ordering::Acquire);
 
         if params.scope == "test" {
             self.test_monitor_active = true;
         } else {
             self.track_monitor_active = true;
-            self.track_output_enabled = params.output_enabled;
+            if params.fx_monitor_tap == Some(true) {
+                // Enforce mutual exclusion: FX monitor mode never mixes direct Rust monitor audio
+                self.track_output_enabled = false;
+                self.track_fx_monitor_tap = true;
+            } else {
+                self.track_output_enabled = params.output_enabled;
+                self.track_fx_monitor_tap = false;
+            }
         }
 
         if let Some(gain_db) = params.input_gain_db {
             self.current_input_gain_linear = input_gain_db_to_linear(gain_db);
         }
+        if let Some(mon_gain) = params.monitor_output_gain {
+            self.current_monitor_output_gain = sanitize_monitor_output_gain(Some(mon_gain));
+        }
 
         let effective_output = self.should_output_monitor();
+        let effective_fx_tap = self.should_tap_fx_monitor();
         self.shared
             .channel_mode
             .store(params.channel_mode as u8, Ordering::Relaxed);
@@ -2065,8 +2179,19 @@ impl EngineWorker {
             .input_gain_linear_bits
             .store(self.current_input_gain_linear.to_bits(), Ordering::Relaxed);
         self.shared
+            .monitor_output_gain_bits
+            .store(self.current_monitor_output_gain.to_bits(), Ordering::Relaxed);
+        self.shared
             .output_enabled
             .store(effective_output, Ordering::Release);
+        if !effective_fx_tap {
+            self.disable_and_reset_fx_monitor_tap();
+        } else if !prev_fx_tap_enabled {
+            self.disable_and_reset_fx_monitor_tap();
+            self.shared
+                .fx_monitor_tap_enabled
+                .store(true, Ordering::Release);
+        }
 
         let same_stream = self.input_stream.is_some()
             && self.active_request_device_id == params.input_device_id
@@ -2096,15 +2221,25 @@ impl EngineWorker {
                     self.track_monitor_active = false;
                     self.test_monitor_active = false;
                     self.track_output_enabled = prev_track_out;
+                    self.track_fx_monitor_tap = prev_track_fx_tap;
                     self.shared.output_enabled.store(false, Ordering::Release);
+                    self.disable_and_reset_fx_monitor_tap();
                 } else {
                     self.track_monitor_active = prev_track;
                     self.test_monitor_active = prev_test;
                     self.track_output_enabled = prev_track_out;
+                    self.track_fx_monitor_tap = prev_track_fx_tap;
                     let keep_output = self.should_output_monitor() && self.output_stream.is_some();
                     self.shared
                         .output_enabled
                         .store(keep_output, Ordering::Release);
+                    if self.should_tap_fx_monitor() {
+                        self.shared
+                            .fx_monitor_tap_enabled
+                            .store(true, Ordering::Release);
+                    } else {
+                        self.disable_and_reset_fx_monitor_tap();
+                    }
                     if !self.is_any_active() {
                         self.teardown_streams();
                     }
@@ -2115,19 +2250,36 @@ impl EngineWorker {
     }
 
     fn handle_stop_monitor(&mut self, scope: Option<String>) -> StopMonitorResponse {
-        match scope.as_deref() {
-            Some("test") => self.test_monitor_active = false,
-            Some("track") => self.track_monitor_active = false,
+        let stopped_track = match scope.as_deref() {
+            Some("test") => {
+                self.test_monitor_active = false;
+                false
+            }
+            Some("track") => {
+                self.track_monitor_active = false;
+                self.track_fx_monitor_tap = false;
+                true
+            }
             _ => {
                 self.track_monitor_active = false;
                 self.test_monitor_active = false;
+                self.track_fx_monitor_tap = false;
+                true
             }
-        }
+        };
 
         let effective_output = self.should_output_monitor();
+        let effective_fx_tap = self.should_tap_fx_monitor();
         self.shared
             .output_enabled
             .store(effective_output, Ordering::Release);
+        if stopped_track || !effective_fx_tap {
+            self.disable_and_reset_fx_monitor_tap();
+        } else {
+            self.shared
+                .fx_monitor_tap_enabled
+                .store(true, Ordering::Release);
+        }
 
         if !self.is_any_active() {
             self.stop_input_and_reconcile_output();
@@ -2151,7 +2303,9 @@ impl EngineWorker {
                     .record_error("restore_monitor_output", err.clone());
                 eprintln!("[studiofork-audio] failed to restore track monitor output stream: {err}");
                 self.track_monitor_active = false;
+                self.track_fx_monitor_tap = false;
                 self.shared.output_enabled.store(false, Ordering::Release);
+                self.disable_and_reset_fx_monitor_tap();
             }
         }
 
@@ -2392,12 +2546,16 @@ impl EngineWorker {
 
     fn teardown_input_only(&mut self) {
         self.shared.output_enabled.store(false, Ordering::Release);
+        self.shared
+            .fx_monitor_tap_enabled
+            .store(false, Ordering::Release);
         self.shared.recording_active.store(false, Ordering::Release);
         if let Some(inp) = self.input_stream.take() {
             let _ = inp.pause();
             drop(inp);
         }
         self.shared.monitor_ring.reset();
+        self.disable_and_reset_fx_monitor_tap();
         self.active_request_device_id.clear();
         if let Ok(mut meta) = self.shared.meta.lock() {
             meta.active = false;
@@ -2452,6 +2610,9 @@ impl EngineWorker {
 
     fn teardown_streams(&mut self) {
         self.shared.output_enabled.store(false, Ordering::Release);
+        self.shared
+            .fx_monitor_tap_enabled
+            .store(false, Ordering::Release);
         self.shared.recording_active.store(false, Ordering::Release);
         // Pause and drop output before input so ASIO callbacks detach in a clean deterministic order.
         if let Some(out) = self.output_stream.take() {
@@ -2463,6 +2624,7 @@ impl EngineWorker {
             drop(inp);
         }
         self.shared.monitor_ring.reset();
+        self.disable_and_reset_fx_monitor_tap();
         if !self.playback_enabled {
             let _guard = self
                 .shared
@@ -2481,6 +2643,7 @@ impl EngineWorker {
         self.stop_drain_thread_discard();
         self.track_monitor_active = false;
         self.test_monitor_active = false;
+        self.track_fx_monitor_tap = false;
         self.playback_enabled = false;
         self.shared.playback_active.store(false, Ordering::Release);
         self.teardown_streams();
@@ -2507,6 +2670,7 @@ impl EngineWorker {
             sample_rate: meta.sample_rate,
             fell_back_to_default,
             output_enabled: output_enabled && meta.output_active,
+            fx_monitor_tap: self.shared.fx_monitor_tap_enabled.load(Ordering::Acquire),
             driver_type: meta.driver_type,
             driver_name: meta.driver_name,
             buffer_size_frames: meta.buffer_size_frames,
@@ -3013,6 +3177,9 @@ impl EngineWorker {
         self.shared
             .output_enabled
             .store(need_monitor_output && output_stream.is_some(), Ordering::Release);
+        self.shared
+            .fx_monitor_tap_enabled
+            .store(self.should_tap_fx_monitor(), Ordering::Release);
         self.input_stream = Some(built_in.stream);
         self.output_stream = output_stream;
         self.active_request_device_id = requested_device_id.to_string();
@@ -4221,6 +4388,9 @@ fn build_typed_output_stream(
                     move |data: &mut [$ty], _| {
                         let pb_active = shared.playback_active.load(Ordering::Relaxed);
                         let mon_active = shared.output_enabled.load(Ordering::Relaxed);
+                        let mon_gain = f32::from_bits(
+                            shared.monitor_output_gain_bits.load(Ordering::Relaxed),
+                        );
                         if pb_active {
                             let pb_sr = shared.playback_sample_rate.load(Ordering::Relaxed);
                             playback_resampler.set_input_sample_rate(pb_sr);
@@ -4234,6 +4404,7 @@ fn build_typed_output_stream(
                             channels,
                             pb_active,
                             mon_active,
+                            mon_gain,
                             &shared.playback_ring,
                             &shared.monitor_ring,
                             &mut playback_resampler,
@@ -4439,15 +4610,16 @@ mod tests {
         assert_eq!(out[0], 0.0);
         assert_eq!(out[9], 9.0);
 
-        // Push 600 samples without popping: consumer must drop oldest frames and retain <= 256 freshest
-        for i in 0..600 {
+        // Push 1500 samples without popping: consumer must drop oldest frames and retain <= 1024 freshest
+        assert_eq!(MONITOR_MAX_LAG_FRAMES, 1024);
+        for i in 0..1500 {
             assert!(ring.push(i as f32));
         }
-        let mut latest = [0.0f32; 300];
+        let mut latest = [0.0f32; 1200];
         let read_count = ring.pop_slice(&mut latest);
         assert_eq!(read_count, MONITOR_MAX_LAG_FRAMES);
-        assert_eq!(latest[0], (600 - MONITOR_MAX_LAG_FRAMES) as f32);
-        assert_eq!(latest[MONITOR_MAX_LAG_FRAMES - 1], 599.0);
+        assert_eq!(latest[0], (1500 - MONITOR_MAX_LAG_FRAMES) as f32);
+        assert_eq!(latest[MONITOR_MAX_LAG_FRAMES - 1], 1499.0);
 
         // Buffer is now empty
         assert_eq!(ring.pop_slice(&mut out), 0);
@@ -4754,6 +4926,7 @@ mod tests {
             4,
             true,
             true,
+            1.0,
             &pb_ring,
             &mon_ring,
             &mut pb_resampler,
@@ -4785,6 +4958,7 @@ mod tests {
             1,
             true,
             true,
+            1.0,
             &pb_ring,
             &mon_ring,
             &mut pb_resampler,
@@ -4801,6 +4975,7 @@ mod tests {
             2,
             false,
             false,
+            1.0,
             &pb_ring,
             &mon_ring,
             &mut pb_resampler,
@@ -4809,6 +4984,156 @@ mod tests {
             sanitize_unit_f32,
         );
         assert_eq!(silent, [0.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn fx_monitor_ring_drain_le_bytes_respects_max_frames_and_lag() {
+        assert_eq!(MONITOR_MAX_LAG_FRAMES, 1024);
+        assert_eq!(FX_MONITOR_RING_CAPACITY, 8192);
+        assert_eq!(FX_MONITOR_MAX_LAG_FRAMES, 1024);
+
+        let engine = AudioEngineHandle::new();
+
+        // While tap is disabled, process_input_interleaved does not push and pull returns empty
+        engine
+            .shared
+            .process_input_interleaved(&[0.25f32, -0.25f32, 0.5f32, -0.5f32], 1, sample_f32_to_f32);
+        assert!(engine.pull_fx_monitor_pcm_bytes(2048).is_empty());
+
+        // Enable FX tap and push 4 samples via process_input_interleaved
+        engine
+            .shared
+            .fx_monitor_tap_enabled
+            .store(true, Ordering::Release);
+        let samples = [0.25f32, -0.5f32, 0.75f32, -0.125f32];
+        engine
+            .shared
+            .process_input_interleaved(&samples, 1, sample_f32_to_f32);
+
+        // Partial drain (max_frames = 2) yields exact little-endian f32 bytes
+        let first_bytes = engine.pull_fx_monitor_pcm_bytes(2);
+        assert_eq!(first_bytes.len(), 8);
+        let first_vals: Vec<f32> = first_bytes
+            .chunks_exact(4)
+            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
+        assert_eq!(first_vals, vec![0.25f32, -0.5f32]);
+
+        // Remaining 2 samples drain cleanly
+        let rest_bytes = engine.pull_fx_monitor_pcm_bytes(2048);
+        assert_eq!(rest_bytes.len(), 8);
+        let rest_vals: Vec<f32> = rest_bytes
+            .chunks_exact(4)
+            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
+        assert_eq!(rest_vals, vec![0.75f32, -0.125f32]);
+        assert!(engine.pull_fx_monitor_pcm_bytes(2048).is_empty());
+
+        // Overfill beyond FX_MONITOR_MAX_LAG_FRAMES (1024): keeps freshest 1024 samples
+        let burst: Vec<f32> = (0..1500).map(|i| (i as f32) * 0.0005).collect();
+        engine
+            .shared
+            .process_input_interleaved(&burst, 1, sample_f32_to_f32);
+        let drained = engine.pull_fx_monitor_pcm_bytes(2048);
+        assert_eq!(drained.len(), FX_MONITOR_MAX_LAG_FRAMES * 4);
+        let first_kept = f32::from_le_bytes(drained[0..4].try_into().unwrap());
+        let last_kept = f32::from_le_bytes(
+            drained[(FX_MONITOR_MAX_LAG_FRAMES - 1) * 4..FX_MONITOR_MAX_LAG_FRAMES * 4]
+                .try_into()
+                .unwrap(),
+        );
+        assert!((first_kept - (1500 - FX_MONITOR_MAX_LAG_FRAMES) as f32 * 0.0005).abs() < 1e-6);
+        assert!((last_kept - 1499.0 * 0.0005).abs() < 1e-6);
+
+        engine.shutdown();
+    }
+
+    #[test]
+    fn double_monitor_exclusion_and_direct_monitor_gain() {
+        let shared = Arc::new(RealtimeSharedState::new());
+        let mut worker = EngineWorker::new(Arc::clone(&shared));
+
+        // 1. FX monitor mode: track_fx_monitor_tap = true forces direct output_enabled = false
+        worker.track_monitor_active = true;
+        worker.track_output_enabled = false;
+        worker.track_fx_monitor_tap = true;
+        assert!(!worker.should_output_monitor());
+        assert!(worker.should_tap_fx_monitor());
+
+        // Even if both booleans were set accidentally, both helpers enforce mutual exclusion
+        worker.track_output_enabled = true;
+        assert!(!worker.should_output_monitor());
+        assert!(!worker.should_tap_fx_monitor());
+
+        // 2. Direct monitor mode: output_enabled = true, fx_monitor_tap = false
+        worker.track_fx_monitor_tap = false;
+        worker.track_output_enabled = true;
+        assert!(worker.should_output_monitor());
+        assert!(!worker.should_tap_fx_monitor());
+
+        // 3. Test scope temporarily suppresses both direct output and FX tap
+        worker.test_monitor_active = true;
+        assert!(!worker.should_output_monitor());
+        assert!(!worker.should_tap_fx_monitor());
+        worker.test_monitor_active = false;
+
+        // 4. Mixer in FX monitor mode (playback_active=true, monitor_active=false) ignores monitor_ring
+        let pb_ring = SpscRingBuffer::new(PLAYBACK_RING_CAPACITY, Some(PLAYBACK_MAX_LAG_FRAMES * 2));
+        let mon_ring = SpscRingBuffer::new(MONITOR_RING_CAPACITY, Some(MONITOR_MAX_LAG_FRAMES));
+        let mut pb_resampler = StereoPlaybackResampler::new(48000, 48000);
+        let mut mon_resampler = MonitorResampler::new(48000, 48000);
+
+        pb_ring.push_stereo_f32_slice(&[0.3, -0.4]);
+        assert!(mon_ring.push(0.5)); // must NOT leak into output in FX mode
+
+        let mut out_fx = [0.0f32; 2];
+        mix_output_interleaved(
+            &mut out_fx,
+            2,
+            true,
+            false,
+            1.0,
+            &pb_ring,
+            &mon_ring,
+            &mut pb_resampler,
+            &mut mon_resampler,
+            0.0f32,
+            sanitize_unit_f32,
+        );
+        assert!((out_fx[0] - 0.3).abs() < 1e-6);
+        assert!((out_fx[1] - (-0.4)).abs() < 1e-6);
+
+        // 5. Mixer in direct monitor mode applies monitor_output_gain
+        assert_eq!(sanitize_monitor_output_gain(Some(0.5)), 0.5);
+        assert_eq!(sanitize_monitor_output_gain(Some(-1.0)), 0.0);
+        assert_eq!(sanitize_monitor_output_gain(Some(5.0)), 2.0);
+        assert_eq!(sanitize_monitor_output_gain(Some(f64::NAN)), 1.0);
+        assert_eq!(sanitize_monitor_output_gain(None), 1.0);
+
+        let mut out_direct = [0.0f32; 2];
+        mix_output_interleaved(
+            &mut out_direct,
+            2,
+            false,
+            true,
+            0.5,
+            &pb_ring,
+            &mon_ring,
+            &mut pb_resampler,
+            &mut mon_resampler,
+            0.0f32,
+            sanitize_unit_f32,
+        );
+        // Sample 0.5 * gain 0.5 = 0.25 on both L and R
+        assert!((out_direct[0] - 0.25).abs() < 1e-6);
+        assert!((out_direct[1] - 0.25).abs() < 1e-6);
+
+        // 6. disable_and_reset_fx_monitor_tap clears flag and empties fx_monitor_ring
+        shared.fx_monitor_tap_enabled.store(true, Ordering::Release);
+        assert!(shared.fx_monitor_ring.push(0.42));
+        worker.disable_and_reset_fx_monitor_tap();
+        assert!(!shared.fx_monitor_tap_enabled.load(Ordering::Acquire));
+        assert_eq!(shared.fx_monitor_ring.available_samples(), 0);
     }
 
     #[test]
@@ -4860,6 +5185,8 @@ mod tests {
                     input_device_id: String::new(),
                     channel_mode: ChannelMode::AutoMono,
                     output_enabled: false,
+                    fx_monitor_tap: None,
+                    monitor_output_gain: None,
                     scope: "test".to_string(),
                     input_gain_db: Some(0.0),
                     preferred_buffer_size: 128,

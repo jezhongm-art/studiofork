@@ -8,6 +8,8 @@ export const DEFAULT_METRONOME_VOLUME = 0.7 as const
 export const DEFAULT_OUTPUT_DEVICE_ID = '' as const
 export type NativeBufferSize = 64 | 128 | 256
 export const DEFAULT_PREFERRED_BUFFER_SIZE: NativeBufferSize = 128 as const
+export type NativeMonitorMode = 'fx' | 'direct'
+export const DEFAULT_NATIVE_MONITOR_MODE: NativeMonitorMode = 'fx' as const
 export const DEFAULT_INPUT_GAIN_DB = 0 as const
 export const MIN_INPUT_GAIN_DB = -24 as const
 export const MAX_INPUT_GAIN_DB = 36 as const
@@ -26,6 +28,7 @@ export interface AudioCalibrationData {
   readonly inputGainDb: number
   readonly inputGainByDevice: Readonly<Record<string, number>>
   readonly preferredBufferSize: NativeBufferSize
+  readonly nativeMonitorMode: NativeMonitorMode
   readonly updatedAt: number
 }
 
@@ -75,6 +78,10 @@ export function sanitizePreferredBufferSize(value: unknown): NativeBufferSize {
   return value === 64 || value === 128 || value === 256 ? value : DEFAULT_PREFERRED_BUFFER_SIZE
 }
 
+export function sanitizeNativeMonitorMode(value: unknown): NativeMonitorMode {
+  return value === 'fx' || value === 'direct' ? value : DEFAULT_NATIVE_MONITOR_MODE
+}
+
 export function sanitizeInputGainDb(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
     return DEFAULT_INPUT_GAIN_DB
@@ -116,6 +123,7 @@ function createDefaultCalibration(): AudioCalibrationData {
     inputGainDb: DEFAULT_INPUT_GAIN_DB,
     inputGainByDevice: {},
     preferredBufferSize: DEFAULT_PREFERRED_BUFFER_SIZE,
+    nativeMonitorMode: DEFAULT_NATIVE_MONITOR_MODE,
     updatedAt: 0,
   }
 }
@@ -156,6 +164,7 @@ export function loadAudioCalibration(injectedStorage?: StorageLike): AudioCalibr
       inputGainDb: sanitizeInputGainDb(parsed.inputGainDb),
       inputGainByDevice: sanitizeInputGainByDevice(parsed.inputGainByDevice),
       preferredBufferSize: sanitizePreferredBufferSize(parsed.preferredBufferSize),
+      nativeMonitorMode: sanitizeNativeMonitorMode(parsed.nativeMonitorMode),
       updatedAt:
         typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt)
           ? parsed.updatedAt
@@ -224,6 +233,10 @@ export function saveAudioCalibration(
       patch.preferredBufferSize !== undefined
         ? sanitizePreferredBufferSize(patch.preferredBufferSize)
         : current.preferredBufferSize,
+    nativeMonitorMode:
+      patch.nativeMonitorMode !== undefined
+        ? sanitizeNativeMonitorMode(patch.nativeMonitorMode)
+        : current.nativeMonitorMode,
     updatedAt: Date.now(),
   }
   const storage = injectedStorage ?? resolveDefaultStorage()

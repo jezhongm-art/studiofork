@@ -11,6 +11,7 @@ import {
   isNativeAudioAvailable,
   listNativeAudioInputs,
   listNativeAudioOutputs,
+  pullNativeMonitorPcm,
   pushNativePlaybackPcm,
   startNativeMonitor,
   startNativeRecording,
@@ -18,10 +19,21 @@ import {
   stopNativeRecording,
 } from '../src/audio/nativeAudioInput.ts'
 import {
+  buildNativeInputBridgeWorkletSource,
+  createNativeInputBridge,
+  NATIVE_INPUT_BRIDGE_PROCESSOR_NAME,
+  NATIVE_INPUT_BRIDGE_PULL_INTERVAL_FRAMES,
+} from '../src/audio/nativeInputBridge.ts'
+import {
   buildNativeOutputBridgeWorkletSource,
   isPcmChunkAudible,
   NATIVE_OUTPUT_BRIDGE_PROCESSOR_NAME,
 } from '../src/audio/nativeOutputBridge.ts'
+import {
+  AUDIO_CALIBRATION_STORAGE_KEY,
+  loadAudioCalibration,
+  saveAudioCalibration,
+} from '../src/storage/audioCalibrationStore.ts'
 import { createWebAudioEngine } from '../src/audio/webAudioEngine.ts'
 import { createWavHeader } from '../src/audio/wavCodec.ts'
 import type { AssetStorePort, Project } from '../src/types/studio.ts'
@@ -1006,5 +1018,281 @@ describe('NativeAudioInput: Windows Tauri 2 ASIO bridge', () => {
         }
       })
     })
+  })
+
+  it('pulls raw binary monitor PCM zero-copy via pullNativeMonitorPcm and forwards FX monitor options', async () => {
+    const calls: { readonly cmd: string; readonly arg: unknown }[] = []
+    const srcFloats = new Float32Array([0.25, -0.5, 0.75, -0.125])
+    const alignedCopy = new Uint8Array(srcFloats.buffer.slice(0))
+    const unalignedBacking = new Uint8Array(alignedCopy.byteLength + 5)
+    unalignedBacking.set(alignedCopy, 1) // odd offset 1 + 4 trailing bytes (2 partial extra)
+    const unalignedView = unalignedBacking.subarray(1, 1 + alignedCopy.byteLength + 2)
+
+    let pullMode: 'arraybuffer' | 'uint8-aligned' | 'uint8-unaligned' = 'arraybuffer'
+    const invoke = async (cmd: string, arg?: unknown) => {
+      calls.push({ cmd, arg })
+      if (cmd === 'native_audio_pull_monitor_pcm') {
+        if (pullMode === 'arraybuffer') return srcFloats.buffer
+        if (pullMode === 'uint8-aligned') return alignedCopy
+        return unalignedView
+      }
+      if (cmd === 'native_audio_start_monitor') {
+        return {
+          label: '[ASIO] Yamaha Steinberg USB ASIO',
+          deviceId: 'asio:Yamaha Steinberg USB ASIO',
+          channelCount: 2,
+          sampleRate: 44100,
+          fellBackToDefault: false,
+          outputEnabled: false,
+          fxMonitorTap: true,
+          driverType: 'asio',
+          isAsio: true,
+        }
+      }
+      return {}
+    }
+
+    await withMockCapacitor(undefined, async () => {
+      await withMockTauri({ core: { invoke } }, async () => {
+        // 1. ArrayBuffer zero-copy conversion
+        pullMode = 'arraybuffer'
+        const pulledAb = await pullNativeMonitorPcm(1024)
+        assert.equal(calls[0].cmd, 'native_audio_pull_monitor_pcm')
+        assert.deepEqual(calls[0].arg, { maxFrames: 1024 })
+        assert.equal(pulledAb.buffer, srcFloats.buffer)
+        assert.deepEqual(Array.from(pulledAb), [0.25, -0.5, 0.75, -0.125])
+
+        // 2. Aligned Uint8Array zero-copy conversion
+        pullMode = 'uint8-aligned'
+        const pulledAligned = await pullNativeMonitorPcm()
+        assert.equal(pulledAligned.buffer, alignedCopy.buffer)
+        assert.deepEqual(Array.from(pulledAligned), [0.25, -0.5, 0.75, -0.125])
+
+        // 3. Unaligned Uint8Array with trailing partial bytes falls back to safe aligned copy
+        pullMode = 'uint8-unaligned'
+        const pulledUnaligned = await pullNativeMonitorPcm(512)
+        assert.deepEqual(Array.from(pulledUnaligned), [0.25, -0.5, 0.75, -0.125])
+
+        // 4. startNativeMonitor forwards fxMonitorTap & monitorOutputGain
+        const started = await startNativeMonitor({
+          inputDeviceId: 'asio:Yamaha Steinberg USB ASIO',
+          channelMode: 'ch1',
+          outputEnabled: false,
+          fxMonitorTap: true,
+          monitorOutputGain: 0.75,
+          scope: 'track',
+          preferredBufferSize: 128,
+        })
+        assert.equal(started.outputEnabled, false)
+        assert.equal(started.fxMonitorTap, true)
+        assert.deepEqual(calls[3].arg, {
+          inputDeviceId: 'asio:Yamaha Steinberg USB ASIO',
+          channelMode: 'ch1',
+          outputEnabled: false,
+          fxMonitorTap: true,
+          monitorOutputGain: 0.75,
+          scope: 'track',
+          preferredBufferSize: 128,
+        })
+      })
+
+      await withMockTauri(undefined, async () => {
+        await assert.rejects(() => pullNativeMonitorPcm(), /unavailable/i)
+      })
+    })
+  })
+
+  it('validates nativeInputBridge worklet resampling, underrun fadeout, pull cadence, and non-overlapping IPC', async () => {
+    const source = buildNativeInputBridgeWorkletSource()
+    assert.match(source, new RegExp(NATIVE_INPUT_BRIDGE_PROCESSOR_NAME))
+
+    // Evaluate real worklet source in an isolated mock AudioWorkletGlobalScope
+    type WorkletInstance = {
+      port: {
+        onmessage: ((ev: { data: unknown }) => void) | null
+        postMessage: (msg: unknown) => void
+      }
+      process: (inputs: Float32Array[][], outputs: Float32Array[][]) => boolean
+    }
+    type ProcessorCtor = new (opts?: { processorOptions?: Record<string, unknown> }) => WorkletInstance
+    const registered = new Map<string, ProcessorCtor>()
+    const postedByWorklet: unknown[] = []
+    class MockAudioWorkletProcessor {
+      port = {
+        onmessage: null as ((ev: { data: unknown }) => void) | null,
+        postMessage: (msg: unknown) => {
+          postedByWorklet.push(msg)
+        },
+      }
+    }
+    const loader = new Function(
+      'AudioWorkletProcessor',
+      'registerProcessor',
+      'sampleRate',
+      source,
+    )
+    loader(
+      MockAudioWorkletProcessor,
+      (name: string, ctor: ProcessorCtor) => {
+        registered.set(name, ctor)
+      },
+      48000,
+    )
+
+    const Ctor = registered.get(NATIVE_INPUT_BRIDGE_PROCESSOR_NAME)
+    assert.ok(Ctor, 'processor must register itself')
+
+    // 1. Passthrough (48kHz -> 48kHz) + underrun smooth fadeout + 256-frame pull trigger
+    const procPass = new Ctor({ processorOptions: { inputSampleRate: 48000 } })
+    const inChunk = new Float32Array(128)
+    inChunk.fill(0.5)
+    procPass.port.onmessage?.({ data: inChunk.buffer })
+
+    const outBlock1 = new Float32Array(128)
+    assert.equal(procPass.process([], [[outBlock1]]), true)
+    assert.ok(Math.abs(outBlock1[0] - 0.5) < 1e-6)
+    assert.ok(Math.abs(outBlock1[127] - 0.5) < 1e-6)
+    assert.equal(postedByWorklet.length, 0) // 128 < 256
+
+    // Second 128 frames: ring is empty -> smooth decay (no hard step to 0) + pull trigger at 256 frames
+    const outBlock2 = new Float32Array(128)
+    assert.equal(procPass.process([], [[outBlock2]]), true)
+    assert.ok(outBlock2[0] > 0.4 && outBlock2[0] < 0.45, `expected smooth fade, got ${outBlock2[0]}`)
+    assert.ok(outBlock2[1] < outBlock2[0])
+    assert.equal(outBlock2[127], 0)
+    assert.equal(NATIVE_INPUT_BRIDGE_PULL_INTERVAL_FRAMES, 256)
+    assert.deepEqual(postedByWorklet, [{ type: 'pull' }])
+
+    // Stop message terminates processor cleanly
+    procPass.port.onmessage?.({ data: { type: 'stop' } })
+    assert.equal(procPass.process([], [[new Float32Array(128)]]), false)
+
+    // 2. Resampling (44.1kHz ASIO -> 48kHz WebAudio): linear interpolation preserves sine energy
+    const procResamp = new Ctor({ processorOptions: { inputSampleRate: 44100 } })
+    const sine441 = new Float32Array(441)
+    for (let i = 0; i < sine441.length; i++) {
+      sine441[i] = Math.sin((2 * Math.PI * 440 * i) / 44100) * 0.8
+    }
+    procResamp.port.onmessage?.({ data: sine441.buffer })
+    let resampPeak = 0
+    for (let b = 0; b < 3; b++) {
+      const out = new Float32Array(128)
+      assert.equal(procResamp.process([], [[out]]), true)
+      for (let i = 0; i < out.length; i++) {
+        assert.ok(Number.isFinite(out[i]))
+        resampPeak = Math.max(resampPeak, Math.abs(out[i]))
+      }
+    }
+    assert.ok(resampPeak > 0.75 && resampPeak <= 0.81, `resampPeak=${resampPeak}`)
+
+    // 3. createNativeInputBridge main-thread bridge deduplicates overlapping pulls and transfers ArrayBuffer
+    const prevNodeCtor = (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode
+    const prevCreateObjUrl = URL.createObjectURL
+    const prevRevokeObjUrl = URL.revokeObjectURL
+    const postedToWorklet: { readonly msg: unknown; readonly transfer?: unknown[] }[] = []
+    const portState: { onmessage: ((ev: MessageEvent<unknown>) => void) | null } = {
+      onmessage: null,
+    }
+    let disconnected = false
+
+    class FakeAudioWorkletNode {
+      port = {
+        get onmessage() {
+          return portState.onmessage
+        },
+        set onmessage(fn: ((ev: MessageEvent<unknown>) => void) | null) {
+          portState.onmessage = fn
+        },
+        postMessage(msg: unknown, transfer?: unknown[]) {
+          postedToWorklet.push({ msg, transfer })
+        },
+      }
+      disconnect() {
+        disconnected = true
+      }
+    }
+
+    try {
+      ;(globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode = FakeAudioWorkletNode
+      URL.createObjectURL = () => 'blob:mock-native-input-bridge'
+      URL.revokeObjectURL = () => {}
+
+      const addModuleCalls: string[] = []
+      const fakeCtx = {
+        sampleRate: 48000,
+        audioWorklet: {
+          async addModule(url: string) {
+            addModuleCalls.push(url)
+          },
+        },
+      } as unknown as AudioContext
+
+      let pullCalls = 0
+      let resolvePull!: (v: Float32Array) => void
+      const bridge = await createNativeInputBridge(fakeCtx, {
+        inputSampleRate: 44100,
+        maxFramesPerPull: 1024,
+        pullPcm: () => {
+          pullCalls += 1
+          return new Promise<Float32Array>((resolve) => {
+            resolvePull = resolve
+          })
+        },
+      })
+      assert.equal(addModuleCalls.length, 1)
+
+      // Trigger two pull requests back-to-back: second must be ignored while first is in-flight
+      portState.onmessage?.({ data: { type: 'pull' } } as MessageEvent<unknown>)
+      portState.onmessage?.({ data: { type: 'pull' } } as MessageEvent<unknown>)
+      assert.equal(pullCalls, 1)
+
+      const pulledPcm = new Float32Array([0.1, 0.2, 0.3])
+      resolvePull(pulledPcm)
+      await new Promise((r) => setTimeout(r, 10))
+      assert.equal(postedToWorklet.length, 1)
+      assert.equal(postedToWorklet[0].msg, pulledPcm.buffer)
+      assert.deepEqual(postedToWorklet[0].transfer, [pulledPcm.buffer])
+
+      bridge.setInputSampleRate(48000)
+      bridge.reset()
+      bridge.dispose()
+      assert.equal(disconnected, true)
+      assert.deepEqual(postedToWorklet[1].msg, { type: 'sampleRate', sampleRate: 48000 })
+      assert.deepEqual(postedToWorklet[2].msg, { type: 'reset' })
+      assert.deepEqual(postedToWorklet[3].msg, { type: 'stop' })
+    } finally {
+      if (prevNodeCtor === undefined) {
+        delete (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode
+      } else {
+        ;(globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode = prevNodeCtor
+      }
+      URL.createObjectURL = prevCreateObjUrl
+      URL.revokeObjectURL = prevRevokeObjUrl
+    }
+  })
+
+  it('persists nativeMonitorMode (fx default / direct) in audioCalibrationStore', () => {
+    const map = new Map<string, string>()
+    const storage = {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        map.set(k, v)
+      },
+      removeItem: (k: string) => {
+        map.delete(k)
+      },
+    }
+
+    assert.equal(loadAudioCalibration(storage).nativeMonitorMode, 'fx')
+    saveAudioCalibration({ nativeMonitorMode: 'direct' }, storage)
+    assert.equal(loadAudioCalibration(storage).nativeMonitorMode, 'direct')
+    saveAudioCalibration({ nativeMonitorMode: 'fx' }, storage)
+    assert.equal(loadAudioCalibration(storage).nativeMonitorMode, 'fx')
+
+    storage.setItem(
+      AUDIO_CALIBRATION_STORAGE_KEY,
+      JSON.stringify({ nativeMonitorMode: 'invalid-mode' }),
+    )
+    assert.equal(loadAudioCalibration(storage).nativeMonitorMode, 'fx')
   })
 })

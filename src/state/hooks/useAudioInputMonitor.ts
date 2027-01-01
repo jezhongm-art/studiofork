@@ -17,13 +17,16 @@ import {
   isNativeAudioAvailable,
   startNativeMonitor,
   stopNativeMonitor,
+  type NativeMonitorInfo,
 } from '../../audio/nativeAudioInput.ts'
+import type { NativeInputBridgeHandle } from '../../audio/nativeInputBridge.ts'
 import type { createWebAudioEngine } from '../../audio/webAudioEngine.ts'
 import { getTrackInaudibleReason } from '../../domain/audible.ts'
 import {
   loadAudioCalibration,
   saveAudioCalibration,
   type NativeBufferSize,
+  type NativeMonitorMode,
 } from '../../storage/audioCalibrationStore.ts'
 import type {
   AudioTransportPort,
@@ -44,6 +47,25 @@ export function stopStreamTracks(stream: MediaStream | null): void {
       // ignore
     }
   }
+}
+
+function computeDirectMonitorGain(tracks: readonly Project['tracks'][number][]): number {
+  const monitored = tracks.filter(
+    (track) => track.kind === 'audio' && track.monitorEnabled === true,
+  )
+  if (monitored.length === 0) {
+    return 1
+  }
+  let maxGain = 0
+  for (const track of monitored) {
+    const audible = getTrackInaudibleReason(track, tracks) === null
+    const vol =
+      audible && Number.isFinite(track.volume) ? Math.min(1, Math.max(0, track.volume)) : 0
+    if (vol > maxGain) {
+      maxGain = vol
+    }
+  }
+  return Math.round(maxGain * 1000) / 1000
 }
 
 export interface UseAudioInputMonitorParams {
@@ -70,6 +92,9 @@ export function useAudioInputMonitor({
   const sharedMonitorStreamRef = useRef<MediaStream | null>(null)
   const monitorTrackCleanupRef = useRef<(() => void) | null>(null)
   const nativeMonitorActiveRef = useRef(false)
+  const nativeInputBridgeRef = useRef<NativeInputBridgeHandle | null>(null)
+  const nativeInputBridgeCtxRef = useRef<AudioContext | null>(null)
+  const lastDirectMonitorGainRef = useRef<number | null>(null)
   const monitorRequestGenRef = useRef(0)
   const monitorTipShownRef = useRef(false)
   const lastMonitorProjectIdRef = useRef(projectId)
@@ -98,6 +123,9 @@ export function useAudioInputMonitor({
   const [preferredBufferSize, setPreferredBufferSizeState] = useState<NativeBufferSize>(
     initialCalibration.preferredBufferSize,
   )
+  const [nativeMonitorMode, setNativeMonitorModeState] = useState<NativeMonitorMode>(
+    initialCalibration.nativeMonitorMode,
+  )
 
   const manualLatencyOffsetMsRef = useRef(manualLatencyOffsetMs)
   const inputChannelModeRef = useRef(inputChannelMode)
@@ -107,6 +135,7 @@ export function useAudioInputMonitor({
   const lowLatencyMonitorModeRef = useRef(lowLatencyMonitorMode)
   const inputGainDbRef = useRef(inputGainDb)
   const preferredBufferSizeRef = useRef(preferredBufferSize)
+  const nativeMonitorModeRef = useRef(nativeMonitorMode)
 
   useLayoutEffect(() => {
     manualLatencyOffsetMsRef.current = manualLatencyOffsetMs
@@ -117,6 +146,7 @@ export function useAudioInputMonitor({
     lowLatencyMonitorModeRef.current = lowLatencyMonitorMode
     inputGainDbRef.current = inputGainDb
     preferredBufferSizeRef.current = preferredBufferSize
+    nativeMonitorModeRef.current = nativeMonitorMode
   }, [
     manualLatencyOffsetMs,
     inputChannelMode,
@@ -126,6 +156,7 @@ export function useAudioInputMonitor({
     lowLatencyMonitorMode,
     inputGainDb,
     preferredBufferSize,
+    nativeMonitorMode,
   ])
 
   const supportsOutputDeviceSelection = useMemo(
@@ -143,6 +174,70 @@ export function useAudioInputMonitor({
     }
   }, [audioEngine])
 
+  const disposeNativeInputBridge = useCallback(() => {
+    const bridge = nativeInputBridgeRef.current
+    nativeInputBridgeRef.current = null
+    nativeInputBridgeCtxRef.current = null
+    if (bridge) {
+      bridge.dispose()
+    }
+    audioEngine.setMonitorInputNode?.([], null)
+  }, [audioEngine])
+
+  const buildNativeTrackStartOptions = useCallback(
+    (overrides?: {
+      readonly inputDeviceId?: string
+      readonly channelMode?: InputChannelMode
+      readonly inputGainDb?: number
+      readonly preferredBufferSize?: NativeBufferSize
+      readonly tracks?: readonly Project['tracks'][number][]
+      readonly monitorMode?: NativeMonitorMode
+    }) => {
+      const backend = getNativeAudioBackend()
+      const mode = overrides?.monitorMode ?? nativeMonitorModeRef.current
+      const inputDeviceIdVal = overrides?.inputDeviceId ?? inputDeviceIdRef.current
+      const channelModeVal = overrides?.channelMode ?? inputChannelModeRef.current
+      const inputGainDbVal = overrides?.inputGainDb ?? inputGainDbRef.current
+      const bufferSizeVal = overrides?.preferredBufferSize ?? preferredBufferSizeRef.current
+
+      if (backend === 'windows') {
+        if (mode === 'fx') {
+          return {
+            inputDeviceId: inputDeviceIdVal,
+            channelMode: channelModeVal,
+            outputEnabled: false,
+            fxMonitorTap: true,
+            scope: 'track' as const,
+            inputGainDb: inputGainDbVal,
+            preferredBufferSize: bufferSizeVal,
+          }
+        }
+        const directGain = computeDirectMonitorGain(overrides?.tracks ?? projectRef.current.tracks)
+        lastDirectMonitorGainRef.current = directGain
+        return {
+          inputDeviceId: inputDeviceIdVal,
+          channelMode: channelModeVal,
+          outputEnabled: true,
+          fxMonitorTap: false,
+          monitorOutputGain: directGain,
+          scope: 'track' as const,
+          inputGainDb: inputGainDbVal,
+          preferredBufferSize: bufferSizeVal,
+        }
+      }
+
+      return {
+        inputDeviceId: inputDeviceIdVal,
+        channelMode: channelModeVal,
+        outputEnabled: true,
+        scope: 'track' as const,
+        inputGainDb: inputGainDbVal,
+        preferredBufferSize: bufferSizeVal,
+      }
+    },
+    [projectRef],
+  )
+
   const setManualLatencyOffsetMs = useCallback((offsetMs: number) => {
     const saved = saveAudioCalibration({ manualLatencyOffsetMs: offsetMs })
     manualLatencyOffsetMsRef.current = saved.manualLatencyOffsetMs
@@ -156,17 +251,12 @@ export function useAudioInputMonitor({
       setInputChannelModeState(saved.inputChannelMode)
       audioEngine.setMonitorChannelMode(saved.inputChannelMode)
       if (isNativeAudioAvailable() && nativeMonitorActiveRef.current) {
-        void startNativeMonitor({
-          inputDeviceId: inputDeviceIdRef.current,
-          channelMode: saved.inputChannelMode,
-          outputEnabled: true,
-          scope: 'track',
-          inputGainDb: inputGainDbRef.current,
-          preferredBufferSize: preferredBufferSizeRef.current,
-        }).catch(() => {})
+        void startNativeMonitor(
+          buildNativeTrackStartOptions({ channelMode: saved.inputChannelMode }),
+        ).catch(() => {})
       }
     },
-    [audioEngine],
+    [audioEngine, buildNativeTrackStartOptions],
   )
 
   const setInputGainDb = useCallback(
@@ -176,17 +266,12 @@ export function useAudioInputMonitor({
       setInputGainDbState(saved.inputGainDb)
       audioEngine.setMonitorInputGainDb(saved.inputGainDb)
       if (isNativeAudioAvailable() && nativeMonitorActiveRef.current) {
-        void startNativeMonitor({
-          inputDeviceId: inputDeviceIdRef.current,
-          channelMode: inputChannelModeRef.current,
-          outputEnabled: true,
-          scope: 'track',
-          inputGainDb: saved.inputGainDb,
-          preferredBufferSize: preferredBufferSizeRef.current,
-        }).catch(() => {})
+        void startNativeMonitor(
+          buildNativeTrackStartOptions({ inputGainDb: saved.inputGainDb }),
+        ).catch(() => {})
       }
     },
-    [audioEngine],
+    [audioEngine, buildNativeTrackStartOptions],
   )
 
   const setPreferredBufferSize = useCallback(
@@ -195,14 +280,15 @@ export function useAudioInputMonitor({
       preferredBufferSizeRef.current = saved.preferredBufferSize
       setPreferredBufferSizeState(saved.preferredBufferSize)
       if (isNativeAudioAvailable() && nativeMonitorActiveRef.current) {
-        void startNativeMonitor({
-          inputDeviceId: inputDeviceIdRef.current,
-          channelMode: inputChannelModeRef.current,
-          outputEnabled: true,
-          scope: 'track',
-          inputGainDb: inputGainDbRef.current,
-          preferredBufferSize: saved.preferredBufferSize,
-        }).catch(() => {})
+        void startNativeMonitor(
+          buildNativeTrackStartOptions({ preferredBufferSize: saved.preferredBufferSize }),
+        )
+          .then((started) => {
+            if (nativeMonitorModeRef.current === 'fx' && started.sampleRate) {
+              nativeInputBridgeRef.current?.setInputSampleRate(started.sampleRate)
+            }
+          })
+          .catch(() => {})
       } else if (getNativeAudioBackend() === 'windows' && audioEngine.getAudioContext()) {
         void configureNativePlaybackOutput({
           preferredBufferSize: saved.preferredBufferSize,
@@ -210,7 +296,7 @@ export function useAudioInputMonitor({
         }).catch(() => {})
       }
     },
-    [audioEngine],
+    [audioEngine, buildNativeTrackStartOptions],
   )
 
   const setLowLatencyMonitorMode = useCallback(
@@ -278,6 +364,8 @@ export function useAudioInputMonitor({
 
   const stopSharedMonitorStream = useCallback(() => {
     detachMonitorTrackListeners()
+    disposeNativeInputBridge()
+    lastDirectMonitorGainRef.current = null
     if (nativeMonitorActiveRef.current) {
       nativeMonitorActiveRef.current = false
       void stopNativeMonitor('track').catch(() => {})
@@ -286,7 +374,192 @@ export function useAudioInputMonitor({
     const stream = sharedMonitorStreamRef.current
     sharedMonitorStreamRef.current = null
     stopStreamTracks(stream)
-  }, [audioEngine, detachMonitorTrackListeners])
+  }, [audioEngine, detachMonitorTrackListeners, disposeNativeInputBridge])
+
+  useEffect(() => {
+    if (typeof globalThis.addEventListener !== 'function') {
+      return
+    }
+    const handlePageHide = () => {
+      if (nativeMonitorActiveRef.current) {
+        nativeMonitorActiveRef.current = false
+        void stopNativeMonitor('track').catch(() => {})
+      }
+    }
+    globalThis.addEventListener('pagehide', handlePageHide)
+    return () => {
+      globalThis.removeEventListener('pagehide', handlePageHide)
+    }
+  }, [])
+
+  const startWindowsFxMonitorPipeline = useCallback(
+    async (
+      myGen: number,
+      overrides?: {
+        readonly inputDeviceId?: string
+        readonly inputGainDb?: number
+        readonly preferredBufferSize?: NativeBufferSize
+      },
+    ): Promise<NativeMonitorInfo | null> => {
+      await audioEngine.resumeAudio()
+      await audioEngine.ensureNativeOutputBridge?.(
+        overrides?.preferredBufferSize ?? preferredBufferSizeRef.current,
+      )
+      if (myGen !== monitorRequestGenRef.current) {
+        return null
+      }
+      const started = await startNativeMonitor(
+        buildNativeTrackStartOptions({
+          ...overrides,
+          monitorMode: 'fx',
+        }),
+      )
+      if (myGen !== monitorRequestGenRef.current) {
+        void stopNativeMonitor('track').catch(() => {})
+        return null
+      }
+      const ctx = audioEngine.getAudioContext()
+      if (!ctx) {
+        void stopNativeMonitor('track').catch(() => {})
+        throw new Error('AudioContext unavailable for native FX monitor')
+      }
+      let bridge = nativeInputBridgeRef.current
+      if (bridge && nativeInputBridgeCtxRef.current === ctx) {
+        bridge.reset()
+        if (started.sampleRate) {
+          bridge.setInputSampleRate(started.sampleRate)
+        }
+      } else {
+        disposeNativeInputBridge()
+        const { createNativeInputBridge } = await import('../../audio/nativeInputBridge.ts')
+        if (myGen !== monitorRequestGenRef.current) {
+          void stopNativeMonitor('track').catch(() => {})
+          return null
+        }
+        bridge = await createNativeInputBridge(ctx, {
+          ...(started.sampleRate ? { inputSampleRate: started.sampleRate } : {}),
+        })
+        if (myGen !== monitorRequestGenRef.current) {
+          bridge.dispose()
+          void stopNativeMonitor('track').catch(() => {})
+          return null
+        }
+        nativeInputBridgeRef.current = bridge
+        nativeInputBridgeCtxRef.current = ctx
+      }
+      nativeMonitorActiveRef.current = true
+      const latestIds = projectRef.current.tracks
+        .filter((track) => track.kind === 'audio' && track.monitorEnabled === true)
+        .map((track) => track.id)
+      if (latestIds.length === 0) {
+        stopSharedMonitorStream()
+        return null
+      }
+      const ok = audioEngine.setMonitorInputNode?.(latestIds, bridge.node) ?? false
+      if (!ok) {
+        stopSharedMonitorStream()
+        throw new Error('Failed to route native FX monitor node')
+      }
+      return started
+    },
+    [
+      audioEngine,
+      buildNativeTrackStartOptions,
+      disposeNativeInputBridge,
+      projectRef,
+      stopSharedMonitorStream,
+    ],
+  )
+
+  const setNativeMonitorMode = useCallback(
+    (mode: NativeMonitorMode) => {
+      const saved = saveAudioCalibration({ nativeMonitorMode: mode })
+      const changed = nativeMonitorModeRef.current !== saved.nativeMonitorMode
+      nativeMonitorModeRef.current = saved.nativeMonitorMode
+      setNativeMonitorModeState(saved.nativeMonitorMode)
+
+      if (!changed || getNativeAudioBackend() !== 'windows' || !nativeMonitorActiveRef.current) {
+        return
+      }
+      const activeIds = projectRef.current.tracks
+        .filter((track) => track.kind === 'audio' && track.monitorEnabled === true)
+        .map((track) => track.id)
+      if (activeIds.length === 0) {
+        return
+      }
+      const myGen = ++monitorRequestGenRef.current
+      if (saved.nativeMonitorMode === 'fx') {
+        void startWindowsFxMonitorPipeline(myGen)
+          .then((started) => {
+            if (!started || myGen !== monitorRequestGenRef.current) {
+              return
+            }
+            if (started.outputWarning) {
+              setUi((prev) => ({
+                ...prev,
+                notice: started.outputWarning!,
+              }))
+            }
+          })
+          .catch((error) => {
+            if (myGen !== monitorRequestGenRef.current) {
+              return
+            }
+            const latestProject = projectRef.current
+            for (const track of latestProject.tracks) {
+              if (track.kind === 'audio' && track.monitorEnabled === true) {
+                toggleMonitor(latestProject.id, track.id, false)
+              }
+            }
+            stopSharedMonitorStream()
+            setUi((prev) => ({
+              ...prev,
+              notice: formatMicErrorNotice(error),
+            }))
+          })
+        return
+      }
+
+      disposeNativeInputBridge()
+      void startNativeMonitor(buildNativeTrackStartOptions({ monitorMode: 'direct' }))
+        .then((started) => {
+          if (myGen !== monitorRequestGenRef.current) {
+            return
+          }
+          if (started.outputWarning) {
+            setUi((prev) => ({
+              ...prev,
+              notice: started.outputWarning!,
+            }))
+          }
+        })
+        .catch((error) => {
+          if (myGen !== monitorRequestGenRef.current) {
+            return
+          }
+          const latestProject = projectRef.current
+          for (const track of latestProject.tracks) {
+            if (track.kind === 'audio' && track.monitorEnabled === true) {
+              toggleMonitor(latestProject.id, track.id, false)
+            }
+          }
+          stopSharedMonitorStream()
+          setUi((prev) => ({
+            ...prev,
+            notice: formatMicErrorNotice(error),
+          }))
+        })
+    },
+    [
+      buildNativeTrackStartOptions,
+      disposeNativeInputBridge,
+      projectRef,
+      setUi,
+      startWindowsFxMonitorPipeline,
+      stopSharedMonitorStream,
+      toggleMonitor,
+    ],
+  )
 
   const handleMonitorConnectFailure = useCallback(
     (options: { readonly trackId?: string; readonly stopStream: boolean }) => {
@@ -384,6 +657,7 @@ export function useAudioInputMonitor({
         stream !== null && stream.getAudioTracks().some((t) => t.readyState === 'live')
 
       if (activeIds.length === 0) {
+        disposeNativeInputBridge()
         audioEngine.setMonitorInput([], null)
         const snap = transport.getSnapshot()
         const isAudioRecording =
@@ -398,6 +672,21 @@ export function useAudioInputMonitor({
       }
 
       if (isNativeAudioAvailable()) {
+        if (getNativeAudioBackend() === 'windows' && nativeMonitorActiveRef.current) {
+          if (nativeMonitorModeRef.current === 'fx') {
+            if (nativeInputBridgeRef.current) {
+              audioEngine.setMonitorInputNode?.(activeIds, nativeInputBridgeRef.current.node)
+            }
+          } else {
+            const nextGain = computeDirectMonitorGain(tracks)
+            if (nextGain !== lastDirectMonitorGainRef.current) {
+              lastDirectMonitorGainRef.current = nextGain
+              void startNativeMonitor(
+                buildNativeTrackStartOptions({ tracks, monitorMode: 'direct' }),
+              ).catch(() => {})
+            }
+          }
+        }
         return
       }
 
@@ -410,7 +699,15 @@ export function useAudioInputMonitor({
         )
       }
     },
-    [audioEngine, transport, projectRef, recordKindRef, stopSharedMonitorStream],
+    [
+      audioEngine,
+      buildNativeTrackStartOptions,
+      disposeNativeInputBridge,
+      transport,
+      projectRef,
+      recordKindRef,
+      stopSharedMonitorStream,
+    ],
   )
 
   const resetMonitorOnProjectChange = useCallback(
@@ -471,15 +768,19 @@ export function useAudioInputMonitor({
         const myGen = ++monitorRequestGenRef.current
         void (async () => {
           try {
-            const started = await startNativeMonitor({
-              inputDeviceId: saved.inputDeviceId,
-              channelMode: inputChannelModeRef.current,
-              outputEnabled: true,
-              scope: 'track',
-              inputGainDb: saved.inputGainDb,
-              preferredBufferSize: preferredBufferSizeRef.current,
-            })
-            if (myGen !== monitorRequestGenRef.current) {
+            const started =
+              getNativeAudioBackend() === 'windows' && nativeMonitorModeRef.current === 'fx'
+                ? await startWindowsFxMonitorPipeline(myGen, {
+                    inputDeviceId: saved.inputDeviceId,
+                    inputGainDb: saved.inputGainDb,
+                  })
+                : await startNativeMonitor(
+                    buildNativeTrackStartOptions({
+                      inputDeviceId: saved.inputDeviceId,
+                      inputGainDb: saved.inputGainDb,
+                    }),
+                  )
+            if (!started || myGen !== monitorRequestGenRef.current) {
               return
             }
             const latestIds = projectRef.current.tracks
@@ -581,6 +882,8 @@ export function useAudioInputMonitor({
     },
     [
       audioEngine,
+      buildNativeTrackStartOptions,
+      startWindowsFxMonitorPipeline,
       transport,
       projectRef,
       recordKindRef,
@@ -665,21 +968,34 @@ export function useAudioInputMonitor({
       }
 
       if (isNativeAudioAvailable()) {
+        const isWinFx =
+          getNativeAudioBackend() === 'windows' && nativeMonitorModeRef.current === 'fx'
         if (nativeMonitorActiveRef.current) {
+          if (isWinFx && nativeInputBridgeRef.current) {
+            audioEngine.setMonitorInputNode?.(nextMonitorIds, nativeInputBridgeRef.current.node)
+          } else if (getNativeAudioBackend() === 'windows' && !isWinFx) {
+            const nextGain = computeDirectMonitorGain(nextTracks)
+            if (nextGain !== lastDirectMonitorGainRef.current) {
+              lastDirectMonitorGainRef.current = nextGain
+              void startNativeMonitor(
+                buildNativeTrackStartOptions({ tracks: nextTracks, monitorMode: 'direct' }),
+              ).catch(() => {})
+            }
+          }
           showMonitorNotice()
           return
         }
         const myGen = ++monitorRequestGenRef.current
         void (async () => {
           try {
-            const started = await startNativeMonitor({
-              inputDeviceId: inputDeviceIdRef.current,
-              channelMode: inputChannelModeRef.current,
-              outputEnabled: true,
-              scope: 'track',
-              inputGainDb: inputGainDbRef.current,
-              preferredBufferSize: preferredBufferSizeRef.current,
-            })
+            const started = isWinFx
+              ? await startWindowsFxMonitorPipeline(myGen)
+              : await startNativeMonitor(
+                  buildNativeTrackStartOptions({ tracks: nextTracks }),
+                )
+            if (!started) {
+              return
+            }
             if (myGen !== monitorRequestGenRef.current) {
               void stopNativeMonitor('track').catch(() => {})
               return
@@ -710,7 +1026,7 @@ export function useAudioInputMonitor({
               return
             }
             toggleMonitor(currentProject.id, trackId, false)
-            nativeMonitorActiveRef.current = false
+            stopSharedMonitorStream()
             setUi((prev) => ({
               ...prev,
               notice: formatMicErrorNotice(error),
@@ -800,6 +1116,8 @@ export function useAudioInputMonitor({
     },
     [
       audioEngine,
+      buildNativeTrackStartOptions,
+      startWindowsFxMonitorPipeline,
       projectRef,
       isReadOnlyRef,
       toggleMonitor,
@@ -827,6 +1145,9 @@ export function useAudioInputMonitor({
     preferredBufferSize,
     preferredBufferSizeRef,
     setPreferredBufferSize,
+    nativeMonitorMode,
+    nativeMonitorModeRef,
+    setNativeMonitorMode,
     outputDeviceId,
     outputDeviceWarning,
     setOutputDeviceId,

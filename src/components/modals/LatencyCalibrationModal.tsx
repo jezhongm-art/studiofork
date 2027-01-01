@@ -54,6 +54,7 @@ import {
   ONSET_SEARCH_PRE_MS,
   type InputPeakSample,
   type NativeBufferSize,
+  type NativeMonitorMode,
   type OnsetCalibrationResult,
 } from '../../storage/audioCalibrationStore.ts'
 import { useStudioSession } from '../../state/studioSessionContext.ts'
@@ -95,6 +96,13 @@ interface NativeDriverStatusInfo {
 }
 
 const NATIVE_BUFFER_SIZE_OPTIONS: readonly NativeBufferSize[] = [64, 128, 256]
+const NATIVE_MONITOR_MODE_OPTIONS: readonly {
+  readonly mode: NativeMonitorMode
+  readonly label: string
+}[] = [
+  { mode: 'fx', label: 'FX・ミキサー反映（推奨）' },
+  { mode: 'direct', label: '超低遅延ダイレクト（生音）' },
+]
 
 const CALIBRATION_BEATS = 4
 const CALIBRATION_BEAT_MS = 500 // 120 BPM
@@ -278,6 +286,8 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
     setInputGainDb,
     preferredBufferSize,
     setPreferredBufferSize,
+    nativeMonitorMode,
+    setNativeMonitorMode,
     outputDeviceId,
     outputDeviceWarning,
     setOutputDeviceId,
@@ -1618,31 +1628,64 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
           </select>
 
           {nativeBackend === 'windows' && (
-            <div className={styles.bufferSizeBlock}>
-              <span className={styles.gainLabel}>ASIO / ネイティブ バッファサイズ</span>
-              <div
-                className={styles.bufferSizeGroup}
-                role="radiogroup"
-                aria-label="ASIO バッファサイズ"
-              >
-                {NATIVE_BUFFER_SIZE_OPTIONS.map((size) => {
-                  const selected = preferredBufferSize === size
-                  return (
-                    <button
-                      key={size}
-                      type="button"
-                      role="radio"
-                      aria-checked={selected}
-                      className={`${styles.channelBtn} ${selected ? styles.channelBtnActive : ''}`}
-                      onClick={() => applyPreferredBufferSize(size)}
-                      data-testid={`native-buffer-size-${size}`}
-                    >
-                      {size} samples
-                    </button>
-                  )
-                })}
+            <>
+              <div className={styles.bufferSizeBlock}>
+                <span className={styles.gainLabel}>ASIO / ネイティブ バッファサイズ</span>
+                <div
+                  className={styles.bufferSizeGroup}
+                  role="radiogroup"
+                  aria-label="ASIO バッファサイズ"
+                >
+                  {NATIVE_BUFFER_SIZE_OPTIONS.map((size) => {
+                    const selected = preferredBufferSize === size
+                    return (
+                      <button
+                        key={size}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        className={`${styles.channelBtn} ${selected ? styles.channelBtnActive : ''}`}
+                        onClick={() => applyPreferredBufferSize(size)}
+                        data-testid={`native-buffer-size-${size}`}
+                      >
+                        {size} samples
+                      </button>
+                    )
+                  })}
+                </div>
               </div>
-            </div>
+
+              <div className={styles.bufferSizeBlock}>
+                <span className={styles.gainLabel}>モニター方式</span>
+                <div
+                  className={styles.monitorModeGroup}
+                  role="radiogroup"
+                  aria-label="ネイティブモニター方式"
+                >
+                  {NATIVE_MONITOR_MODE_OPTIONS.map((opt) => {
+                    const selected = nativeMonitorMode === opt.mode
+                    return (
+                      <button
+                        key={opt.mode}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        className={`${styles.channelBtn} ${selected ? styles.channelBtnActive : ''}`}
+                        onClick={() => setNativeMonitorMode(opt.mode)}
+                        data-testid={`native-monitor-mode-${opt.mode}`}
+                      >
+                        {opt.label}
+                      </button>
+                    )
+                  })}
+                </div>
+                <p className={styles.hint}>
+                  {nativeMonitorMode === 'fx'
+                    ? 'トラックの FX（アンプ・コンプ・EQ・リバーブ）とミキサー音量／パンをリアルタイムにモニター音へ反映します。'
+                    : 'WebAudio を経由せず Rust 側で最短遅延のダイレクト生音モニターを出力します（トラック音量のみ連動）。'}
+                </p>
+              </div>
+            </>
           )}
 
           {inputTestError && (

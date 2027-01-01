@@ -239,6 +239,9 @@ export function createWebAudioEngine({
   let monitorStream: MediaStream | null = null
   let monitorSourceNode: MediaStreamAudioSourceNode | null = null
   let monitorMixer: MonoInputMixerHandle | null = null
+  let monitorExternalNode: AudioNode | null = null
+  let monitorExternalGain: GainNode | null = null
+  let monitorExternalGainDb = 0
   let monitorChannelMode: InputChannelMode = 'auto-mono'
   let monitorInputGainDb = 0
   let lowLatencyMonitorMode = true
@@ -379,7 +382,11 @@ export function createWebAudioEngine({
   }
 
   function isLowLatencyMonitorActive(): boolean {
-    return lowLatencyMonitorMode && monitorStream !== null && monitorTrackIds.length > 0
+    return (
+      lowLatencyMonitorMode &&
+      (monitorStream !== null || monitorExternalNode !== null) &&
+      monitorTrackIds.length > 0
+    )
   }
 
   function createFxBranch(
@@ -1041,6 +1048,11 @@ export function createWebAudioEngine({
           } catch {
             // ignore
           }
+          try {
+            monitorExternalGain?.disconnect(bus.fxInput)
+          } catch {
+            // ignore
+          }
           connectedMonitorTrackIds.delete(trackId)
         }
         if (liveRoutedTrackIds.has(trackId)) {
@@ -1070,6 +1082,21 @@ export function createWebAudioEngine({
         // ignore
       }
       monitorSourceNode = null
+    }
+    if (monitorExternalGain) {
+      if (monitorExternalNode) {
+        try {
+          monitorExternalNode.disconnect(monitorExternalGain)
+        } catch {
+          // ignore
+        }
+      }
+      try {
+        monitorExternalGain.disconnect()
+      } catch {
+        // ignore
+      }
+      monitorExternalGain = null
     }
     connectedMonitorTrackIds.clear()
   }
@@ -1110,6 +1137,73 @@ export function createWebAudioEngine({
   }
 
   function syncMonitorRouting(audioCtx: AudioContext, allowEnsureBuses = true): boolean {
+    if (monitorExternalNode !== null && monitorTrackIds.length > 0) {
+      if (allowEnsureBuses && monitorTrackIds.some((id) => !trackBuses.has(id))) {
+        applyTrackBusParams(audioCtx, project, true)
+      }
+      if (!monitorExternalGain) {
+        disconnectMonitorNode()
+        try {
+          const gain = audioCtx.createGain()
+          gain.gain.setValueAtTime(
+            monitorExternalGainDb === 0 ? 1 : dbToLinearGain(monitorExternalGainDb),
+            audioCtx.currentTime,
+          )
+          monitorExternalNode.connect(gain)
+          monitorExternalGain = gain
+        } catch (error) {
+          disconnectMonitorNode()
+          console.warn('[audio]', { event: 'monitor-external-node-error', error: String(error) })
+          syncLowLatencyMonitorState(audioCtx)
+          return false
+        }
+      } else {
+        const targetGain = monitorExternalGainDb === 0 ? 1 : dbToLinearGain(monitorExternalGainDb)
+        monitorExternalGain.gain.setTargetAtTime(
+          targetGain,
+          audioCtx.currentTime,
+          PARAM_TIME_CONSTANT_SEC,
+        )
+      }
+      const desiredSet = new Set(monitorTrackIds)
+      for (const prevId of [...connectedMonitorTrackIds]) {
+        if (!desiredSet.has(prevId) || !trackBuses.has(prevId)) {
+          const bus = trackBuses.get(prevId)
+          if (bus) {
+            try {
+              monitorExternalGain.disconnect(bus.fxInput)
+            } catch {
+              // ignore
+            }
+          }
+          connectedMonitorTrackIds.delete(prevId)
+        }
+      }
+      let connectFailed = false
+      for (const trackId of desiredSet) {
+        if (connectedMonitorTrackIds.has(trackId)) {
+          continue
+        }
+        const bus = trackBuses.get(trackId)
+        if (!bus) {
+          continue
+        }
+        try {
+          monitorExternalGain.connect(bus.fxInput)
+          connectedMonitorTrackIds.add(trackId)
+        } catch (error) {
+          connectFailed = true
+          console.warn('[audio]', {
+            event: 'monitor-external-connect-error',
+            trackId,
+            error: String(error),
+          })
+        }
+      }
+      syncLowLatencyMonitorState(audioCtx)
+      return !connectFailed && connectedMonitorTrackIds.size > 0
+    }
+
     if (!monitorStream || monitorTrackIds.length === 0) {
       disconnectMonitorNode()
       syncLowLatencyMonitorState(audioCtx)
@@ -2252,6 +2346,7 @@ export function createWebAudioEngine({
       stopAudioTimers()
       cancelActiveSources()
       monitorStream = null
+      monitorExternalNode = null
       monitorTrackIds = []
       teardownFallback()
       autoPitchClient.dispose()
@@ -2428,6 +2523,10 @@ export function createWebAudioEngine({
       if (inputGainDb !== undefined) {
         monitorInputGainDb = inputGainDb
       }
+      if (monitorExternalNode !== null) {
+        disconnectMonitorNode()
+        monitorExternalNode = null
+      }
       if (monitorStream !== stream) {
         disconnectMonitorNode()
       }
@@ -2445,6 +2544,85 @@ export function createWebAudioEngine({
         return false
       }
       return syncMonitorRouting(audioCtx)
+    },
+
+    setMonitorInputNode(
+      trackIds: readonly string[],
+      sourceNode: AudioNode | null,
+      inputGainDb?: number,
+    ): boolean {
+      if (monitorStream !== null) {
+        disconnectMonitorNode()
+        monitorStream = null
+      }
+      if (monitorExternalNode !== sourceNode) {
+        disconnectMonitorNode()
+      }
+      monitorExternalNode = sourceNode
+      monitorExternalGainDb =
+        typeof inputGainDb === 'number' && Number.isFinite(inputGainDb) ? inputGainDb : 0
+      monitorTrackIds = [...trackIds]
+      if (!sourceNode || monitorTrackIds.length === 0) {
+        disconnectMonitorNode()
+        if (ctx) {
+          syncLowLatencyMonitorState(ctx)
+        }
+        return true
+      }
+      const audioCtx = ensureAudioContext()
+      if (!audioCtx) {
+        return false
+      }
+      return syncMonitorRouting(audioCtx)
+    },
+
+    async ensureNativeOutputBridge(preferredBufferSize?: number): Promise<boolean> {
+      if (getNativeAudioBackend() !== 'windows') {
+        return true
+      }
+      const audioCtx = ensureAudioContext()
+      if (!audioCtx || !masterOutputBus) {
+        return false
+      }
+      if (nativeBridgeReadyPromise) {
+        await nativeBridgeReadyPromise
+      }
+      if (nativeOutputBridge) {
+        return true
+      }
+      const targetCtx = audioCtx
+      const targetBus = masterOutputBus
+      const bridgeGen = lifecycleGen
+      const retryPromise = import('./nativeOutputBridge.ts')
+        .then(({ createNativeOutputBridge }) =>
+          createNativeOutputBridge(targetCtx, targetBus, {
+            outputDeviceId,
+            ...(preferredBufferSize !== undefined ? { preferredBufferSize } : {}),
+          }),
+        )
+        .then((handle) => {
+          if (bridgeGen !== lifecycleGen || ctx !== targetCtx) {
+            handle.dispose()
+            return
+          }
+          nativeOutputBridge = handle
+          lastOutputWarning = handle.getLastOutputInfo()?.outputWarning ?? null
+          if (destinationGain) {
+            destinationGain.gain.setValueAtTime(0, targetCtx.currentTime)
+          }
+        })
+        .catch((err) => {
+          console.warn('[audio]', {
+            event: 'native-output-bridge-retry-failed',
+            error: String(err),
+          })
+          if (bridgeGen === lifecycleGen && ctx === targetCtx && destinationGain) {
+            destinationGain.gain.setValueAtTime(1, targetCtx.currentTime)
+          }
+        })
+      nativeBridgeReadyPromise = retryPromise
+      await retryPromise
+      return nativeOutputBridge !== null
     },
 
     async recoverMonitorAudio(): Promise<AudioEngineStatus> {
