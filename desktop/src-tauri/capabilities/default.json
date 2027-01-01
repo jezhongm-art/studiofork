@@ -1,0 +1,13 @@
+{
+  "identifier": "default",
+  "description": "StudioFork desktop native audio bridge scoped strictly to production and local dev origins",
+  "windows": ["main"],
+  "remote": {
+    "urls": [
+      "https://studiofork.kksozjiwbx.workers.dev/*",
+      "http://127.0.0.1:*/*",
+      "http://localhost:*/*"
+    ]
+  },
+  "permissions": ["core:default"]
+}

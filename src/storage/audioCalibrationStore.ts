@@ -6,6 +6,8 @@ export const DEFAULT_INPUT_CHANNEL_MODE: InputChannelMode = 'auto-mono'
 export const DEFAULT_LOW_LATENCY_MONITOR_MODE = true as const
 export const DEFAULT_METRONOME_VOLUME = 0.7 as const
 export const DEFAULT_OUTPUT_DEVICE_ID = '' as const
+export type NativeBufferSize = 64 | 128 | 256
+export const DEFAULT_PREFERRED_BUFFER_SIZE: NativeBufferSize = 128 as const
 export const DEFAULT_INPUT_GAIN_DB = 0 as const
 export const MIN_INPUT_GAIN_DB = -24 as const
 export const MAX_INPUT_GAIN_DB = 36 as const
@@ -23,6 +25,7 @@ export interface AudioCalibrationData {
   readonly metronomeVolume: number
   readonly inputGainDb: number
   readonly inputGainByDevice: Readonly<Record<string, number>>
+  readonly preferredBufferSize: NativeBufferSize
   readonly updatedAt: number
 }
 
@@ -68,6 +71,10 @@ export function sanitizeOutputDeviceId(value: unknown): string {
   return value.trim().slice(0, 256)
 }
 
+export function sanitizePreferredBufferSize(value: unknown): NativeBufferSize {
+  return value === 64 || value === 128 || value === 256 ? value : DEFAULT_PREFERRED_BUFFER_SIZE
+}
+
 export function sanitizeInputGainDb(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
     return DEFAULT_INPUT_GAIN_DB
@@ -108,6 +115,7 @@ function createDefaultCalibration(): AudioCalibrationData {
     metronomeVolume: DEFAULT_METRONOME_VOLUME,
     inputGainDb: DEFAULT_INPUT_GAIN_DB,
     inputGainByDevice: {},
+    preferredBufferSize: DEFAULT_PREFERRED_BUFFER_SIZE,
     updatedAt: 0,
   }
 }
@@ -147,6 +155,7 @@ export function loadAudioCalibration(injectedStorage?: StorageLike): AudioCalibr
       metronomeVolume: sanitizeMetronomeVolume(parsed.metronomeVolume),
       inputGainDb: sanitizeInputGainDb(parsed.inputGainDb),
       inputGainByDevice: sanitizeInputGainByDevice(parsed.inputGainByDevice),
+      preferredBufferSize: sanitizePreferredBufferSize(parsed.preferredBufferSize),
       updatedAt:
         typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt)
           ? parsed.updatedAt
@@ -211,6 +220,10 @@ export function saveAudioCalibration(
         : current.metronomeVolume,
     inputGainDb: nextInputGainDb,
     inputGainByDevice: gainMap,
+    preferredBufferSize:
+      patch.preferredBufferSize !== undefined
+        ? sanitizePreferredBufferSize(patch.preferredBufferSize)
+        : current.preferredBufferSize,
     updatedAt: Date.now(),
   }
   const storage = injectedStorage ?? resolveDefaultStorage()

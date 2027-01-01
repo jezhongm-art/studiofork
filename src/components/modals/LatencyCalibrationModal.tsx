@@ -5,14 +5,18 @@ import {
   acquireAudioInputStream,
   applyZeroLatencySoftClip,
   computeMonoMixedPeak,
+  extractAudioProcessingFlags,
   inputGainDbToLinear,
+  type AudioInputProcessingFlags,
 } from '../../audio/monoInputMixer.ts'
 import {
+  getNativeAudioBackend,
   getNativeInputLevels,
-  isIosNativeAudioAvailable,
+  isNativeAudioAvailable,
   listNativeAudioInputs,
   startNativeMonitor,
   stopNativeMonitor,
+  type NativeDriverType,
 } from '../../audio/nativeAudioInput.ts'
 import {
   clampManualLatencyOffsetMs,
@@ -36,6 +40,7 @@ import {
   ONSET_SEARCH_POST_MS,
   ONSET_SEARCH_PRE_MS,
   type InputPeakSample,
+  type NativeBufferSize,
   type OnsetCalibrationResult,
 } from '../../storage/audioCalibrationStore.ts'
 import { useStudioSession } from '../../state/studioSessionContext.ts'
@@ -58,7 +63,19 @@ interface InputTestInfo {
   readonly channelCount: number
   readonly sampleRate: number | null
   readonly fellBackToDefault: boolean
+  readonly processingFlags?: AudioInputProcessingFlags
 }
+
+interface NativeDriverStatusInfo {
+  readonly driverType: NativeDriverType | null
+  readonly driverName: string
+  readonly bufferSizeFrames: number | null
+  readonly sampleRate: number | null
+  readonly estimatedRoundTripMs: number | null
+  readonly isAsio: boolean
+}
+
+const NATIVE_BUFFER_SIZE_OPTIONS: readonly NativeBufferSize[] = [64, 128, 256]
 
 const CALIBRATION_BEATS = 4
 const CALIBRATION_BEAT_MS = 500 // 120 BPM
@@ -152,11 +169,25 @@ const LATENCY_PRESETS: readonly {
   { ms: 180, label: 'Bluetooth (+180ms)' },
 ]
 
+function listEnabledProcessingFlagLabels(
+  flags: AudioInputProcessingFlags | undefined,
+): readonly string[] {
+  if (!flags) {
+    return []
+  }
+  const active: string[] = []
+  if (flags.noiseSuppression === true) active.push('ノイズ抑制 ON')
+  if (flags.echoCancellation === true) active.push('エコーキャンセル ON')
+  if (flags.autoGainControl === true) active.push('自動ゲイン制御 ON')
+  if (flags.voiceIsolation === true) active.push('音声分離 ON')
+  return active
+}
+
 async function listAudioDevices(
   kind: 'audioinput' | 'audiooutput',
   fallbackPrefix: string,
 ): Promise<readonly AudioDeviceOption[]> {
-  if (kind === 'audioinput' && isIosNativeAudioAvailable()) {
+  if (kind === 'audioinput' && isNativeAudioAvailable()) {
     try {
       const nativeInputs = await listNativeAudioInputs()
       return nativeInputs.map((item) => ({ deviceId: item.deviceId, label: item.label }))
@@ -202,6 +233,8 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
     setInputDeviceId,
     inputGainDb,
     setInputGainDb,
+    preferredBufferSize,
+    setPreferredBufferSize,
     outputDeviceId,
     setOutputDeviceId,
     supportsOutputDeviceSelection,
@@ -264,13 +297,19 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
   }
   const [inputTestInfo, setInputTestInfo] = useState<InputTestInfo | null>(null)
   const [inputTestError, setInputTestError] = useState<string | null>(null)
+  const [nativeDriverInfo, setNativeDriverInfo] = useState<NativeDriverStatusInfo | null>(null)
+
+  const nativeBackend = getNativeAudioBackend()
+  const isNative = nativeBackend !== null
 
   const inputChannelModeRef = useRef(inputChannelMode)
   const inputGainDbRef = useRef(inputGainDb)
+  const preferredBufferSizeRef = useRef(preferredBufferSize)
   useLayoutEffect(() => {
     inputChannelModeRef.current = inputChannelMode
     inputGainDbRef.current = inputGainDb
-  }, [inputChannelMode, inputGainDb])
+    preferredBufferSizeRef.current = preferredBufferSize
+  }, [inputChannelMode, inputGainDb, preferredBufferSize])
 
   const clickTimesRef = useRef<number[]>([])
   const timersRef = useRef<number[]>([])
@@ -328,10 +367,39 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
           outputEnabled: false,
           scope: 'test',
           inputGainDb: nextDb,
+          preferredBufferSize: preferredBufferSizeRef.current,
         }).catch(() => {})
       }
     },
     [hasActiveTrackMonitor, inputDeviceId, setInputGainDb],
+  )
+
+  const applyPreferredBufferSize = useCallback(
+    (nextSize: NativeBufferSize) => {
+      setPreferredBufferSize(nextSize)
+      if (inputTestNativeActiveRef.current) {
+        void startNativeMonitor({
+          inputDeviceId,
+          channelMode: inputChannelModeRef.current,
+          outputEnabled: false,
+          scope: 'test',
+          inputGainDb: inputGainDbRef.current,
+          preferredBufferSize: nextSize,
+        })
+          .then((started) => {
+            setNativeDriverInfo({
+              driverType: started.driverType ?? null,
+              driverName: started.driverName || started.label,
+              bufferSizeFrames: started.bufferSizeFrames ?? null,
+              sampleRate: started.sampleRate,
+              estimatedRoundTripMs: started.estimatedRoundTripMs ?? null,
+              isAsio: started.isAsio === true || started.driverType === 'asio',
+            })
+          })
+          .catch(() => {})
+      }
+    },
+    [inputDeviceId, setPreferredBufferSize],
   )
 
   const clearTestTimers = useCallback(() => {
@@ -451,13 +519,14 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
     }
 
     try {
-      if (isIosNativeAudioAvailable()) {
+      if (isNativeAudioAvailable()) {
         const started = await startNativeMonitor({
           inputDeviceId,
           channelMode: inputChannelMode,
           outputEnabled: false,
           scope: 'test',
           inputGainDb: inputGainDbRef.current,
+          preferredBufferSize: preferredBufferSizeRef.current,
         })
         if (myGen !== inputTestGenRef.current) {
           void stopNativeMonitor('test').catch(() => {})
@@ -467,6 +536,14 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
         const detectedChannels = Math.max(1, Math.min(8, started.channelCount))
         meterFillRefs.current.length = detectedChannels
         meterDbRefs.current.length = detectedChannels
+        setNativeDriverInfo({
+          driverType: started.driverType ?? (nativeBackend === 'ios' ? 'coreaudio' : null),
+          driverName: started.driverName || started.label,
+          bufferSizeFrames: started.bufferSizeFrames ?? null,
+          sampleRate: started.sampleRate,
+          estimatedRoundTripMs: started.estimatedRoundTripMs ?? null,
+          isAsio: started.isAsio === true || started.driverType === 'asio',
+        })
         setInputTestInfo({
           label: started.label || '既定の入力デバイス',
           channelCount: detectedChannels,
@@ -528,6 +605,7 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
       let rawChannels: number
       let sampleRate: number | null
       let fellBackToDefault = false
+      let processingFlags: AudioInputProcessingFlags | undefined
 
       if (canReuseShared) {
         stream = shared
@@ -537,6 +615,7 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
         rawChannels = typeof ch === 'number' && Number.isFinite(ch) && ch > 0 ? Math.floor(ch) : 2
         const sr = sharedSettings?.sampleRate
         sampleRate = typeof sr === 'number' && Number.isFinite(sr) && sr > 0 ? Math.round(sr) : null
+        processingFlags = extractAudioProcessingFlags(sharedSettings)
       } else {
         const acquired = await acquireAudioInputStream(
           inputDeviceId,
@@ -558,6 +637,7 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
         rawChannels = acquired.channelCount
         sampleRate = acquired.sampleRate
         fellBackToDefault = acquired.fellBackToDefault
+        processingFlags = acquired.processingFlags
       }
 
       const AudioCtxCtor =
@@ -601,6 +681,7 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
         channelCount: detectedChannels,
         sampleRate: sampleRate ?? (ctx.sampleRate || null),
         fellBackToDefault,
+        ...(processingFlags ? { processingFlags } : {}),
       })
 
       let lowMixSinceMs: number | null = null
@@ -681,6 +762,7 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
   }, [
     inputDeviceId,
     inputChannelMode,
+    nativeBackend,
     getLiveSharedMonitorStream,
     getAudioLatencyBreakdown,
     releaseInputTestResources,
@@ -785,10 +867,21 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
       supportsOutputDeviceSelection
         ? listAudioDevices('audiooutput', '出力デバイス')
         : Promise.resolve<readonly AudioDeviceOption[]>([]),
-    ]).then(([inputs, outputs]) => {
+      isNativeAudioAvailable() ? getNativeInputLevels().catch(() => null) : Promise.resolve(null),
+    ]).then(([inputs, outputs, levels]) => {
       if (active) {
         setInputDevices(inputs)
         setOutputDevices(outputs)
+        if (levels && (levels.label || levels.driverName || levels.driverType)) {
+          setNativeDriverInfo({
+            driverType: levels.driverType ?? (getNativeAudioBackend() === 'ios' ? 'coreaudio' : null),
+            driverName: levels.driverName || levels.label,
+            bufferSizeFrames: levels.bufferSizeFrames ?? null,
+            sampleRate: levels.sampleRate,
+            estimatedRoundTripMs: levels.estimatedRoundTripMs ?? null,
+            isAsio: levels.isAsio === true || levels.driverType === 'asio',
+          })
+        }
       }
     })
     return () => {
@@ -923,12 +1016,13 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
     }
 
     try {
-      if (isIosNativeAudioAvailable()) {
+      if (isNativeAudioAvailable()) {
         await startNativeMonitor({
           inputDeviceId,
           channelMode: inputChannelModeRef.current,
           outputEnabled: false,
           scope: 'test',
+          preferredBufferSize: preferredBufferSizeRef.current,
         })
         if (myGen !== onsetGenRef.current) {
           void stopNativeMonitor('test').catch(() => {})
@@ -1197,6 +1291,41 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
   const hasSavedOutputDeviceInList =
     outputDeviceId === '' || outputDevices.some((item) => item.deviceId === outputDeviceId)
 
+  const activeProcessingLabels = !isNative
+    ? listEnabledProcessingFlagLabels(inputTestInfo?.processingFlags)
+    : []
+  const isAsioActive =
+    isNative &&
+    (nativeDriverInfo?.isAsio === true ||
+      nativeDriverInfo?.driverType === 'asio' ||
+      inputDeviceId.startsWith('asio:'))
+  const driverStatusText = (() => {
+    if (!isNative) {
+      return 'ブラウザ音声（WASAPI 共有 / CoreAudio）※Web ブラウザは ASIO 非対応'
+    }
+    const buf = nativeDriverInfo ? nativeDriverInfo.bufferSizeFrames : preferredBufferSize
+    const sr = nativeDriverInfo?.sampleRate ?? latencyBreakdown.outputSampleRate
+    const rtMs =
+      nativeDriverInfo?.estimatedRoundTripMs ??
+      (buf && buf > 0 && sr && sr > 0 ? Math.round(((buf * 2) / sr) * 10000) / 10 : null)
+    const bufPart = buf && buf > 0 ? `${buf} samples` : '既定バッファ'
+    if (isAsioActive) {
+      const name =
+        nativeDriverInfo?.driverName ||
+        (inputDeviceId.startsWith('asio:') ? inputDeviceId.slice(5) : 'ASIO')
+      const srPart = sr ? `${sr} Hz` : '-- Hz'
+      const rtPart = rtMs !== null && rtMs > 0 ? ` / 推定往復 ${rtMs.toFixed(1)} ms` : ''
+      return `ASIO 稼働中 · ${name} · ${bufPart} / ${srPart}${rtPart}`
+    }
+    const driverLabel =
+      nativeDriverInfo?.driverType === 'wasapi'
+        ? 'WASAPI'
+        : nativeDriverInfo?.driverType === 'coreaudio' || nativeBackend === 'ios'
+          ? 'CoreAudio'
+          : 'WASAPI / CoreAudio'
+    return `ネイティブ音声（${driverLabel}）· ${bufPart}${sr ? ` / ${sr} Hz` : ''}`
+  })()
+
   const commitDraft = (raw: string) => {
     setDraftValue(null)
     const parsed = Number(raw)
@@ -1251,6 +1380,20 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
         )}
 
         <div className={styles.section}>
+          <div
+            className={`${styles.driverStatusBadge} ${
+              isAsioActive
+                ? styles.driverStatusAsio
+                : isNative
+                  ? styles.driverStatusNative
+                  : styles.driverStatusWeb
+            } tabular-nums`}
+            data-testid="audio-driver-status"
+          >
+            <span className={styles.driverStatusDot} aria-hidden="true" />
+            <span>{driverStatusText}</span>
+          </div>
+
           <div className={styles.sectionHeader}>
             <label htmlFor="audio-input-device-select" className={styles.sectionLabel}>
               <Mic size={14} aria-hidden="true" />
@@ -1303,6 +1446,7 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
               stopInputTest()
               setInputTestInfo(null)
               setInputTestError(null)
+              setNativeDriverInfo(null)
               setAutoGainFeedback(null)
               setInputDeviceId(e.target.value)
             }}
@@ -1320,6 +1464,34 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
               </option>
             ))}
           </select>
+
+          {nativeBackend === 'windows' && (
+            <div className={styles.bufferSizeBlock}>
+              <span className={styles.gainLabel}>ASIO / ネイティブ バッファサイズ</span>
+              <div
+                className={styles.bufferSizeGroup}
+                role="radiogroup"
+                aria-label="ASIO バッファサイズ"
+              >
+                {NATIVE_BUFFER_SIZE_OPTIONS.map((size) => {
+                  const selected = preferredBufferSize === size
+                  return (
+                    <button
+                      key={size}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      className={`${styles.channelBtn} ${selected ? styles.channelBtnActive : ''}`}
+                      onClick={() => applyPreferredBufferSize(size)}
+                      data-testid={`native-buffer-size-${size}`}
+                    >
+                      {size} samples
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
 
           {inputTestError && (
             <p className={styles.errorHint} role="alert">
@@ -1341,6 +1513,16 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
               {inputTestInfo.fellBackToDefault && (
                 <p className={styles.warnHint}>
                   選択したデバイスが見つからなかったため既定の入力を使用しています。
+                </p>
+              )}
+              {activeProcessingLabels.length > 0 && (
+                <p
+                  className={styles.processingWarnBanner}
+                  role="alert"
+                  data-testid="browser-processing-warn"
+                >
+                  ブラウザのノイズ抑制／音声処理が ON のため小さい音が途切れることがあります（実測:{' '}
+                  {activeProcessingLabels.join(' / ')}）
                 </p>
               )}
               {getRequiredChannelsForMode(inputChannelMode) > inputTestInfo.channelCount && (

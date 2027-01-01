@@ -523,6 +523,7 @@ export interface PrepareMicOptions {
   readonly inputChannelMode?: InputChannelMode
   readonly inputDeviceId?: string
   readonly inputGainDb?: number
+  readonly preferredBufferSize?: number
 }
 
 export interface MicRecorderPort {

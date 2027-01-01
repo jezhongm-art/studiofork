@@ -5,6 +5,7 @@ import {
   acquireAudioInputStream,
   computeMonoMixedPeak,
   createMonoInputMixer,
+  extractAudioProcessingFlags,
   getMultiChannelModeGains,
   inputGainDbToLinear,
 } from '../src/audio/monoInputMixer.ts'
@@ -15,11 +16,13 @@ import {
   AUDIO_CALIBRATION_STORAGE_KEY,
   computeRecommendedInputGainDb,
   DEFAULT_INPUT_GAIN_DB,
+  DEFAULT_PREFERRED_BUFFER_SIZE,
   loadAudioCalibration,
   MAX_INPUT_GAIN_DB,
   MIN_INPUT_GAIN_DB,
   sanitizeInputChannelMode,
   sanitizeInputGainDb,
+  sanitizePreferredBufferSize,
   saveAudioCalibration,
 } from '../src/storage/audioCalibrationStore.ts'
 import type {
@@ -1113,6 +1116,98 @@ describe('Input Gain Management: createMonoInputMixer gain stage & safetyShaper'
     mixer.disconnect()
     for (const node of createdNodes) {
       assert.equal(node.disconnected, true)
+    }
+  })
+})
+
+describe('Native Buffer Size & Processing Flags', () => {
+  it('sanitizes and persists preferredBufferSize (64/128/256) with 128 fallback on invalid input', () => {
+    assert.equal(DEFAULT_PREFERRED_BUFFER_SIZE, 128)
+    assert.equal(sanitizePreferredBufferSize(64), 64)
+    assert.equal(sanitizePreferredBufferSize(128), 128)
+    assert.equal(sanitizePreferredBufferSize(256), 256)
+    assert.equal(sanitizePreferredBufferSize(512), 128)
+    assert.equal(sanitizePreferredBufferSize(Number.NaN), 128)
+    assert.equal(sanitizePreferredBufferSize('64'), 128)
+    assert.equal(sanitizePreferredBufferSize(undefined), 128)
+
+    const map = new Map<string, string>()
+    const storage: StorageLike = {
+      getItem: (key) => map.get(key) ?? null,
+      setItem: (key, val) => {
+        map.set(key, val)
+      },
+      removeItem: (key) => {
+        map.delete(key)
+      },
+    }
+
+    assert.equal(loadAudioCalibration(storage).preferredBufferSize, 128)
+    saveAudioCalibration({ preferredBufferSize: 64 }, storage)
+    assert.equal(loadAudioCalibration(storage).preferredBufferSize, 64)
+    saveAudioCalibration({ preferredBufferSize: 256 }, storage)
+    assert.equal(loadAudioCalibration(storage).preferredBufferSize, 256)
+
+    // Corrupted persisted value falls back to 128
+    storage.setItem(AUDIO_CALIBRATION_STORAGE_KEY, JSON.stringify({ preferredBufferSize: 512 }))
+    assert.equal(loadAudioCalibration(storage).preferredBufferSize, 128)
+  })
+
+  it('extracts voiceIsolation and echoCancellation processing flags in extractAudioProcessingFlags and acquireAudioInputStream', async () => {
+    assert.equal(extractAudioProcessingFlags(undefined), undefined)
+    assert.equal(extractAudioProcessingFlags({ sampleRate: 48000 }), undefined)
+    assert.deepEqual(
+      extractAudioProcessingFlags({
+        echoCancellation: true,
+        noiseSuppression: false,
+        autoGainControl: false,
+        voiceIsolation: true,
+      } as MediaTrackSettings & { voiceIsolation?: boolean }),
+      {
+        echoCancellation: true,
+        noiseSuppression: false,
+        autoGainControl: false,
+        voiceIsolation: true,
+      },
+    )
+
+    const navDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+    const mockStream = {
+      getAudioTracks: () => [
+        {
+          label: 'Built-in Mic',
+          getSettings: () => ({
+            channelCount: 2,
+            sampleRate: 48000,
+            echoCancellation: true,
+            noiseSuppression: false,
+            autoGainControl: false,
+            voiceIsolation: true,
+          }),
+        },
+      ],
+    } as unknown as MediaStream
+
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        mediaDevices: {
+          getUserMedia: async () => mockStream,
+        },
+      },
+    })
+    try {
+      const acquired = await acquireAudioInputStream()
+      assert.deepEqual(acquired.processingFlags, {
+        echoCancellation: true,
+        noiseSuppression: false,
+        autoGainControl: false,
+        voiceIsolation: true,
+      })
+    } finally {
+      if (navDesc) {
+        Object.defineProperty(globalThis, 'navigator', navDesc)
+      }
     }
   })
 })

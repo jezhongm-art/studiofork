@@ -1,11 +1,25 @@
 import type { InputChannelMode } from '../types/studio.ts'
 
+export type NativeAudioBackend = 'ios' | 'windows'
+export type NativeDriverType = 'asio' | 'wasapi' | 'coreaudio'
+
+export interface NativeDriverMeta {
+  readonly driverType?: NativeDriverType
+  readonly driverName?: string
+  readonly bufferSizeFrames?: number | null
+  readonly estimatedRoundTripMs?: number | null
+  readonly isAsio?: boolean
+  readonly outputWarning?: string
+}
+
 export interface NativeAudioInputDevice {
   readonly deviceId: string
   readonly label: string
   readonly portType: string
   readonly channels: number
   readonly isUsb: boolean
+  readonly driverType?: NativeDriverType
+  readonly isAsio?: boolean
 }
 
 export type NativeMonitorScope = 'track' | 'test'
@@ -16,9 +30,10 @@ export interface StartNativeMonitorOptions {
   readonly outputEnabled: boolean
   readonly scope?: NativeMonitorScope
   readonly inputGainDb?: number
+  readonly preferredBufferSize?: number
 }
 
-export interface NativeMonitorInfo {
+export interface NativeMonitorInfo extends NativeDriverMeta {
   readonly label: string
   readonly deviceId: string
   readonly channelCount: number
@@ -27,7 +42,7 @@ export interface NativeMonitorInfo {
   readonly outputEnabled: boolean
 }
 
-export interface NativeInputLevels {
+export interface NativeInputLevels extends NativeDriverMeta {
   readonly channelPeaks: readonly number[]
   readonly monoPeak: number
   readonly channelCount: number
@@ -41,9 +56,10 @@ export interface StartNativeRecordingOptions {
   readonly inputDeviceId?: string
   readonly channelMode?: InputChannelMode
   readonly inputGainDb?: number
+  readonly preferredBufferSize?: number
 }
 
-export interface NativeRecordingStartInfo {
+export interface NativeRecordingStartInfo extends NativeDriverMeta {
   readonly label: string
   readonly deviceId: string
   readonly channelCount: number
@@ -66,6 +82,7 @@ interface NativeAudioInputPluginBridge {
     readonly outputEnabled: boolean
     readonly scope?: NativeMonitorScope
     readonly inputGainDb?: number
+    readonly preferredBufferSize?: number
   }): Promise<Record<string, unknown>>
   stopMonitor(options?: { readonly scope?: NativeMonitorScope }): Promise<Record<string, unknown>>
   getInputLevels(): Promise<Record<string, unknown>>
@@ -73,10 +90,16 @@ interface NativeAudioInputPluginBridge {
     readonly inputDeviceId: string
     readonly channelMode: InputChannelMode
     readonly inputGainDb?: number
+    readonly preferredBufferSize?: number
   }): Promise<Record<string, unknown>>
   stopRecording(): Promise<Record<string, unknown>>
   abortRecording(): Promise<Record<string, unknown>>
 }
+
+type TauriInvokeFn = (
+  cmd: string,
+  args?: Record<string, unknown>,
+) => Promise<Record<string, unknown>>
 
 interface CapacitorGlobalLike {
   readonly isNativePlatform?: () => boolean
@@ -119,12 +142,62 @@ function getNativeAudioInputPlugin(): NativeAudioInputPluginBridge | null {
   }
 }
 
-function requireNativePlugin(): NativeAudioInputPluginBridge {
-  const plugin = getNativeAudioInputPlugin()
-  if (!plugin) {
-    throw new Error('iOS NativeAudioInput plugin unavailable')
+function getTauriInvoke(): TauriInvokeFn | null {
+  try {
+    const tauri = (globalThis as { readonly __TAURI__?: { readonly core?: { readonly invoke?: unknown } } }).__TAURI__
+    return typeof tauri?.core?.invoke === 'function' ? (tauri.core.invoke as TauriInvokeFn) : null
+  } catch {
+    return null
   }
-  return plugin
+}
+
+async function callNative(
+  iosMethod: keyof NativeAudioInputPluginBridge,
+  tauriCmd: string,
+  payload?: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const iosPlugin = getNativeAudioInputPlugin()
+  if (iosPlugin) {
+    const fn = iosPlugin[iosMethod] as (arg?: Record<string, unknown>) => Promise<Record<string, unknown>>
+    return payload !== undefined ? fn.call(iosPlugin, payload) : fn.call(iosPlugin)
+  }
+  const invoke = getTauriInvoke()
+  if (invoke) {
+    return payload !== undefined ? invoke(tauriCmd, payload) : invoke(tauriCmd)
+  }
+  throw new Error('NativeAudioInput backend unavailable')
+}
+
+function parseDriverType(value: unknown): NativeDriverType | undefined {
+  return value === 'asio' || value === 'wasapi' || value === 'coreaudio' ? value : undefined
+}
+
+function parseDriverMeta(res: Record<string, unknown> | undefined): NativeDriverMeta {
+  const driverType = parseDriverType(res?.driverType)
+  const rawName = typeof res?.driverName === 'string' ? res.driverName.trim() : ''
+  const rawBuf = res?.bufferSizeFrames
+  const bufferSizeFrames =
+    typeof rawBuf === 'number' && Number.isFinite(rawBuf) && rawBuf > 0
+      ? Math.round(rawBuf)
+      : undefined
+  const rawRt = res?.estimatedRoundTripMs
+  const estimatedRoundTripMs =
+    typeof rawRt === 'number' && Number.isFinite(rawRt) && rawRt > 0
+      ? Math.round(rawRt * 10) / 10
+      : undefined
+  const isAsio = typeof res?.isAsio === 'boolean' ? res.isAsio : undefined
+  const outputWarning =
+    typeof res?.outputWarning === 'string' && res.outputWarning.trim().length > 0
+      ? res.outputWarning.trim()
+      : undefined
+  return {
+    ...(driverType !== undefined ? { driverType } : {}),
+    ...(rawName ? { driverName: rawName } : {}),
+    ...(bufferSizeFrames !== undefined ? { bufferSizeFrames } : {}),
+    ...(estimatedRoundTripMs !== undefined ? { estimatedRoundTripMs } : {}),
+    ...(isAsio !== undefined ? { isAsio } : {}),
+    ...(outputWarning !== undefined ? { outputWarning } : {}),
+  }
 }
 
 function clampUnit(value: unknown): number {
@@ -165,14 +238,27 @@ function decodeBase64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
   return bytes
 }
 
+export function getNativeAudioBackend(): NativeAudioBackend | null {
+  if (getNativeAudioInputPlugin() !== null) {
+    return 'ios'
+  }
+  if (getTauriInvoke() !== null) {
+    return 'windows'
+  }
+  return null
+}
+
+export function isNativeAudioAvailable(): boolean {
+  return getNativeAudioBackend() !== null
+}
+
 export function isIosNativeAudioAvailable(): boolean {
   return getNativeAudioInputPlugin() !== null
 }
 
 export async function listNativeAudioInputs(): Promise<readonly NativeAudioInputDevice[]> {
-  const plugin = requireNativePlugin()
-  const response = await plugin.listInputs()
-  const rawList = Array.isArray(response?.inputs) ? response.inputs : []
+  const response = await callNative('listInputs', 'native_audio_list_inputs')
+  const rawList = Array.isArray(response?.inputs) ? (response.inputs as readonly Record<string, unknown>[]) : []
   const list: NativeAudioInputDevice[] = []
   const seen = new Set<string>()
   let unnamedIdx = 1
@@ -190,12 +276,16 @@ export async function listNativeAudioInputs(): Promise<readonly NativeAudioInput
     const portType = typeof item.portType === 'string' ? item.portType : ''
     const channels = parsePositiveInt(item.channels, 1)
     const isUsb = item.isUsb === true
+    const driverType = parseDriverType(item.driverType)
+    const isAsio = typeof item.isAsio === 'boolean' ? item.isAsio : undefined
     list.push({
       deviceId: rawId,
       label: rawLabel || `入力デバイス ${unnamedIdx++}`,
       portType,
       channels,
       isUsb,
+      ...(driverType !== undefined ? { driverType } : {}),
+      ...(isAsio !== undefined ? { isAsio } : {}),
     })
   }
   return list
@@ -204,15 +294,17 @@ export async function listNativeAudioInputs(): Promise<readonly NativeAudioInput
 export async function startNativeMonitor(
   options: StartNativeMonitorOptions,
 ): Promise<NativeMonitorInfo> {
-  const plugin = requireNativePlugin()
   const payload = {
     inputDeviceId: options.inputDeviceId?.trim() ?? '',
     channelMode: options.channelMode ?? 'auto-mono',
     outputEnabled: options.outputEnabled,
     ...(options.scope !== undefined ? { scope: options.scope } : {}),
     ...(options.inputGainDb !== undefined ? { inputGainDb: options.inputGainDb } : {}),
+    ...(options.preferredBufferSize !== undefined
+      ? { preferredBufferSize: options.preferredBufferSize }
+      : {}),
   }
-  const res = await plugin.startMonitor(payload)
+  const res = await callNative('startMonitor', 'native_audio_start_monitor', payload)
   return {
     label: typeof res?.label === 'string' ? res.label : '',
     deviceId: typeof res?.deviceId === 'string' ? res.deviceId : '',
@@ -220,17 +312,20 @@ export async function startNativeMonitor(
     sampleRate: parseOptionalSampleRate(res?.sampleRate),
     fellBackToDefault: res?.fellBackToDefault === true,
     outputEnabled: typeof res?.outputEnabled === 'boolean' ? res.outputEnabled : options.outputEnabled,
+    ...parseDriverMeta(res),
   }
 }
 
 export async function stopNativeMonitor(scope?: NativeMonitorScope): Promise<void> {
-  const plugin = requireNativePlugin()
-  await (scope !== undefined ? plugin.stopMonitor({ scope }) : plugin.stopMonitor())
+  await callNative(
+    'stopMonitor',
+    'native_audio_stop_monitor',
+    scope !== undefined ? { scope } : undefined,
+  )
 }
 
 export async function getNativeInputLevels(): Promise<NativeInputLevels> {
-  const plugin = requireNativePlugin()
-  const res = await plugin.getInputLevels()
+  const res = await callNative('getInputLevels', 'native_audio_get_input_levels')
   const rawPeaks = Array.isArray(res?.channelPeaks) ? res.channelPeaks : []
   const channelPeaks = rawPeaks.slice(0, 8).map(clampUnit)
   return {
@@ -241,17 +336,20 @@ export async function getNativeInputLevels(): Promise<NativeInputLevels> {
     label: typeof res?.label === 'string' ? res.label : '',
     isRecording: res?.isRecording === true,
     limitReached: res?.limitReached === true,
+    ...parseDriverMeta(res),
   }
 }
 
 export async function startNativeRecording(
   options: StartNativeRecordingOptions,
 ): Promise<NativeRecordingStartInfo> {
-  const plugin = requireNativePlugin()
-  const res = await plugin.startRecording({
+  const res = await callNative('startRecording', 'native_audio_start_recording', {
     inputDeviceId: options.inputDeviceId?.trim() ?? '',
     channelMode: options.channelMode ?? 'auto-mono',
     ...(options.inputGainDb !== undefined ? { inputGainDb: options.inputGainDb } : {}),
+    ...(options.preferredBufferSize !== undefined
+      ? { preferredBufferSize: options.preferredBufferSize }
+      : {}),
   })
   return {
     label: typeof res?.label === 'string' ? res.label : '',
@@ -259,12 +357,12 @@ export async function startNativeRecording(
     channelCount: Math.max(1, Math.min(8, parsePositiveInt(res?.channelCount, 1))),
     sampleRate: parseOptionalSampleRate(res?.sampleRate),
     fellBackToDefault: res?.fellBackToDefault === true,
+    ...parseDriverMeta(res),
   }
 }
 
 export async function stopNativeRecording(): Promise<NativeRecordingStopResult> {
-  const plugin = requireNativePlugin()
-  const res = await plugin.stopRecording()
+  const res = await callNative('stopRecording', 'native_audio_stop_recording')
   if (typeof res?.wavBase64 !== 'string') {
     throw new Error('NativeAudioInput stopRecording returned invalid wavBase64')
   }
@@ -283,6 +381,5 @@ export async function stopNativeRecording(): Promise<NativeRecordingStopResult> 
 }
 
 export async function abortNativeRecording(): Promise<void> {
-  const plugin = requireNativePlugin()
-  await plugin.abortRecording()
+  await callNative('abortRecording', 'native_audio_abort_recording')
 }

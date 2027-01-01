@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>StudioFork</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        background: #111318;
+        color: #f2f4f8;
+        font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+      }
+      main {
+        max-width: 440px;
+        padding: 28px 24px;
+        border-radius: 14px;
+        background: #191d26;
+        border: 1px solid #2b3240;
+        text-align: center;
+      }
+      h1 {
+        margin: 0 0 10px;
+        font-size: 20px;
+      }
+      p {
+        margin: 0 0 18px;
+        font-size: 14px;
+        line-height: 1.6;
+        color: #aeb7c6;
+      }
+      button {
+        padding: 10px 18px;
+        border: none;
+        border-radius: 8px;
+        background: #38d9a9;
+        color: #0b1116;
+        font-size: 14px;
+        font-weight: 700;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>StudioFork に接続できません</h1>
+      <p>
+        ネットワーク接続を確認してから再接続してください。接続後、Windows ネイティブ ASIO / WASAPI 音声エンジンが自動的に有効になります。
+      </p>
+      <button
+        type="button"
+        onclick="window.location.href='https://studiofork.kksozjiwbx.workers.dev/'"
+      >
+        StudioFork へ再接続
+      </button>
+    </main>
+  </body>
+</html>

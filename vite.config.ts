@@ -80,6 +80,7 @@ export default defineConfig({
           'assets/worklet-*.js',
           'assets/ExportShareModal-*',
           'assets/LatencyCalibrationModal-*',
+          'assets/NewTrackModal-*',
           'assets/StorageManagerModal-*',
           'assets/AiToolsPanel-*',
           'assets/InvitePage*',
@@ -91,7 +92,7 @@ export default defineConfig({
           {
             urlPattern: ({ url }) =>
               url.pathname.startsWith('/worklets/nam/') ||
-              /^\/assets\/(lamejs|ExportShareModal|LatencyCalibrationModal|StorageManagerModal|AiToolsPanel|InvitePage|BandInvitePage|GitWorkflowTab|BandReposSection)-.*\.(js|css)$/.test(
+              /^\/assets\/(lamejs|ExportShareModal|LatencyCalibrationModal|NewTrackModal|StorageManagerModal|AiToolsPanel|InvitePage|BandInvitePage|GitWorkflowTab|BandReposSection)-.*\.(js|css)$/.test(
                 url.pathname,
               ),
             handler: 'CacheFirst',

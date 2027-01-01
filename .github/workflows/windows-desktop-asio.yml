@@ -1,0 +1,65 @@
+name: Build Windows Desktop (ASIO)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-windows-asio:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout (SHA-256 compatible)
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git clone --depth=1 --branch "${GITHUB_REF_NAME:-main}" "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Ensure LLVM / libclang for cpal ASIO bindgen
+        shell: pwsh
+        run: |
+          $llvmBin = "C:\Program Files\LLVM\bin"
+          if (-not (Test-Path "$llvmBin\libclang.dll")) {
+            Write-Host "Installing LLVM via Chocolatey..."
+            choco install llvm -y --no-progress
+          }
+          if (-not (Test-Path "$llvmBin\libclang.dll")) {
+            throw "libclang.dll not found at $llvmBin"
+          }
+          "LIBCLANG_PATH=$llvmBin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "LIBCLANG_PATH configured: $llvmBin"
+
+      - name: Run Rust audio engine unit tests (ASIO enabled)
+        shell: pwsh
+        working-directory: desktop/src-tauri
+        run: cargo test --all-features
+
+      - name: Build Tauri 2 Windows ASIO desktop app & NSIS installer
+        shell: pwsh
+        working-directory: desktop/src-tauri
+        run: npx --yes @tauri-apps/cli@2 build --bundles nsis
+
+      - name: Stage portable StudioFork.exe and NSIS installer
+        shell: pwsh
+        run: |
+          $outDir = "desktop/release-artifacts"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          $portableSrc = "desktop/src-tauri/target/release/studiofork-desktop.exe"
+          if (-not (Test-Path $portableSrc)) {
+            $portableSrc = "desktop/src-tauri/target/release/StudioFork.exe"
+          }
+          Copy-Item $portableSrc "$outDir/StudioFork.exe"
+          Get-ChildItem "desktop/src-tauri/target/release/bundle/nsis/*.exe" | ForEach-Object {
+            Copy-Item $_.FullName $outDir
+          }
+          Get-ChildItem $outDir
+
+      - name: Upload Windows ASIO artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: StudioFork-Windows-ASIO
+          path: desktop/release-artifacts/*
+          retention-days: 14

@@ -5,12 +5,20 @@ export interface LowLatencyAudioTrackConstraints extends MediaTrackConstraints {
   voiceIsolation?: ConstrainBoolean
 }
 
+export interface AudioInputProcessingFlags {
+  readonly echoCancellation?: boolean
+  readonly noiseSuppression?: boolean
+  readonly autoGainControl?: boolean
+  readonly voiceIsolation?: boolean
+}
+
 export interface AcquiredAudioInputStream {
   readonly stream: MediaStream
   readonly label: string
   readonly channelCount: number
   readonly sampleRate: number | null
   readonly fellBackToDefault: boolean
+  readonly processingFlags?: AudioInputProcessingFlags
 }
 
 export interface ChannelModeGains {
@@ -72,6 +80,39 @@ function isConstraintError(name: string): boolean {
 }
 
 
+export function extractAudioProcessingFlags(
+  settings: MediaTrackSettings | undefined,
+): AudioInputProcessingFlags | undefined {
+  const ext = settings as (MediaTrackSettings & { readonly voiceIsolation?: unknown }) | undefined
+  if (!ext) {
+    return undefined
+  }
+  const flags: {
+    echoCancellation?: boolean
+    noiseSuppression?: boolean
+    autoGainControl?: boolean
+    voiceIsolation?: boolean
+  } = {}
+  let hasFlags = false
+  if (typeof ext.echoCancellation === 'boolean') {
+    flags.echoCancellation = ext.echoCancellation
+    hasFlags = true
+  }
+  if (typeof ext.noiseSuppression === 'boolean') {
+    flags.noiseSuppression = ext.noiseSuppression
+    hasFlags = true
+  }
+  if (typeof ext.autoGainControl === 'boolean') {
+    flags.autoGainControl = ext.autoGainControl
+    hasFlags = true
+  }
+  if (typeof ext.voiceIsolation === 'boolean') {
+    flags.voiceIsolation = ext.voiceIsolation
+    hasFlags = true
+  }
+  return hasFlags ? flags : undefined
+}
+
 function extractStreamMeta(stream: MediaStream, fellBackToDefault: boolean): AcquiredAudioInputStream {
   const track = stream.getAudioTracks()[0]
   const settings = typeof track?.getSettings === 'function' ? track.getSettings() : undefined
@@ -86,12 +127,14 @@ function extractStreamMeta(stream: MediaStream, fellBackToDefault: boolean): Acq
       ? Math.round(rawSampleRate)
       : null
   const label = track?.label?.trim() ?? ''
+  const processingFlags = extractAudioProcessingFlags(settings)
   return {
     stream,
     label,
     channelCount,
     sampleRate,
     fellBackToDefault,
+    ...(processingFlags ? { processingFlags } : {}),
   }
 }
 

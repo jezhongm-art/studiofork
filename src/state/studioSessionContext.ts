@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react'
 import type { ClipTrimEdge } from '../domain/clipEdit.ts'
+import type { NativeBufferSize } from '../storage/audioCalibrationStore.ts'
 import type {
   ActiveModal,
   AssetPeaksResult,
@@ -60,6 +61,8 @@ export interface StudioSessionContextValue {
   readonly setInputDeviceId: (deviceId: string) => void
   readonly inputGainDb: number
   readonly setInputGainDb: (gainDb: number) => void
+  readonly preferredBufferSize: NativeBufferSize
+  readonly setPreferredBufferSize: (size: NativeBufferSize) => void
   readonly outputDeviceId: string
   readonly setOutputDeviceId: (deviceId: string) => Promise<boolean>
   readonly supportsOutputDeviceSelection: boolean

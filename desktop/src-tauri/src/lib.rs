@@ -1,0 +1,107 @@
+mod audio_engine;
+
+use audio_engine::{
+    sanitize_preferred_buffer_size, AbortRecordingResponse, AudioEngineHandle, ChannelMode,
+    InputLevelsResponse, ListInputsResponse, MonitorInfoResponse, RecordingStartResponse,
+    RecordingStopResponse, StartMonitorParams, StartRecordingParams, StopMonitorResponse,
+};
+use tauri::State;
+
+#[tauri::command]
+fn native_audio_list_inputs(
+    engine: State<'_, AudioEngineHandle>,
+) -> Result<ListInputsResponse, String> {
+    engine.list_inputs()
+}
+
+#[tauri::command]
+fn native_audio_start_monitor(
+    engine: State<'_, AudioEngineHandle>,
+    input_device_id: Option<String>,
+    channel_mode: Option<String>,
+    output_enabled: Option<bool>,
+    scope: Option<String>,
+    input_gain_db: Option<f64>,
+    preferred_buffer_size: Option<u32>,
+) -> Result<MonitorInfoResponse, String> {
+    let output_flag = output_enabled.unwrap_or(true);
+    let resolved_scope = scope.unwrap_or_else(|| {
+        if output_flag {
+            "track".to_string()
+        } else {
+            "test".to_string()
+        }
+    });
+    engine.start_monitor(StartMonitorParams {
+        input_device_id: input_device_id.unwrap_or_default().trim().to_string(),
+        channel_mode: ChannelMode::parse(channel_mode.as_deref()),
+        output_enabled: output_flag,
+        scope: resolved_scope,
+        input_gain_db,
+        preferred_buffer_size: sanitize_preferred_buffer_size(preferred_buffer_size),
+    })
+}
+
+#[tauri::command]
+fn native_audio_stop_monitor(
+    engine: State<'_, AudioEngineHandle>,
+    scope: Option<String>,
+) -> Result<StopMonitorResponse, String> {
+    engine.stop_monitor(scope)
+}
+
+#[tauri::command]
+fn native_audio_get_input_levels(
+    engine: State<'_, AudioEngineHandle>,
+) -> InputLevelsResponse {
+    engine.get_input_levels()
+}
+
+#[tauri::command]
+fn native_audio_start_recording(
+    engine: State<'_, AudioEngineHandle>,
+    input_device_id: Option<String>,
+    channel_mode: Option<String>,
+    input_gain_db: Option<f64>,
+    preferred_buffer_size: Option<u32>,
+) -> Result<RecordingStartResponse, String> {
+    engine.start_recording(StartRecordingParams {
+        input_device_id: input_device_id.unwrap_or_default().trim().to_string(),
+        channel_mode: ChannelMode::parse(channel_mode.as_deref()),
+        input_gain_db,
+        preferred_buffer_size: sanitize_preferred_buffer_size(preferred_buffer_size),
+    })
+}
+
+#[tauri::command]
+fn native_audio_stop_recording(
+    engine: State<'_, AudioEngineHandle>,
+) -> Result<RecordingStopResponse, String> {
+    engine.stop_recording()
+}
+
+#[tauri::command]
+fn native_audio_abort_recording(
+    engine: State<'_, AudioEngineHandle>,
+) -> Result<AbortRecordingResponse, String> {
+    engine.abort_recording()
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let audio_engine = AudioEngineHandle::new();
+
+    tauri::Builder::default()
+        .manage(audio_engine)
+        .invoke_handler(tauri::generate_handler![
+            native_audio_list_inputs,
+            native_audio_start_monitor,
+            native_audio_stop_monitor,
+            native_audio_get_input_levels,
+            native_audio_start_recording,
+            native_audio_stop_recording,
+            native_audio_abort_recording,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running StudioFork desktop application");
+}

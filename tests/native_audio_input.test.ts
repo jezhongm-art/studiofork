@@ -3,8 +3,10 @@ import { describe, it } from 'node:test'
 import { createMicRecorder } from '../src/audio/micRecorder.ts'
 import {
   abortNativeRecording,
+  getNativeAudioBackend,
   getNativeInputLevels,
   isIosNativeAudioAvailable,
+  isNativeAudioAvailable,
   listNativeAudioInputs,
   startNativeMonitor,
   startNativeRecording,
@@ -40,6 +42,37 @@ function withMockCapacitor(
         })
       } else {
         delete g.Capacitor
+      }
+    })
+}
+
+function withMockTauri(
+  value: unknown,
+  fn: () => Promise<void> | void,
+): Promise<void> {
+  const g = globalThis as { __TAURI__?: unknown }
+  const hadOwn = Object.prototype.hasOwnProperty.call(g, '__TAURI__')
+  const original = g.__TAURI__
+  if (value === undefined) {
+    delete g.__TAURI__
+  } else {
+    Object.defineProperty(g, '__TAURI__', {
+      configurable: true,
+      writable: true,
+      value,
+    })
+  }
+  return Promise.resolve()
+    .then(fn)
+    .finally(() => {
+      if (hadOwn) {
+        Object.defineProperty(g, '__TAURI__', {
+          configurable: true,
+          writable: true,
+          value: original,
+        })
+      } else {
+        delete g.__TAURI__
       }
     })
 }
@@ -439,5 +472,244 @@ describe('NativeAudioInput: bridge methods (happy & error paths)', () => {
         assert.equal(stopRes, null)
       },
     )
+  })
+})
+
+describe('NativeAudioInput: Windows Tauri 2 ASIO bridge', () => {
+  it('detects windows backend via __TAURI__.core.invoke while keeping isIosNativeAudioAvailable false', async () => {
+    await withMockCapacitor(undefined, async () => {
+      await withMockTauri(undefined, () => {
+        assert.equal(getNativeAudioBackend(), null)
+        assert.equal(isNativeAudioAvailable(), false)
+        assert.equal(isIosNativeAudioAvailable(), false)
+      })
+
+      await withMockTauri({ core: { invoke: async () => ({}) } }, () => {
+        assert.equal(getNativeAudioBackend(), 'windows')
+        assert.equal(isNativeAudioAvailable(), true)
+        assert.equal(isIosNativeAudioAvailable(), false)
+      })
+    })
+  })
+
+  it('lists ASIO inputs, propagates preferredBufferSize, and parses ASIO driver metadata', async () => {
+    const calls: { readonly cmd: string; readonly args?: Record<string, unknown> }[] = []
+    const invoke = async (cmd: string, args?: Record<string, unknown>) => {
+      calls.push({ cmd, args })
+      if (cmd === 'native_audio_list_inputs') {
+        return {
+          inputs: [
+            {
+              deviceId: 'asio:Yamaha Steinberg USB ASIO',
+              label: '[ASIO] Yamaha Steinberg USB ASIO',
+              portType: 'asio',
+              driverType: 'asio',
+              isAsio: true,
+              isUsb: true,
+              channels: 2,
+            },
+            {
+              deviceId: 'wasapi:Line (Steinberg UR22mkII)',
+              label: '[WASAPI] Line (Steinberg UR22mkII)',
+              portType: 'wasapi',
+              driverType: 'wasapi',
+              isAsio: false,
+              isUsb: true,
+              channels: 2,
+            },
+          ],
+        }
+      }
+      if (cmd === 'native_audio_start_monitor') {
+        return {
+          label: '[ASIO] Yamaha Steinberg USB ASIO',
+          deviceId: 'asio:Yamaha Steinberg USB ASIO',
+          channelCount: 2,
+          sampleRate: 48000,
+          fellBackToDefault: false,
+          outputEnabled: true,
+          driverType: 'asio',
+          driverName: 'Yamaha Steinberg USB ASIO',
+          bufferSizeFrames: 128,
+          estimatedRoundTripMs: 5.3,
+          isAsio: true,
+        }
+      }
+      if (cmd === 'native_audio_get_input_levels') {
+        return {
+          channelPeaks: [0.42, 0.15],
+          monoPeak: 0.42,
+          channelCount: 2,
+          sampleRate: 48000,
+          label: '[ASIO] Yamaha Steinberg USB ASIO',
+          isRecording: false,
+          limitReached: false,
+          driverType: 'asio',
+          driverName: 'Yamaha Steinberg USB ASIO',
+          bufferSizeFrames: 128,
+          estimatedRoundTripMs: 5.3,
+          isAsio: true,
+        }
+      }
+      return { stopped: true }
+    }
+
+    await withMockCapacitor(undefined, async () => {
+      await withMockTauri({ core: { invoke } }, async () => {
+        const inputs = await listNativeAudioInputs()
+        assert.equal(inputs.length, 2)
+        assert.equal(inputs[0].deviceId, 'asio:Yamaha Steinberg USB ASIO')
+        assert.equal(inputs[0].driverType, 'asio')
+        assert.equal(inputs[0].isAsio, true)
+        assert.equal(inputs[1].driverType, 'wasapi')
+        assert.equal(inputs[1].isAsio, false)
+
+        const started = await startNativeMonitor({
+          inputDeviceId: 'asio:Yamaha Steinberg USB ASIO',
+          channelMode: 'ch2',
+          outputEnabled: true,
+          scope: 'track',
+          inputGainDb: 6,
+          preferredBufferSize: 128,
+        })
+        assert.equal(calls[1].cmd, 'native_audio_start_monitor')
+        assert.deepEqual(calls[1].args, {
+          inputDeviceId: 'asio:Yamaha Steinberg USB ASIO',
+          channelMode: 'ch2',
+          outputEnabled: true,
+          scope: 'track',
+          inputGainDb: 6,
+          preferredBufferSize: 128,
+        })
+        assert.equal(started.driverType, 'asio')
+        assert.equal(started.driverName, 'Yamaha Steinberg USB ASIO')
+        assert.equal(started.bufferSizeFrames, 128)
+        assert.equal(started.estimatedRoundTripMs, 5.3)
+        assert.equal(started.isAsio, true)
+
+        const levels = await getNativeInputLevels()
+        assert.equal(levels.isAsio, true)
+        assert.equal(levels.bufferSizeFrames, 128)
+        assert.equal(levels.estimatedRoundTripMs, 5.3)
+
+        await stopNativeMonitor('test')
+        assert.equal(calls[3].cmd, 'native_audio_stop_monitor')
+        assert.deepEqual(calls[3].args, { scope: 'test' })
+      })
+    })
+  })
+
+  it('routes createMicRecorder through Windows Tauri ASIO commands and reconstructs WAV', async () => {
+    const sampleRate = 48000
+    const samples = Array.from({ length: 24000 }, (_, i) =>
+      Math.round(Math.sin((i / sampleRate) * 220 * Math.PI * 2) * 14000),
+    )
+    const { base64 } = buildTestWavBase64(samples, sampleRate)
+    let startRecordingArgs: Record<string, unknown> | undefined
+    let abortCount = 0
+
+    const invoke = async (cmd: string, args?: Record<string, unknown>) => {
+      switch (cmd) {
+        case 'native_audio_list_inputs':
+          return {
+            inputs: [
+              {
+                deviceId: 'asio:Yamaha Steinberg USB ASIO',
+                label: '[ASIO] Yamaha Steinberg USB ASIO',
+                portType: 'asio',
+                driverType: 'asio',
+                isAsio: true,
+                isUsb: true,
+                channels: 2,
+              },
+            ],
+          }
+        case 'native_audio_start_recording':
+          startRecordingArgs = args
+          return {
+            label: '[ASIO] Yamaha Steinberg USB ASIO',
+            deviceId: 'asio:Yamaha Steinberg USB ASIO',
+            channelCount: 2,
+            sampleRate,
+            fellBackToDefault: false,
+            driverType: 'asio',
+            driverName: 'Yamaha Steinberg USB ASIO',
+            bufferSizeFrames: 128,
+            estimatedRoundTripMs: 5.3,
+            isAsio: true,
+          }
+        case 'native_audio_get_input_levels':
+          return {
+            channelPeaks: [0.0, 0.65],
+            monoPeak: 0.65,
+            channelCount: 2,
+            sampleRate,
+            label: '[ASIO] Yamaha Steinberg USB ASIO',
+            isRecording: true,
+            limitReached: false,
+            driverType: 'asio',
+            driverName: 'Yamaha Steinberg USB ASIO',
+            bufferSizeFrames: 128,
+            estimatedRoundTripMs: 5.3,
+            isAsio: true,
+          }
+        case 'native_audio_stop_recording':
+          return {
+            wavBase64: base64,
+            sampleRate,
+            sampleCount: samples.length,
+            limitReached: false,
+          }
+        case 'native_audio_abort_recording':
+          abortCount += 1
+          return { aborted: true }
+        default:
+          return {}
+      }
+    }
+
+    await withMockCapacitor(undefined, async () => {
+      await withMockTauri({ core: { invoke } }, async () => {
+        const recorder = createMicRecorder({ getAudioContext: () => null })
+        const seenLevels: number[] = []
+        const unsub = recorder.subscribeLevel((lvl) => seenLevels.push(lvl))
+
+        await recorder.prepare({
+          inputDeviceId: 'asio:Yamaha Steinberg USB ASIO',
+          inputChannelMode: 'ch2',
+          inputGainDb: 3,
+          preferredBufferSize: 128,
+        })
+        recorder.start()
+        await new Promise((r) => setTimeout(r, 70))
+
+        const result = await recorder.stop({
+          rawStartTick: 0,
+          bpm: 120,
+          manualOffsetMs: 0,
+        })
+        unsub()
+
+        assert.deepEqual(startRecordingArgs, {
+          inputDeviceId: 'asio:Yamaha Steinberg USB ASIO',
+          channelMode: 'ch2',
+          inputGainDb: 3,
+          preferredBufferSize: 128,
+        })
+        assert.ok(seenLevels.some((v) => v >= 0.64))
+        assert.ok(result !== null)
+        assert.equal(result.sampleRate, sampleRate)
+        assert.equal(result.byteLength, 44 + samples.length * 2)
+        assert.ok(result.peaks.length > 0)
+        assert.equal(result.limitReached, false)
+
+        await recorder.prepare({
+          inputDeviceId: 'asio:Yamaha Steinberg USB ASIO',
+          inputChannelMode: 'ch2',
+        })
+        recorder.abort()
+        assert.equal(abortCount, 1)
+      })
+    })
   })
 })

@@ -28,3 +28,7 @@ dist-ssr
 ios/App/App/public/
 ios/App/build/
 *.ipa
+
+# Tauri desktop build / generated artifacts
+desktop/src-tauri/target/
+desktop/src-tauri/gen/

@@ -14,7 +14,7 @@ import {
 import {
   abortNativeRecording,
   getNativeInputLevels,
-  isIosNativeAudioAvailable,
+  isNativeAudioAvailable,
   listNativeAudioInputs,
   startNativeRecording,
   stopNativeRecording,
@@ -205,6 +205,7 @@ export function createMicRecorder({
   let nativeInputDeviceId = ''
   let nativeChannelMode: InputChannelMode = 'auto-mono'
   let nativeInputGainDb: number | undefined
+  let nativePreferredBufferSize: number | undefined
   let nativeRecordingActive = false
   let nativeStartPromise: Promise<void> | null = null
   let nativeLevelTimer: ReturnType<typeof setInterval> | null = null
@@ -432,10 +433,11 @@ export function createMicRecorder({
       releaseHardwareSync()
       resetBuffers()
 
-      if (isIosNativeAudioAvailable()) {
+      if (isNativeAudioAvailable()) {
         nativeInputDeviceId = options?.inputDeviceId ?? ''
         nativeChannelMode = options?.inputChannelMode ?? 'auto-mono'
         nativeInputGainDb = options?.inputGainDb
+        nativePreferredBufferSize = options?.preferredBufferSize
         try {
           await listNativeAudioInputs()
         } catch (error) {
@@ -589,6 +591,9 @@ export function createMicRecorder({
           inputDeviceId: nativeInputDeviceId,
           channelMode: nativeChannelMode,
           ...(nativeInputGainDb !== undefined ? { inputGainDb: nativeInputGainDb } : {}),
+          ...(nativePreferredBufferSize !== undefined
+            ? { preferredBufferSize: nativePreferredBufferSize }
+            : {}),
         })
           .then((info) => {
             if (myGen !== sessionGen) {

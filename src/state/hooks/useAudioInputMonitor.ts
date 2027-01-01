@@ -12,7 +12,7 @@ import {
 import { formatMicErrorNotice, MicRecorderError } from '../../audio/micRecorder.ts'
 import { acquireAudioInputStream, configureIosAudioSession } from '../../audio/monoInputMixer.ts'
 import {
-  isIosNativeAudioAvailable,
+  isNativeAudioAvailable,
   startNativeMonitor,
   stopNativeMonitor,
 } from '../../audio/nativeAudioInput.ts'
@@ -21,6 +21,7 @@ import { getTrackInaudibleReason } from '../../domain/audible.ts'
 import {
   loadAudioCalibration,
   saveAudioCalibration,
+  type NativeBufferSize,
 } from '../../storage/audioCalibrationStore.ts'
 import type {
   AudioTransportPort,
@@ -91,6 +92,9 @@ export function useAudioInputMonitor({
     initialCalibration.lowLatencyMonitorMode,
   )
   const [inputGainDb, setInputGainDbState] = useState<number>(initialCalibration.inputGainDb)
+  const [preferredBufferSize, setPreferredBufferSizeState] = useState<NativeBufferSize>(
+    initialCalibration.preferredBufferSize,
+  )
 
   const manualLatencyOffsetMsRef = useRef(manualLatencyOffsetMs)
   const inputChannelModeRef = useRef(inputChannelMode)
@@ -99,6 +103,7 @@ export function useAudioInputMonitor({
   const metronomeVolumeRef = useRef(metronomeVolume)
   const lowLatencyMonitorModeRef = useRef(lowLatencyMonitorMode)
   const inputGainDbRef = useRef(inputGainDb)
+  const preferredBufferSizeRef = useRef(preferredBufferSize)
 
   useLayoutEffect(() => {
     manualLatencyOffsetMsRef.current = manualLatencyOffsetMs
@@ -108,6 +113,7 @@ export function useAudioInputMonitor({
     metronomeVolumeRef.current = metronomeVolume
     lowLatencyMonitorModeRef.current = lowLatencyMonitorMode
     inputGainDbRef.current = inputGainDb
+    preferredBufferSizeRef.current = preferredBufferSize
   }, [
     manualLatencyOffsetMs,
     inputChannelMode,
@@ -116,6 +122,7 @@ export function useAudioInputMonitor({
     metronomeVolume,
     lowLatencyMonitorMode,
     inputGainDb,
+    preferredBufferSize,
   ])
 
   const supportsOutputDeviceSelection = useMemo(
@@ -145,13 +152,14 @@ export function useAudioInputMonitor({
       inputChannelModeRef.current = saved.inputChannelMode
       setInputChannelModeState(saved.inputChannelMode)
       audioEngine.setMonitorChannelMode(saved.inputChannelMode)
-      if (isIosNativeAudioAvailable() && nativeMonitorActiveRef.current) {
+      if (isNativeAudioAvailable() && nativeMonitorActiveRef.current) {
         void startNativeMonitor({
           inputDeviceId: inputDeviceIdRef.current,
           channelMode: saved.inputChannelMode,
           outputEnabled: true,
           scope: 'track',
           inputGainDb: inputGainDbRef.current,
+          preferredBufferSize: preferredBufferSizeRef.current,
         }).catch(() => {})
       }
     },
@@ -164,18 +172,35 @@ export function useAudioInputMonitor({
       inputGainDbRef.current = saved.inputGainDb
       setInputGainDbState(saved.inputGainDb)
       audioEngine.setMonitorInputGainDb(saved.inputGainDb)
-      if (isIosNativeAudioAvailable() && nativeMonitorActiveRef.current) {
+      if (isNativeAudioAvailable() && nativeMonitorActiveRef.current) {
         void startNativeMonitor({
           inputDeviceId: inputDeviceIdRef.current,
           channelMode: inputChannelModeRef.current,
           outputEnabled: true,
           scope: 'track',
           inputGainDb: saved.inputGainDb,
+          preferredBufferSize: preferredBufferSizeRef.current,
         }).catch(() => {})
       }
     },
     [audioEngine],
   )
+
+  const setPreferredBufferSize = useCallback((size: NativeBufferSize) => {
+    const saved = saveAudioCalibration({ preferredBufferSize: size })
+    preferredBufferSizeRef.current = saved.preferredBufferSize
+    setPreferredBufferSizeState(saved.preferredBufferSize)
+    if (isNativeAudioAvailable() && nativeMonitorActiveRef.current) {
+      void startNativeMonitor({
+        inputDeviceId: inputDeviceIdRef.current,
+        channelMode: inputChannelModeRef.current,
+        outputEnabled: true,
+        scope: 'track',
+        inputGainDb: inputGainDbRef.current,
+        preferredBufferSize: saved.preferredBufferSize,
+      }).catch(() => {})
+    }
+  }, [])
 
   const setLowLatencyMonitorMode = useCallback(
     (enabled: boolean) => {
@@ -355,7 +380,7 @@ export function useAudioInputMonitor({
         return
       }
 
-      if (isIosNativeAudioAvailable()) {
+      if (isNativeAudioAvailable()) {
         return
       }
 
@@ -422,7 +447,7 @@ export function useAudioInputMonitor({
         return
       }
 
-      if (isIosNativeAudioAvailable()) {
+      if (isNativeAudioAvailable()) {
         if (!nativeMonitorActiveRef.current) {
           return
         }
@@ -435,6 +460,7 @@ export function useAudioInputMonitor({
               outputEnabled: true,
               scope: 'track',
               inputGainDb: saved.inputGainDb,
+              preferredBufferSize: preferredBufferSizeRef.current,
             })
             if (myGen !== monitorRequestGenRef.current) {
               return
@@ -446,7 +472,12 @@ export function useAudioInputMonitor({
               stopSharedMonitorStream()
               return
             }
-            if (started.fellBackToDefault) {
+            if (started.outputWarning) {
+              setUi((prev) => ({
+                ...prev,
+                notice: started.outputWarning!,
+              }))
+            } else if (started.fellBackToDefault) {
               setUi((prev) => ({
                 ...prev,
                 notice: '選択した入力デバイスが見つからないため既定の入力を使用しました',
@@ -559,7 +590,7 @@ export function useAudioInputMonitor({
         sharedMonitorStreamRef.current !== null &&
         sharedMonitorStreamRef.current.getAudioTracks().some((t) => t.readyState === 'live')
       const isNonNativeZombieOn =
-        currentlyEnabled && !isIosNativeAudioAvailable() && !hasLiveNonNativeStream
+        currentlyEnabled && !isNativeAudioAvailable() && !hasLiveNonNativeStream
 
       if (currentlyEnabled && !isNonNativeZombieOn) {
         monitorRequestGenRef.current += 1
@@ -616,7 +647,7 @@ export function useAudioInputMonitor({
         }
       }
 
-      if (isIosNativeAudioAvailable()) {
+      if (isNativeAudioAvailable()) {
         if (nativeMonitorActiveRef.current) {
           showMonitorNotice()
           return
@@ -630,6 +661,7 @@ export function useAudioInputMonitor({
               outputEnabled: true,
               scope: 'track',
               inputGainDb: inputGainDbRef.current,
+              preferredBufferSize: preferredBufferSizeRef.current,
             })
             if (myGen !== monitorRequestGenRef.current) {
               void stopNativeMonitor('track').catch(() => {})
@@ -643,7 +675,12 @@ export function useAudioInputMonitor({
               stopSharedMonitorStream()
               return
             }
-            if (started.fellBackToDefault) {
+            if (started.outputWarning) {
+              setUi((prev) => ({
+                ...prev,
+                notice: started.outputWarning!,
+              }))
+            } else if (started.fellBackToDefault) {
               setUi((prev) => ({
                 ...prev,
                 notice: '選択した入力デバイスが見つからないため既定の入力を使用しました',
@@ -770,6 +807,9 @@ export function useAudioInputMonitor({
     inputGainDb,
     inputGainDbRef,
     setInputGainDb,
+    preferredBufferSize,
+    preferredBufferSizeRef,
+    setPreferredBufferSize,
     outputDeviceId,
     setOutputDeviceId,
     supportsOutputDeviceSelection,

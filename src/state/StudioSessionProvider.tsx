@@ -173,6 +173,9 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
     inputGainDb,
     inputGainDbRef,
     setInputGainDb,
+    preferredBufferSize,
+    preferredBufferSizeRef,
+    setPreferredBufferSize,
     outputDeviceId,
     setOutputDeviceId,
     supportsOutputDeviceSelection,
@@ -1098,6 +1101,7 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
           inputChannelMode: inputChannelModeRef.current,
           inputDeviceId: inputDeviceIdRef.current,
           inputGainDb: inputGainDbRef.current,
+          preferredBufferSize: preferredBufferSizeRef.current,
         })
         if (myGen !== sessionGenRef.current) {
           return
@@ -1137,6 +1141,7 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
     inputChannelModeRef,
     inputDeviceIdRef,
     inputGainDbRef,
+    preferredBufferSizeRef,
   ])
 
   const toggleMetronome = useCallback(() => {
@@ -1842,6 +1847,8 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       setInputDeviceId,
       inputGainDb,
       setInputGainDb,
+      preferredBufferSize,
+      setPreferredBufferSize,
       outputDeviceId,
       setOutputDeviceId,
       supportsOutputDeviceSelection,
@@ -1928,6 +1935,8 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       setInputDeviceId,
       inputGainDb,
       setInputGainDb,
+      preferredBufferSize,
+      setPreferredBufferSize,
       outputDeviceId,
       setOutputDeviceId,
       supportsOutputDeviceSelection,
