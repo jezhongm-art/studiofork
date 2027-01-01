@@ -48,6 +48,8 @@ jobs:
           }
           $asioRoot = Split-Path (Split-Path $header.FullName -Parent) -Parent
           "CPAL_ASIO_DIR=$asioRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CXXFLAGS=-I$asioRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "BINDGEN_EXTRA_CLANG_ARGS=-I$asioRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Write-Host "CPAL_ASIO_DIR configured: $asioRoot"
 
       - name: Run Rust audio engine unit tests (ASIO enabled)
