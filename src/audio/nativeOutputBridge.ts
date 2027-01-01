@@ -5,6 +5,7 @@ import {
 } from './nativeAudioInput.ts'
 
 export const NATIVE_OUTPUT_BRIDGE_PROCESSOR_NAME = 'native-output-bridge-processor'
+export const NATIVE_OUTPUT_BRIDGE_WORKLET_URL = '/worklets/native-output-bridge-processor.js'
 export const NATIVE_OUTPUT_BRIDGE_CHUNK_FRAMES = 256
 export const NATIVE_OUTPUT_BRIDGE_SILENCE_EPSILON = 1e-5
 export const NATIVE_OUTPUT_BRIDGE_SILENCE_HOLD_MS = 500
@@ -133,16 +134,8 @@ async function ensureWorkletLoaded(ctx: AudioContext): Promise<void> {
   if (!ctx.audioWorklet || typeof globalThis.AudioWorkletNode !== 'function') {
     throw new Error('AudioWorklet unavailable for native output bridge')
   }
-  const blob = new Blob([buildNativeOutputBridgeWorkletSource()], {
-    type: 'application/javascript',
-  })
-  const url = URL.createObjectURL(blob)
-  try {
-    await ctx.audioWorklet.addModule(url)
-    loadedBridgeContexts.add(ctx)
-  } finally {
-    URL.revokeObjectURL(url)
-  }
+  await ctx.audioWorklet.addModule(NATIVE_OUTPUT_BRIDGE_WORKLET_URL)
+  loadedBridgeContexts.add(ctx)
 }
 
 export async function createNativeOutputBridge(

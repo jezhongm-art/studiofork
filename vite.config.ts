@@ -75,6 +75,8 @@ export default defineConfig({
         globPatterns: ['**/*.{js,css,html,wasm}'],
         globIgnores: [
           'worklets/nam/**',
+          'worklets/native-input-bridge-processor.js',
+          'worklets/native-output-bridge-processor.js',
           'assets/lamejs-*.js',
           'assets/nam-wasm-*.wasm',
           'assets/worklet-*.js',

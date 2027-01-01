@@ -1,6 +1,7 @@
 import { pullNativeMonitorPcm } from './nativeAudioInput.ts'
 
 export const NATIVE_INPUT_BRIDGE_PROCESSOR_NAME = 'native-input-bridge-processor'
+export const NATIVE_INPUT_BRIDGE_WORKLET_URL = '/worklets/native-input-bridge-processor.js'
 export const NATIVE_INPUT_BRIDGE_PULL_INTERVAL_FRAMES = 256
 export const NATIVE_INPUT_BRIDGE_RING_CAPACITY = 8192
 export const NATIVE_INPUT_BRIDGE_MAX_LAG_FRAMES = 1024
@@ -204,15 +205,12 @@ async function ensureInputWorkletLoaded(ctx: AudioContext): Promise<void> {
   if (!ctx.audioWorklet || typeof globalThis.AudioWorkletNode !== 'function') {
     throw new Error('AudioWorklet unavailable for native input bridge')
   }
-  const blob = new Blob([buildNativeInputBridgeWorkletSource()], {
-    type: 'application/javascript',
-  })
-  const url = URL.createObjectURL(blob)
   try {
-    await ctx.audioWorklet.addModule(url)
+    await ctx.audioWorklet.addModule(NATIVE_INPUT_BRIDGE_WORKLET_URL)
     loadedInputBridgeContexts.add(ctx)
-  } finally {
-    URL.revokeObjectURL(url)
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err)
+    throw new Error(`AudioWorklet load failed (${NATIVE_INPUT_BRIDGE_WORKLET_URL}): ${detail}`)
   }
 }
 
