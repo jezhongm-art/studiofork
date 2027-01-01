@@ -881,7 +881,14 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
         scheduledClickTimes[ONSET_CALIBRATION_BEATS - 1] + ONSET_SEARCH_POST_MS + 50
       const endId = window.setTimeout(() => {
         if (myGen !== onsetGenRef.current) return
-        const result = detectOnsetDeltasFromPeaks(actualClickTimes, measureSamples, noiseFloorPeak)
+        const breakdown = getAudioLatencyBreakdown()
+        const autoLatencyMs = Math.round(breakdown.baseLatencyMs + breakdown.outputLatencyMs)
+        const result = detectOnsetDeltasFromPeaks(
+          actualClickTimes,
+          measureSamples,
+          noiseFloorPeak,
+          autoLatencyMs,
+        )
         releaseOnsetTestResources()
         setOnsetResult(result)
         setOnsetBeatDeltas(result.beats.map((b) => b.deltaMs))
@@ -1621,6 +1628,9 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
                           ? `+${onsetResult.medianDeltaMs}`
                           : onsetResult.medianDeltaMs}{' '}
                         ms
+                        {onsetResult.autoLatencyMs > 0
+                          ? `（自動補正 -${onsetResult.autoLatencyMs}ms 差引済）`
+                          : ''}
                       </span>
                       <span>
                         推奨補正:{' '}

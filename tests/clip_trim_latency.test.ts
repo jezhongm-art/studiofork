@@ -3,6 +3,7 @@ import { describe, it } from 'node:test'
 import { exportProjectToMidi } from '../src/audio/midiExport.ts'
 import { collectScheduledEvents, type MidiScheduledEvent } from '../src/audio/scheduler.ts'
 import {
+  computeAudioClipTimingDeltaMs,
   computeClipTrimBounds,
   computeMagneticTrimTick,
   computeManualLatencyOffsetFromClipNudge,
@@ -287,9 +288,9 @@ describe('Non-destructive clip edge trimming (trimClipEdge)', () => {
 })
 
 describe('Audio clip timing nudge & manualLatencyOffsetMs conversion (Plan A)', () => {
-  it('advances sourceOffsetSec on negative deltaMs (-10ms / -5ms) and reverses/shifts startTick on positive deltaMs (+5ms / +10ms)', () => {
+  it('shifts startTick first on negative deltaMs when startTick > 0 (preserving leading attack), and falls back to sourceOffsetSec at tick 0', () => {
     const bpm = 120 // 1 tick = 60000 / (120 * 480) = 1.0416667 ms
-    const clip: Clip = {
+    const midClip: Clip = {
       id: 'rec-1',
       kind: 'audio',
       name: 'Recorded Guitar',
@@ -301,36 +302,45 @@ describe('Audio clip timing nudge & manualLatencyOffsetMs conversion (Plan A)', 
       sourceTotalDurationSec: 2.0,
     }
 
-    // -10ms (earlier): sourceOffsetSec increases by +0.010s, startTick stays 480
-    const step1 = nudgeAudioClipTimingMs(clip, -10, bpm)
-    assert.equal(step1.appliedDeltaMs, -10)
-    assert.equal(step1.clip.startTick, 480)
-    assert.equal(step1.clip.sourceOffsetSec, 0.01)
-    assert.equal(step1.clip.durationSec, 1.99)
+    // -10ms on mid-timeline clip: shifts startTick left by 10 ticks, preserves sourceOffsetSec = 0
+    const step1 = nudgeAudioClipTimingMs(midClip, -10, bpm)
+    assert.equal(step1.clip.startTick, 470)
+    assert.equal(step1.clip.sourceOffsetSec, 0)
+    assert.equal(step1.clip.durationSec, 2.0)
+    assert.ok(step1.appliedDeltaMs < -9 && step1.appliedDeltaMs > -11)
 
-    // Another -5ms (earlier): total sourceOffsetSec = 0.015s
-    const step2 = nudgeAudioClipTimingMs(step1.clip, -5, bpm)
-    assert.equal(step2.appliedDeltaMs, -5)
-    assert.equal(step2.clip.startTick, 480)
-    assert.equal(step2.clip.sourceOffsetSec, 0.015)
+    // +10ms reverses cleanly back to exact startTick = 480 with zero attack loss
+    const stepBack = nudgeAudioClipTimingMs(step1.clip, 10, bpm)
+    assert.equal(stepBack.clip.startTick, 480)
+    assert.equal(stepBack.clip.sourceOffsetSec, 0)
+    assert.equal(computeAudioClipTimingDeltaMs(480, 0, stepBack.clip, bpm), 0)
 
-    // +5ms (later): reduces sourceOffsetSec from 0.015s to 0.010s, startTick unchanged
-    const step3 = nudgeAudioClipTimingMs(step2.clip, 5, bpm)
-    assert.equal(step3.appliedDeltaMs, 5)
-    assert.equal(step3.clip.startTick, 480)
-    assert.equal(step3.clip.sourceOffsetSec, 0.01)
+    // At tick 0: -10ms advances sourceOffsetSec by +0.010s, +10ms restores to 0
+    const zeroClip: Clip = { ...midClip, id: 'rec-zero', startTick: 0 }
+    const z1 = nudgeAudioClipTimingMs(zeroClip, -10, bpm)
+    assert.equal(z1.appliedDeltaMs, -10)
+    assert.equal(z1.clip.startTick, 0)
+    assert.equal(z1.clip.sourceOffsetSec, 0.01)
+    assert.equal(z1.clip.durationSec, 1.99)
+    assert.equal(computeAudioClipTimingDeltaMs(0, 0, z1.clip, bpm), -10)
 
-    // +10ms (later): consumes remaining 0.010s offset back to 0 without moving startTick
-    const step4 = nudgeAudioClipTimingMs(step3.clip, 10, bpm)
-    assert.equal(step4.appliedDeltaMs, 10)
-    assert.equal(step4.clip.startTick, 480)
-    assert.equal(step4.clip.sourceOffsetSec, 0)
+    const z2 = nudgeAudioClipTimingMs(z1.clip, 10, bpm)
+    assert.equal(z2.appliedDeltaMs, 10)
+    assert.equal(z2.clip.startTick, 0)
+    assert.equal(z2.clip.sourceOffsetSec, 0)
+    assert.equal(computeAudioClipTimingDeltaMs(0, 0, z2.clip, bpm), 0)
 
-    // Another +10ms when sourceOffsetSec is 0: shifts startTick later (~10 ticks at 120 BPM)
-    const step5 = nudgeAudioClipTimingMs(step4.clip, 10, bpm)
-    assert.ok(step5.appliedDeltaMs > 0)
-    assert.equal(step5.clip.sourceOffsetSec, 0)
-    assert.equal(step5.clip.startTick, 480 + 10)
+    // Near tick 0 (startTick = 3 => ~3.125ms): -10ms consumes 3 ticks to 0, then remaining ~6.875ms via sourceOffsetSec
+    const nearZero: Clip = { ...midClip, id: 'rec-near', startTick: 3 }
+    const nz1 = nudgeAudioClipTimingMs(nearZero, -10, bpm)
+    assert.equal(nz1.clip.startTick, 0)
+    assert.ok((nz1.clip.sourceOffsetSec ?? 0) > 0.006 && (nz1.clip.sourceOffsetSec ?? 0) < 0.0075)
+    assert.equal(nz1.appliedDeltaMs, -10)
+
+    // +10ms reverses sourceOffsetSec back to 0 and shifts startTick back to 3
+    const nz2 = nudgeAudioClipTimingMs(nz1.clip, 10, bpm)
+    assert.equal(nz2.clip.sourceOffsetSec, 0)
+    assert.equal(nz2.clip.startTick, 3)
   })
 
   it('converts accumulated clip timing delta to manualLatencyOffsetMs with inverted sign and clamps range', () => {
@@ -429,8 +439,15 @@ describe('Acoustic 4-beat onset auto-calibration pure helpers (Plan B)', () => {
     assert.deepEqual(result.validDeltasMs, [32, 28, 260, 30])
     // Sorted: [28, 30, 32, 260] -> median = (30 + 32) / 2 = 31 (resistant to +260ms outlier)
     assert.equal(result.medianDeltaMs, 31)
+    assert.equal(result.autoLatencyMs, 0)
     assert.equal(result.recommendedOffsetMs, 31)
     assert.equal(computeMedianDeltaMs([28, 30, 32, 260]), 31)
+
+    // Subtracts browser auto-compensated latency (base + output) so recording does not double-compensate
+    const withAuto = detectOnsetDeltasFromPeaks(clicks, samples, 0.01, 50)
+    assert.equal(withAuto.medianDeltaMs, 31)
+    assert.equal(withAuto.autoLatencyMs, 50)
+    assert.equal(withAuto.recommendedOffsetMs, -19)
   })
 
   it('requires at least 3 valid beats before emitting a recommendation', () => {

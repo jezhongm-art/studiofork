@@ -48,7 +48,10 @@ import {
   buildTracksFromBlueprint,
   createProjectFromBlueprint,
 } from '../domain/aiSongstarter.ts'
-import { computeManualLatencyOffsetFromClipNudge } from '../domain/clipEdit.ts'
+import {
+  computeAudioClipTimingDeltaMs,
+  computeManualLatencyOffsetFromClipNudge,
+} from '../domain/clipEdit.ts'
 import { COLLAB_POLL_INTERVAL_MS, shouldPollCollabProject } from '../domain/collab.ts'
 import { getTicksPerBeat } from '../domain/timebase.ts'
 import { useAuthSync } from '../state/authSyncContext.ts'
@@ -276,31 +279,44 @@ function StudioWorkspace() {
     readonly value: string
   } | null>(null)
   const clipRenameCancelledRef = useRef(false)
-  const [timingNudgeState, setTimingNudgeState] = useState<{
+  const [timingNudgeBase, setTimingNudgeBase] = useState<{
     readonly clipId: string
-    readonly deltaMs: number
+    readonly startTick: number
+    readonly sourceOffsetSec: number
   } | null>(null)
 
-  const accumulatedTimingDeltaMs =
+  const rawTimingDeltaMs =
     selectedClipEntry &&
     selectedClipEntry.clip.kind === 'audio' &&
-    timingNudgeState?.clipId === selectedClipEntry.clip.id
-      ? timingNudgeState.deltaMs
+    timingNudgeBase?.clipId === selectedClipEntry.clip.id
+      ? computeAudioClipTimingDeltaMs(
+          timingNudgeBase.startTick,
+          timingNudgeBase.sourceOffsetSec,
+          selectedClipEntry.clip,
+          project.bpm,
+        )
       : 0
+  // Ignore large manual drags unrelated to micro-timing nudges
+  const accumulatedTimingDeltaMs = Math.abs(rawTimingDeltaMs) <= 500 ? rawTimingDeltaMs : 0
 
   const handleAudioTimingNudge = (deltaMs: number) => {
     if (!selectedClipEntry || selectedClipEntry.clip.kind !== 'audio') {
       return
     }
+    const clip = selectedClipEntry.clip
     const applied = nudgeSelectedAudioClipTimingMs(deltaMs)
     if (applied === 0) {
       return
     }
-    const clipId = selectedClipEntry.clip.id
-    setTimingNudgeState((prev) => {
-      const base = prev && prev.clipId === clipId ? prev.deltaMs : 0
-      const next = Math.round((base + applied) * 10) / 10
-      return { clipId, deltaMs: next }
+    setTimingNudgeBase((prev) => {
+      if (prev && prev.clipId === clip.id && Math.abs(rawTimingDeltaMs) <= 500) {
+        return prev
+      }
+      return {
+        clipId: clip.id,
+        startTick: clip.startTick,
+        sourceOffsetSec: clip.sourceOffsetSec ?? 0,
+      }
     })
   }
 
@@ -315,7 +331,7 @@ function StudioWorkspace() {
       MAX_MANUAL_LATENCY_OFFSET_MS,
     )
     setManualLatencyOffsetMs(nextOffsetMs)
-    setTimingNudgeState(null)
+    setTimingNudgeBase(null)
     const sign = nextOffsetMs > 0 ? `+${nextOffsetMs}` : String(nextOffsetMs)
     setNotice(`この端末の録音補正値を ${sign}ms に保存しました。`)
   }

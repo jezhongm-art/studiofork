@@ -906,8 +906,9 @@ export interface NudgeAudioClipTimingResult {
 }
 
 /**
- * Fine-tune an audio clip's playback timing in milliseconds without moving track grids coarsely.
- * - deltaMs < 0 (earlier, e.g. -10ms / -5ms): advances sourceOffsetSec so audio sounds earlier.
+ * Fine-tune an audio clip's playback timing in milliseconds non-destructively.
+ * - deltaMs < 0 (earlier, e.g. -10ms / -5ms): shifts startTick earlier first (preserving leading attack),
+ *   and only advances sourceOffsetSec for any remaining shift after reaching tick 0.
  * - deltaMs > 0 (later, e.g. +5ms / +10ms): reduces sourceOffsetSec toward 0 first, then shifts startTick later.
  */
 export function nudgeAudioClipTimingMs(
@@ -931,18 +932,46 @@ export function nudgeAudioClipTimingMs(
   const minSourceDurationSec = ticksToSeconds(MIN_CLIP_TICKS, safeBpm) * playbackRate
 
   if (deltaMs < 0) {
-    // Earlier: increase sourceOffsetSec while keeping at least MIN_CLIP_TICKS playable before source end
-    const requestedAdvanceSourceSec = (-deltaMs / 1000) * playbackRate
-    const maxAdvanceByClip = Math.max(0, clipSourceSec - minSourceDurationSec)
-    const maxAdvanceByTotal = Math.max(0, totalSourceSec - currentOffsetSec - minSourceDurationSec)
-    const appliedAdvanceSourceSec = Math.min(
-      requestedAdvanceSourceSec,
-      maxAdvanceByClip,
-      maxAdvanceByTotal,
-    )
-    if (appliedAdvanceSourceSec <= 1e-9) {
+    const requestedEarlierMs = -deltaMs
+    let nextStartTick = clip.startTick
+    let consumedByTickMs = 0
+    if (clip.startTick > 0) {
+      const rawSubTicks = ((requestedEarlierMs / 1000) * safeBpm / 60) * PPQ
+      const subTicks = Math.min(clip.startTick, Math.max(1, Math.round(rawSubTicks)))
+      nextStartTick = clip.startTick - subTicks
+      consumedByTickMs = (subTicks / PPQ) * (60_000 / safeBpm)
+    }
+
+    // Only trim leading audio via sourceOffsetSec once clamped at timeline tick 0
+    const remainingMs = nextStartTick === 0 ? Math.max(0, requestedEarlierMs - consumedByTickMs) : 0
+    let appliedAdvanceSourceSec = 0
+    if (remainingMs > 1e-6) {
+      const requestedAdvanceSourceSec = (remainingMs / 1000) * playbackRate
+      const maxAdvanceByClip = Math.max(0, clipSourceSec - minSourceDurationSec)
+      const maxAdvanceByTotal = Math.max(0, totalSourceSec - currentOffsetSec - minSourceDurationSec)
+      appliedAdvanceSourceSec = Math.min(
+        requestedAdvanceSourceSec,
+        maxAdvanceByClip,
+        maxAdvanceByTotal,
+      )
+    }
+
+    const consumedByOffsetMs = (appliedAdvanceSourceSec / playbackRate) * 1000
+    const appliedTimelineMs = -Math.round((consumedByTickMs + consumedByOffsetMs) * 100) / 100
+    if (appliedTimelineMs >= 0) {
       return { clip, appliedDeltaMs: 0 }
     }
+
+    if (appliedAdvanceSourceSec <= 1e-9) {
+      return {
+        clip: {
+          ...clip,
+          startTick: nextStartTick,
+        },
+        appliedDeltaMs: appliedTimelineMs,
+      }
+    }
+
     const nextOffsetSec = roundSec6(currentOffsetSec + appliedAdvanceSourceSec)
     const nextClipSourceSec = roundSec6(
       Math.max(minSourceDurationSec, clipSourceSec - appliedAdvanceSourceSec),
@@ -957,7 +986,6 @@ export function nudgeAudioClipTimingMs(
       clip.fadeOutSec ?? 0,
       nextTimelineSec,
     )
-    const appliedTimelineMs = -Math.round((appliedAdvanceSourceSec / playbackRate) * 1000 * 100) / 100
 
     const { fadeInSec: _oldIn, fadeOutSec: _oldOut, ...rest } = clip
     void _oldIn
@@ -965,6 +993,7 @@ export function nudgeAudioClipTimingMs(
     return {
       clip: {
         ...rest,
+        startTick: nextStartTick,
         durationTicks: nextDurationTicks,
         ...(hasDurationSec ? { durationSec: nextClipSourceSec } : {}),
         sourceOffsetSec: nextOffsetSec,
@@ -1036,6 +1065,27 @@ export function nudgeAudioClipTimingMs(
  * Convert accumulated clip timing nudge (ms) into the updated device manualLatencyOffsetMs.
  * Moving a recorded clip earlier by -15ms means recording was 15ms late -> add +15ms (-accumulatedDeltaMs).
  */
+/**
+ * Compute effective timing delta (ms) between a baseline audio clip position and its current state.
+ * Automatically tracks Undo/Redo without stale UI state.
+ */
+export function computeAudioClipTimingDeltaMs(
+  baseStartTick: Tick,
+  baseSourceOffsetSec: number,
+  currentClip: Clip,
+  bpm: number,
+): number {
+  if (currentClip.kind !== 'audio') {
+    return 0
+  }
+  const safeBpm = clampBpm(bpm)
+  const playbackRate = getAudioPlaybackRate(currentClip, safeBpm)
+  const tickDeltaMs = ((currentClip.startTick - baseStartTick) / PPQ) * (60_000 / safeBpm)
+  const offsetDeltaMs = -((getSafeSourceOffsetSec(currentClip) - baseSourceOffsetSec) / playbackRate) * 1000
+  const total = Math.round((tickDeltaMs + offsetDeltaMs) * 10) / 10
+  return Math.abs(total) < 0.05 ? 0 : total
+}
+
 export function computeManualLatencyOffsetFromClipNudge(
   currentManualLatencyOffsetMs: number,
   accumulatedClipDeltaMs: number,

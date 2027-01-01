@@ -210,6 +210,7 @@ export interface OnsetCalibrationResult {
   readonly beats: readonly OnsetBeatResult[]
   readonly validDeltasMs: readonly number[]
   readonly medianDeltaMs: number | null
+  readonly autoLatencyMs: number
   readonly recommendedOffsetMs: number | null
 }
 
@@ -262,6 +263,7 @@ export function detectOnsetDeltasFromPeaks(
   clickTimesMs: readonly number[],
   samples: readonly InputPeakSample[],
   noiseFloorPeak: number,
+  autoLatencyMs = 0,
 ): OnsetCalibrationResult {
   const threshold = computeOnsetThreshold(noiseFloorPeak)
   const sortedSamples = [...samples]
@@ -309,16 +311,19 @@ export function detectOnsetDeltasFromPeaks(
     }
   }
 
+  const safeAutoLatencyMs =
+    Number.isFinite(autoLatencyMs) && autoLatencyMs > 0 ? Math.round(autoLatencyMs) : 0
   const hasEnough = validDeltasMs.length >= ONSET_MIN_VALID_BEATS
   const medianDeltaMs = hasEnough ? computeMedianDeltaMs(validDeltasMs) : null
   const recommendedOffsetMs =
-    medianDeltaMs !== null ? clampManualLatencyOffsetMs(medianDeltaMs) : null
+    medianDeltaMs !== null ? clampManualLatencyOffsetMs(medianDeltaMs - safeAutoLatencyMs) : null
 
   return {
     threshold,
     beats,
     validDeltasMs,
     medianDeltaMs,
+    autoLatencyMs: safeAutoLatencyMs,
     recommendedOffsetMs,
   }
 }
