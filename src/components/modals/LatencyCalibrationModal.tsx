@@ -1,4 +1,15 @@
-import { Gauge, Mic, Play, RefreshCw, RotateCcw, Speaker, Square, Volume2, Zap } from 'lucide-react'
+import {
+  Copy,
+  Gauge,
+  Mic,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  Speaker,
+  Square,
+  Volume2,
+  Zap,
+} from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { formatMicErrorNotice } from '../../audio/micRecorder.ts'
 import {
@@ -10,6 +21,7 @@ import {
   type AudioInputProcessingFlags,
 } from '../../audio/monoInputMixer.ts'
 import {
+  diagnoseNativeAudio,
   getNativeAudioBackend,
   getNativeInputLevels,
   isNativeAudioAvailable,
@@ -64,6 +76,7 @@ interface InputTestInfo {
   readonly sampleRate: number | null
   readonly fellBackToDefault: boolean
   readonly processingFlags?: AudioInputProcessingFlags
+  readonly outputWarning?: string
 }
 
 interface NativeDriverStatusInfo {
@@ -299,6 +312,12 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
   const [inputTestInfo, setInputTestInfo] = useState<InputTestInfo | null>(null)
   const [inputTestError, setInputTestError] = useState<string | null>(null)
   const [nativeDriverInfo, setNativeDriverInfo] = useState<NativeDriverStatusInfo | null>(null)
+  const [diagCopying, setDiagCopying] = useState(false)
+  const [diagFeedback, setDiagFeedback] = useState<{
+    readonly kind: 'ok' | 'err'
+    readonly message: string
+  } | null>(null)
+  const diagTimerRef = useRef<number | null>(null)
 
   const nativeBackend = getNativeAudioBackend()
   const isNative = nativeBackend !== null
@@ -339,6 +358,58 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
   const autoGainMaxRawPeakRef = useRef(0)
   const autoGainTimersRef = useRef<number[]>([])
   const autoGainGenRef = useRef(0)
+
+  const handleCopyDiagnostics = useCallback(async () => {
+    if (!isNative || diagCopying) {
+      return
+    }
+    setDiagCopying(true)
+    setDiagFeedback(null)
+    if (diagTimerRef.current !== null) {
+      window.clearTimeout(diagTimerRef.current)
+      diagTimerRef.current = null
+    }
+    try {
+      const diag = await diagnoseNativeAudio()
+      const jsonText = JSON.stringify(diag, null, 2)
+      let copied = false
+      if (globalThis.navigator?.clipboard?.writeText) {
+        try {
+          await globalThis.navigator.clipboard.writeText(jsonText)
+          copied = true
+        } catch {
+          copied = false
+        }
+      }
+      if (!copied && typeof document !== 'undefined') {
+        const ta = document.createElement('textarea')
+        ta.value = jsonText
+        ta.style.position = 'fixed'
+        ta.style.opacity = '0'
+        document.body.appendChild(ta)
+        ta.select()
+        copied = document.execCommand('copy')
+        document.body.removeChild(ta)
+      }
+      setDiagFeedback(
+        copied
+          ? { kind: 'ok', message: '診断ログをクリップボードにコピーしました' }
+          : { kind: 'err', message: 'クリップボードへのコピーに失敗しました' },
+      )
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      setDiagFeedback({
+        kind: 'err',
+        message: `診断ログの取得に失敗しました（${detail}）`,
+      })
+    } finally {
+      setDiagCopying(false)
+      diagTimerRef.current = window.setTimeout(() => {
+        diagTimerRef.current = null
+        setDiagFeedback(null)
+      }, 4000)
+    }
+  }, [isNative, diagCopying])
 
   const clearAutoGainTimers = useCallback(() => {
     autoGainGenRef.current += 1
@@ -550,6 +621,7 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
           channelCount: detectedChannels,
           sampleRate: started.sampleRate,
           fellBackToDefault: started.fellBackToDefault,
+          ...(started.outputWarning ? { outputWarning: started.outputWarning } : {}),
         })
 
         let pollInFlight = false
@@ -887,6 +959,10 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
     })
     return () => {
       active = false
+      if (diagTimerRef.current !== null) {
+        window.clearTimeout(diagTimerRef.current)
+        diagTimerRef.current = null
+      }
       clearTestTimers()
       clearAutoGainTimers()
       releaseInputTestResources()
@@ -1437,8 +1513,31 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
                 <RefreshCw size={13} aria-hidden="true" />
                 <span>{devicesLoading ? '更新中…' : '更新'}</span>
               </button>
+              {isNative && (
+                <button
+                  type="button"
+                  className={styles.resetBtn}
+                  onClick={() => void handleCopyDiagnostics()}
+                  disabled={diagCopying}
+                  aria-label="オーディオ診断ログをクリップボードにコピー"
+                  data-testid="copy-audio-diagnostics-btn"
+                >
+                  <Copy size={13} aria-hidden="true" />
+                  <span>{diagCopying ? '取得中…' : '診断ログをコピー'}</span>
+                </button>
+              )}
             </div>
           </div>
+
+          {isNative && diagFeedback && (
+            <p
+              className={diagFeedback.kind === 'err' ? styles.errorHint : styles.gainOkHint}
+              role="status"
+              data-testid="audio-diagnostics-feedback"
+            >
+              {diagFeedback.message}
+            </p>
+          )}
 
           <select
             id="audio-input-device-select"
@@ -1514,6 +1613,11 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
               {inputTestInfo.fellBackToDefault && (
                 <p className={styles.warnHint}>
                   選択したデバイスが見つからなかったため既定の入力を使用しています。
+                </p>
+              )}
+              {inputTestInfo.outputWarning && (
+                <p className={styles.warnHint} role="status">
+                  {inputTestInfo.outputWarning}
                 </p>
               )}
               {activeProcessingLabels.length > 0 && (

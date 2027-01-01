@@ -20,6 +20,8 @@ export interface NativeAudioInputDevice {
   readonly isUsb: boolean
   readonly driverType?: NativeDriverType
   readonly isAsio?: boolean
+  readonly available?: boolean
+  readonly unavailableReason?: string
 }
 
 export type NativeMonitorScope = 'track' | 'test'
@@ -94,6 +96,7 @@ interface NativeAudioInputPluginBridge {
   }): Promise<Record<string, unknown>>
   stopRecording(): Promise<Record<string, unknown>>
   abortRecording(): Promise<Record<string, unknown>>
+  diagnose?(): Promise<Record<string, unknown>>
 }
 
 type TauriInvokeFn = (
@@ -278,6 +281,11 @@ export async function listNativeAudioInputs(): Promise<readonly NativeAudioInput
     const isUsb = item.isUsb === true
     const driverType = parseDriverType(item.driverType)
     const isAsio = typeof item.isAsio === 'boolean' ? item.isAsio : undefined
+    const available = typeof item.available === 'boolean' ? item.available : undefined
+    const unavailableReason =
+      typeof item.unavailableReason === 'string' && item.unavailableReason.trim().length > 0
+        ? item.unavailableReason.trim()
+        : undefined
     list.push({
       deviceId: rawId,
       label: rawLabel || `入力デバイス ${unnamedIdx++}`,
@@ -286,6 +294,8 @@ export async function listNativeAudioInputs(): Promise<readonly NativeAudioInput
       isUsb,
       ...(driverType !== undefined ? { driverType } : {}),
       ...(isAsio !== undefined ? { isAsio } : {}),
+      ...(available !== undefined ? { available } : {}),
+      ...(unavailableReason !== undefined ? { unavailableReason } : {}),
     })
   }
   return list
@@ -382,4 +392,28 @@ export async function stopNativeRecording(): Promise<NativeRecordingStopResult> 
 
 export async function abortNativeRecording(): Promise<void> {
   await callNative('abortRecording', 'native_audio_abort_recording')
+}
+
+export async function diagnoseNativeAudio(): Promise<Record<string, unknown>> {
+  const iosPlugin = getNativeAudioInputPlugin()
+  if (iosPlugin) {
+    if (typeof iosPlugin.diagnose === 'function') {
+      return iosPlugin.diagnose()
+    }
+    const [inputs, levels] = await Promise.all([
+      listNativeAudioInputs().catch(() => []),
+      getNativeInputLevels().catch(() => null),
+    ])
+    return {
+      backend: 'ios',
+      generatedAtMs: Date.now(),
+      inputs,
+      activeLevels: levels,
+    }
+  }
+  const invoke = getTauriInvoke()
+  if (invoke) {
+    return invoke('native_audio_diagnose')
+  }
+  throw new Error('NativeAudioInput backend unavailable')
 }

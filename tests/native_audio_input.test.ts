@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { createMicRecorder } from '../src/audio/micRecorder.ts'
+import { createMicRecorder, formatMicErrorNotice } from '../src/audio/micRecorder.ts'
 import {
   abortNativeRecording,
+  diagnoseNativeAudio,
   getNativeAudioBackend,
   getNativeInputLevels,
   isIosNativeAudioAvailable,
@@ -711,5 +712,107 @@ describe('NativeAudioInput: Windows Tauri 2 ASIO bridge', () => {
         assert.equal(abortCount, 1)
       })
     })
+  })
+
+  it('calls native_audio_diagnose on Windows, preserves unavailable device flags, and keeps iOS fallback', async () => {
+    const diagPayload = {
+      generatedAtMs: 1735689600000,
+      asioCompiled: true,
+      activeStream: { active: false },
+      devices: [
+        {
+          host: 'asio',
+          direction: 'input',
+          deviceId: 'asio:Focusrite USB ASIO',
+          name: 'Focusrite USB ASIO',
+          available: false,
+          error: 'DeviceNotAvailable',
+        },
+        {
+          host: 'wasapi',
+          direction: 'input',
+          deviceId: 'wasapi:Microphone',
+          name: 'Microphone',
+          available: true,
+          supportedSampleFormats: ['f32', 'i16'],
+        },
+      ],
+      recentErrors: [{ timestampMs: 1735689590000, source: 'asio_fallback', message: 'ASIO open failed' }],
+    }
+
+    const invoke = async (cmd: string) => {
+      if (cmd === 'native_audio_diagnose') {
+        return diagPayload
+      }
+      if (cmd === 'native_audio_list_inputs') {
+        return {
+          inputs: [
+            {
+              deviceId: 'asio:Focusrite USB ASIO',
+              label: '[ASIO] Focusrite USB ASIO (未接続)',
+              portType: 'asio',
+              driverType: 'asio',
+              isAsio: true,
+              isUsb: true,
+              channels: 0,
+              available: false,
+              unavailableReason: 'DeviceNotAvailable',
+            },
+          ],
+        }
+      }
+      return {}
+    }
+
+    await withMockCapacitor(undefined, async () => {
+      await withMockTauri({ core: { invoke } }, async () => {
+        const inputs = await listNativeAudioInputs()
+        assert.equal(inputs.length, 1)
+        assert.equal(inputs[0].available, false)
+        assert.equal(inputs[0].unavailableReason, 'DeviceNotAvailable')
+
+        const diag = await diagnoseNativeAudio()
+        assert.deepEqual(diag, diagPayload)
+      })
+
+      await withMockTauri(undefined, async () => {
+        await assert.rejects(() => diagnoseNativeAudio(), /unavailable/i)
+      })
+    })
+
+    // iOS Capacitor without native diagnose method falls back cleanly without breaking compatibility
+    await withMockCapacitor(
+      {
+        isNativePlatform: () => true,
+        getPlatform: () => 'ios',
+        Plugins: {
+          NativeAudioInput: {
+            async listInputs() {
+              return {
+                inputs: [{ deviceId: 'usb-1', label: 'iRig', portType: 'USBAudio', channels: 2, isUsb: true }],
+              }
+            },
+            async getInputLevels() {
+              return { channelPeaks: [0.1, 0.2], monoPeak: 0.2, channelCount: 2, sampleRate: 48000 }
+            },
+          },
+        },
+      },
+      async () => {
+        const diag = await diagnoseNativeAudio()
+        assert.equal(diag.backend, 'ios')
+        assert.ok(Array.isArray(diag.inputs))
+        assert.equal((diag.inputs as unknown[]).length, 1)
+      },
+    )
+  })
+
+  it('surfaces backend failure details in formatMicErrorNotice', () => {
+    const msg = formatMicErrorNotice('入力ストリームの構築にすべて失敗しました: stage(a) fixed(128) failed')
+    assert.match(msg, /入力ストリームの構築にすべて失敗しました/)
+    assert.match(msg, /stage\(a\) fixed\(128\) failed/)
+
+    const notFound = formatMicErrorNotice('No audio input device found')
+    assert.match(notFound, /接続されているマイクデバイスが見つかりません/)
   })
 })

@@ -1,14 +1,18 @@
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{BufferSize, Device, SampleFormat, Stream, StreamConfig, SupportedBufferSize};
+use cpal::{
+    BufferSize, Device, Sample, SampleFormat, SampleRate, Stream, StreamConfig,
+    SupportedBufferSize, SupportedStreamConfig, SupportedStreamConfigRange, I24,
+};
 use serde::Serialize;
 use std::cell::UnsafeCell;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet, VecDeque};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const MONITOR_RING_CAPACITY: usize = 4096;
 pub const MONITOR_MAX_LAG_FRAMES: usize = 256;
@@ -16,6 +20,7 @@ pub const RECORD_RING_CAPACITY: usize = 65536;
 pub const MAX_METER_CHANNELS: usize = 8;
 pub const MAX_RECORDING_DURATION_SEC: usize = 600;
 pub const DEFAULT_PREFERRED_BUFFER_SIZE: u32 = 128;
+pub const MAX_ERROR_HISTORY: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -122,7 +127,8 @@ pub fn input_gain_db_to_linear(db: f64) -> f32 {
 
 #[inline]
 pub fn apply_input_gain_and_soft_clip(sample: f32, gain_linear: f32) -> f32 {
-    let scaled = sample * gain_linear;
+    let safe = if sample.is_finite() { sample } else { 0.0 };
+    let scaled = safe * gain_linear;
     let abs_val = scaled.abs();
     if abs_val <= 0.85 {
         return scaled;
@@ -145,14 +151,165 @@ pub fn compute_estimated_round_trip_ms(buffer_size_frames: u32, sample_rate: u32
 }
 
 #[inline]
+fn sanitize_unit_f32(sample: f32) -> f32 {
+    if sample.is_finite() {
+        sample.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+// --- Panic-free, allocation-free sample conversions for all cpal 0.16 SampleFormats ---
+
+#[inline]
+fn sample_f32_to_f32(s: f32) -> f32 {
+    if s.is_finite() {
+        s
+    } else {
+        0.0
+    }
+}
+
+#[inline]
+fn sample_f64_to_f32(s: f64) -> f32 {
+    let v = s as f32;
+    if v.is_finite() {
+        v
+    } else {
+        0.0
+    }
+}
+
+#[inline]
+fn sample_i8_to_f32(s: i8) -> f32 {
+    s as f32 / 128.0
+}
+
+#[inline]
+fn sample_i16_to_f32(s: i16) -> f32 {
+    s as f32 / 32768.0
+}
+
+#[inline]
+fn sample_i24_to_f32(s: I24) -> f32 {
+    s.inner() as f32 / 8_388_608.0
+}
+
+#[inline]
+fn sample_i32_to_f32(s: i32) -> f32 {
+    (s as f64 / 2_147_483_648.0) as f32
+}
+
+#[inline]
+fn sample_i64_to_f32(s: i64) -> f32 {
+    (s as f64 / 9_223_372_036_854_775_808.0) as f32
+}
+
+#[inline]
+fn sample_u8_to_f32(s: u8) -> f32 {
+    (s as f32 - 128.0) / 128.0
+}
+
+#[inline]
+fn sample_u16_to_f32(s: u16) -> f32 {
+    (s as f32 - 32768.0) / 32768.0
+}
+
+#[inline]
+fn sample_u32_to_f32(s: u32) -> f32 {
+    ((s as f64 - 2_147_483_648.0) / 2_147_483_648.0) as f32
+}
+
+#[inline]
+fn sample_u64_to_f32(s: u64) -> f32 {
+    ((s as f64 - 9_223_372_036_854_775_808.0) / 9_223_372_036_854_775_808.0) as f32
+}
+
+#[inline]
+fn f32_to_pcm_i8(sample: f32) -> i8 {
+    let clamped = sanitize_unit_f32(sample);
+    let scaled = if clamped < 0.0 {
+        clamped * 128.0
+    } else {
+        clamped * 127.0
+    };
+    scaled.round().clamp(-128.0, 127.0) as i8
+}
+
+#[inline]
 fn f32_to_pcm_i16(sample: f32) -> i16 {
-    let clamped = sample.clamp(-1.0, 1.0);
+    let clamped = sanitize_unit_f32(sample);
     let scaled = if clamped < 0.0 {
         clamped * 32768.0
     } else {
         clamped * 32767.0
     };
     scaled.round().clamp(-32768.0, 32767.0) as i16
+}
+
+#[inline]
+fn f32_to_pcm_i24(sample: f32) -> I24 {
+    let clamped = sanitize_unit_f32(sample) as f64;
+    let scaled = if clamped < 0.0 {
+        clamped * 8_388_608.0
+    } else {
+        clamped * 8_388_607.0
+    };
+    let raw = scaled.round().clamp(-8_388_608.0, 8_388_607.0) as i32;
+    I24::new(raw).unwrap_or(I24::EQUILIBRIUM)
+}
+
+#[inline]
+fn f32_to_pcm_i32(sample: f32) -> i32 {
+    let clamped = sanitize_unit_f32(sample) as f64;
+    let scaled = if clamped < 0.0 {
+        clamped * 2_147_483_648.0
+    } else {
+        clamped * 2_147_483_647.0
+    };
+    scaled.round().clamp(i32::MIN as f64, i32::MAX as f64) as i32
+}
+
+#[inline]
+fn f32_to_pcm_i64(sample: f32) -> i64 {
+    let clamped = sanitize_unit_f32(sample) as f64;
+    // Scale slightly under 2^63 to avoid f64 -> i64 saturation edge cases at +1.0
+    let scaled = clamped * 9_223_372_036_854_774_784.0;
+    scaled as i64
+}
+
+#[inline]
+fn f32_to_pcm_u8(sample: f32) -> u8 {
+    let clamped = sanitize_unit_f32(sample);
+    ((clamped * 127.0) + 128.0).round().clamp(0.0, 255.0) as u8
+}
+
+#[inline]
+fn f32_to_pcm_u16(sample: f32) -> u16 {
+    let clamped = sanitize_unit_f32(sample);
+    ((clamped * 32767.0) + 32768.0)
+        .round()
+        .clamp(0.0, 65535.0) as u16
+}
+
+#[inline]
+fn f32_to_pcm_u32(sample: f32) -> u32 {
+    let clamped = sanitize_unit_f32(sample) as f64;
+    ((clamped * 2_147_483_647.0) + 2_147_483_648.0)
+        .round()
+        .clamp(0.0, u32::MAX as f64) as u32
+}
+
+#[inline]
+fn f32_to_pcm_u64(sample: f32) -> u64 {
+    let clamped = sanitize_unit_f32(sample) as f64;
+    ((clamped * 9_223_372_036_854_774_784.0) + 9_223_372_036_854_775_808.0)
+        .clamp(0.0, 18_446_744_073_709_549_568.0) as u64
+}
+
+#[inline]
+fn f32_to_pcm_f64(sample: f32) -> f64 {
+    sanitize_unit_f32(sample) as f64
 }
 
 pub fn make_wav_header(data_byte_length: usize, sample_rate: u32) -> [u8; 44] {
@@ -179,6 +336,13 @@ pub fn make_wav_header(data_byte_length: usize, sample_rate: u32) -> [u8; 44] {
     header[36..40].copy_from_slice(b"data");
     header[40..44].copy_from_slice(&safe_data_bytes.to_le_bytes());
     header
+}
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis().min(u64::MAX as u128) as u64)
+        .unwrap_or(0)
 }
 
 /// Lock-free single-producer single-consumer ring buffer for real-time audio callbacks.
@@ -235,6 +399,31 @@ impl SpscRingBuffer {
     }
 
     #[inline]
+    pub fn trim_to_max_lag(&self) {
+        if let Some(max_lag) = self.max_lag_frames {
+            let r = self.read_idx.load(Ordering::Relaxed);
+            let w = self.write_idx.load(Ordering::Acquire);
+            if w.wrapping_sub(r) > max_lag {
+                self.read_idx
+                    .store(w.wrapping_sub(max_lag), Ordering::Release);
+            }
+        }
+    }
+
+    #[inline]
+    pub fn pop_one(&self) -> Option<f32> {
+        let r = self.read_idx.load(Ordering::Relaxed);
+        let w = self.write_idx.load(Ordering::Acquire);
+        if w == r {
+            return None;
+        }
+        // SAFETY: Consumer owns slot `r & mask` synchronized by Acquire load of `write_idx`.
+        let sample = unsafe { (*self.buf.get())[r & self.mask] };
+        self.read_idx.store(r.wrapping_add(1), Ordering::Release);
+        Some(sample)
+    }
+
+    #[inline]
     pub fn pop_slice(&self, out: &mut [f32]) -> usize {
         let mut r = self.read_idx.load(Ordering::Relaxed);
         let w = self.write_idx.load(Ordering::Acquire);
@@ -255,7 +444,8 @@ impl SpscRingBuffer {
                 *dst = slice[r.wrapping_add(i) & self.mask];
             }
         }
-        self.read_idx.store(r.wrapping_add(to_read), Ordering::Release);
+        self.read_idx
+            .store(r.wrapping_add(to_read), Ordering::Release);
         to_read
     }
 
@@ -297,7 +487,105 @@ impl SpscRingBuffer {
                 output[base + c] = zero;
             }
         }
-        self.read_idx.store(r.wrapping_add(to_read), Ordering::Release);
+        self.read_idx
+            .store(r.wrapping_add(to_read), Ordering::Release);
+    }
+}
+
+/// Zero-allocation, lock-free linear interpolation resampler for mismatched input/output sample rates.
+pub struct MonitorResampler {
+    ratio: f64,
+    phase: f64,
+    prev_sample: f32,
+    curr_sample: f32,
+    primed: bool,
+}
+
+impl MonitorResampler {
+    pub fn new(input_sample_rate: u32, output_sample_rate: u32) -> Self {
+        let in_sr = input_sample_rate.max(1) as f64;
+        let out_sr = output_sample_rate.max(1) as f64;
+        Self {
+            ratio: in_sr / out_sr,
+            phase: 0.0,
+            prev_sample: 0.0,
+            curr_sample: 0.0,
+            primed: false,
+        }
+    }
+
+    #[inline]
+    pub fn is_passthrough(&self) -> bool {
+        (self.ratio - 1.0).abs() < 1e-6
+    }
+
+    #[inline]
+    pub fn reset(&mut self) {
+        self.phase = 0.0;
+        self.prev_sample = 0.0;
+        self.curr_sample = 0.0;
+        self.primed = false;
+    }
+
+    #[inline]
+    pub fn pull_interleaved<T, F>(
+        &mut self,
+        ring: &SpscRingBuffer,
+        output: &mut [T],
+        channels: usize,
+        mut convert: F,
+    ) where
+        F: FnMut(f32) -> T,
+        T: Copy,
+    {
+        if self.is_passthrough() {
+            ring.pull_interleaved(output, channels, convert);
+            return;
+        }
+
+        let ch = channels.max(1);
+        let frames = output.len() / ch;
+        ring.trim_to_max_lag();
+
+        if !self.primed {
+            if let Some(first) = ring.pop_one() {
+                self.prev_sample = first;
+                self.curr_sample = ring.pop_one().unwrap_or(first);
+                self.phase = 0.0;
+                self.primed = true;
+            } else {
+                let zero = convert(0.0);
+                output.fill(zero);
+                return;
+            }
+        }
+
+        for i in 0..frames {
+            while self.phase >= 1.0 {
+                self.phase -= 1.0;
+                self.prev_sample = self.curr_sample;
+                match ring.pop_one() {
+                    Some(next) => {
+                        self.curr_sample = next;
+                    }
+                    None => {
+                        // Gentle decay on underrun to avoid hard click
+                        self.curr_sample *= 0.85;
+                        self.phase = 0.0;
+                        break;
+                    }
+                }
+            }
+
+            let frac = self.phase as f32;
+            let interp = self.prev_sample + (self.curr_sample - self.prev_sample) * frac;
+            let sample = convert(interp);
+            let base = i * ch;
+            for c in 0..ch {
+                output[base + c] = sample;
+            }
+            self.phase += self.ratio;
+        }
     }
 }
 
@@ -313,29 +601,52 @@ fn atomic_max_unit_f32(slot: &AtomicU32, value: f32) {
     slot.fetch_max(bits, Ordering::Relaxed);
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioErrorEntry {
+    pub timestamp_ms: u64,
+    pub source: String,
+    pub message: String,
+}
+
+#[derive(Clone)]
 struct ActiveStreamMeta {
+    active: bool,
     label: String,
     device_id: String,
     channel_count: usize,
     sample_rate: u32,
+    sample_format: String,
     driver_type: String,
     driver_name: String,
     buffer_size_frames: u32,
     is_asio: bool,
+    output_active: bool,
+    output_sample_rate: Option<u32>,
+    output_sample_format: Option<String>,
+    resampling_active: bool,
+    fell_back_to_default: bool,
     output_warning: Option<String>,
 }
 
 impl Default for ActiveStreamMeta {
     fn default() -> Self {
         Self {
+            active: false,
             label: String::new(),
             device_id: String::new(),
             channel_count: 1,
             sample_rate: 48000,
+            sample_format: String::new(),
             driver_type: "wasapi".to_string(),
             driver_name: String::new(),
             buffer_size_frames: DEFAULT_PREFERRED_BUFFER_SIZE,
             is_asio: false,
+            output_active: false,
+            output_sample_rate: None,
+            output_sample_format: None,
+            resampling_active: false,
+            fell_back_to_default: false,
             output_warning: None,
         }
     }
@@ -352,6 +663,7 @@ struct RealtimeSharedState {
     monitor_ring: SpscRingBuffer,
     record_ring: SpscRingBuffer,
     meta: Mutex<ActiveStreamMeta>,
+    error_history: Mutex<VecDeque<AudioErrorEntry>>,
 }
 
 impl RealtimeSharedState {
@@ -367,7 +679,42 @@ impl RealtimeSharedState {
             monitor_ring: SpscRingBuffer::new(MONITOR_RING_CAPACITY, Some(MONITOR_MAX_LAG_FRAMES)),
             record_ring: SpscRingBuffer::new(RECORD_RING_CAPACITY, None),
             meta: Mutex::new(ActiveStreamMeta::default()),
+            error_history: Mutex::new(VecDeque::with_capacity(MAX_ERROR_HISTORY)),
         }
+    }
+
+    fn record_error(&self, source: &str, message: impl Into<String>) {
+        if let Ok(mut history) = self.error_history.lock() {
+            if history.len() >= MAX_ERROR_HISTORY {
+                history.pop_front();
+            }
+            history.push_back(AudioErrorEntry {
+                timestamp_ms: now_unix_ms(),
+                source: source.to_string(),
+                message: message.into(),
+            });
+        }
+    }
+
+    /// Non-blocking error recorder for stream error callbacks so real-time threads never block.
+    fn try_record_error_nonblocking(&self, source: &str, message: String) {
+        if let Ok(mut history) = self.error_history.try_lock() {
+            if history.len() >= MAX_ERROR_HISTORY {
+                history.pop_front();
+            }
+            history.push_back(AudioErrorEntry {
+                timestamp_ms: now_unix_ms(),
+                source: source.to_string(),
+                message,
+            });
+        }
+    }
+
+    fn snapshot_errors(&self) -> Vec<AudioErrorEntry> {
+        self.error_history
+            .lock()
+            .map(|h| h.iter().cloned().collect())
+            .unwrap_or_default()
     }
 
     fn clear_peaks(&self) {
@@ -397,8 +744,9 @@ impl RealtimeSharedState {
         for frame in data.chunks_exact(ch_count) {
             for c in 0..meter_ch {
                 let s = to_f32(frame[c]);
-                frame_buf[c] = s;
-                let a = s.abs();
+                let safe_s = if s.is_finite() { s } else { 0.0 };
+                frame_buf[c] = safe_s;
+                let a = safe_s.abs();
                 if a > local_ch_peaks[c] {
                     local_ch_peaks[c] = a;
                 }
@@ -434,6 +782,9 @@ pub struct NativeAudioInputDevice {
     pub is_asio: bool,
     pub is_usb: bool,
     pub channels: usize,
+    pub available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unavailable_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -515,6 +866,74 @@ pub struct AbortRecordingResponse {
     pub aborted: bool,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosedStreamConfig {
+    pub channels: u16,
+    pub sample_rate: u32,
+    pub sample_format: String,
+    pub buffer_size_min: Option<u32>,
+    pub buffer_size_max: Option<u32>,
+    pub buffer_size_unknown: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosedAudioDevice {
+    pub host: String,
+    pub direction: String,
+    pub device_id: String,
+    pub name: String,
+    pub is_default: bool,
+    pub available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_config: Option<DiagnosedStreamConfig>,
+    pub supported_channels: Vec<u16>,
+    pub min_sample_rate: Option<u32>,
+    pub max_sample_rate: Option<u32>,
+    pub supported_sample_formats: Vec<String>,
+    pub buffer_size_min: Option<u32>,
+    pub buffer_size_max: Option<u32>,
+    pub buffer_size_unknown: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveStreamDiagnostics {
+    pub active: bool,
+    pub label: String,
+    pub device_id: String,
+    pub driver_type: String,
+    pub driver_name: String,
+    pub is_asio: bool,
+    pub input_channels: usize,
+    pub input_sample_rate: u32,
+    pub input_sample_format: String,
+    pub input_buffer_size_frames: u32,
+    pub output_active: bool,
+    pub output_sample_rate: Option<u32>,
+    pub output_sample_format: Option<String>,
+    pub resampling_active: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_warning: Option<String>,
+    pub is_recording: bool,
+    pub track_monitor_active: bool,
+    pub test_monitor_active: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioDiagnosticsResponse {
+    pub generated_at_ms: u64,
+    pub asio_compiled: bool,
+    pub com_note: String,
+    pub active_stream: ActiveStreamDiagnostics,
+    pub devices: Vec<DiagnosedAudioDevice>,
+    pub recent_errors: Vec<AudioErrorEntry>,
+}
+
 pub struct StartMonitorParams {
     pub input_device_id: String,
     pub channel_mode: ChannelMode,
@@ -533,16 +952,28 @@ pub struct StartRecordingParams {
 
 enum EngineCommand {
     ListInputs(mpsc::Sender<Result<ListInputsResponse, String>>),
-    StartMonitor(StartMonitorParams, mpsc::Sender<Result<MonitorInfoResponse, String>>),
-    StopMonitor(Option<String>, mpsc::Sender<Result<StopMonitorResponse, String>>),
-    StartRecording(StartRecordingParams, mpsc::Sender<Result<RecordingStartResponse, String>>),
+    StartMonitor(
+        StartMonitorParams,
+        mpsc::Sender<Result<MonitorInfoResponse, String>>,
+    ),
+    StopMonitor(
+        Option<String>,
+        mpsc::Sender<Result<StopMonitorResponse, String>>,
+    ),
+    StartRecording(
+        StartRecordingParams,
+        mpsc::Sender<Result<RecordingStartResponse, String>>,
+    ),
     StopRecording(mpsc::Sender<Result<RecordingStopResponse, String>>),
     AbortRecording(mpsc::Sender<Result<AbortRecordingResponse, String>>),
+    Diagnose(mpsc::Sender<Result<AudioDiagnosticsResponse, String>>),
+    Shutdown(mpsc::Sender<()>),
 }
 
 pub struct AudioEngineHandle {
     tx: mpsc::Sender<EngineCommand>,
     shared: Arc<RealtimeSharedState>,
+    worker_join: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl AudioEngineHandle {
@@ -551,18 +982,27 @@ impl AudioEngineHandle {
         let worker_shared = Arc::clone(&shared);
         let (tx, rx) = mpsc::channel::<EngineCommand>();
 
-        thread::Builder::new()
+        let join = thread::Builder::new()
             .name("studiofork-audio-ctrl".to_string())
             .spawn(move || {
                 let mut worker = EngineWorker::new(worker_shared);
                 while let Ok(cmd) = rx.recv() {
+                    if let EngineCommand::Shutdown(reply) = cmd {
+                        worker.shutdown();
+                        let _ = reply.send(());
+                        return;
+                    }
                     worker.handle_command(cmd);
                 }
                 worker.shutdown();
             })
             .expect("failed to spawn audio control thread");
 
-        Self { tx, shared }
+        Self {
+            tx,
+            shared,
+            worker_join: Mutex::new(Some(join)),
+        }
     }
 
     pub fn list_inputs(&self) -> Result<ListInputsResponse, String> {
@@ -600,17 +1040,7 @@ impl AudioEngineHandle {
             .shared
             .meta
             .lock()
-            .map(|m| ActiveStreamMeta {
-                label: m.label.clone(),
-                device_id: m.device_id.clone(),
-                channel_count: m.channel_count,
-                sample_rate: m.sample_rate,
-                driver_type: m.driver_type.clone(),
-                driver_name: m.driver_name.clone(),
-                buffer_size_frames: m.buffer_size_frames,
-                is_asio: m.is_asio,
-                output_warning: m.output_warning.clone(),
-            })
+            .map(|m| m.clone())
             .unwrap_or_default();
 
         let ch_count = meta.channel_count.clamp(1, MAX_METER_CHANNELS);
@@ -671,6 +1101,46 @@ impl AudioEngineHandle {
             .recv()
             .map_err(|_| "Audio engine did not respond".to_string())?
     }
+
+    pub fn diagnose(&self) -> Result<AudioDiagnosticsResponse, String> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.tx
+            .send(EngineCommand::Diagnose(reply_tx))
+            .map_err(|_| "Audio engine control thread stopped".to_string())?;
+        reply_rx
+            .recv()
+            .map_err(|_| "Audio engine did not respond".to_string())?
+    }
+
+    /// Idempotent synchronous shutdown for Tauri window close / app exit hooks.
+    /// Ensures ASIO/WASAPI streams are paused and dropped cleanly before `std::process::exit`.
+    pub fn shutdown(&self) {
+        let join_opt = self
+            .worker_join
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take());
+        let Some(join) = join_opt else {
+            return;
+        };
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if self.tx.send(EngineCommand::Shutdown(reply_tx)).is_ok() {
+            match reply_rx.recv_timeout(Duration::from_secs(3)) {
+                Ok(()) => {
+                    let _ = join.join();
+                }
+                Err(_) => {
+                    eprintln!("[studiofork-audio] shutdown timed out after 3s; detaching audio control thread");
+                }
+            }
+        }
+    }
+}
+
+impl Drop for AudioEngineHandle {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
 }
 
 struct RecordingDrainHandle {
@@ -718,19 +1188,65 @@ impl EngineWorker {
         !self.test_monitor_active && self.track_monitor_active && self.track_output_enabled
     }
 
+    fn active_asio_driver_name(&self) -> Option<String> {
+        if self.input_stream.is_none() {
+            return None;
+        }
+        self.shared
+            .meta
+            .lock()
+            .ok()
+            .and_then(|m| if m.is_asio { Some(m.driver_name.clone()) } else { None })
+    }
+
     fn handle_command(&mut self, cmd: EngineCommand) {
         match cmd {
             EngineCommand::ListInputs(tx) => {
-                let _ = tx.send(Ok(enumerate_all_inputs()));
+                let active_asio = self.active_asio_driver_name();
+                let res = if active_asio.is_none() {
+                    enumerate_all_inputs()
+                } else {
+                    let active_meta = self.shared.meta.lock().ok().map(|m| m.clone());
+                    enumerate_all_inputs_internal(active_asio.as_deref(), active_meta.as_ref())
+                };
+                let _ = tx.send(Ok(res));
             }
             EngineCommand::StartMonitor(params, tx) => {
-                let _ = tx.send(self.handle_start_monitor(params));
+                let res = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    self.handle_start_monitor(params)
+                })) {
+                    Ok(inner) => inner,
+                    Err(_) => {
+                        self.track_monitor_active = false;
+                        self.test_monitor_active = false;
+                        self.shared.output_enabled.store(false, Ordering::Release);
+                        Err("Audio driver panicked while starting monitor".to_string())
+                    }
+                };
+                if let Err(ref err) = res {
+                    self.shared.record_error("start_monitor", err.clone());
+                }
+                let _ = tx.send(res);
             }
             EngineCommand::StopMonitor(scope, tx) => {
                 let _ = tx.send(Ok(self.handle_stop_monitor(scope)));
             }
             EngineCommand::StartRecording(params, tx) => {
-                let _ = tx.send(self.handle_start_recording(params));
+                let res = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    self.handle_start_recording(params)
+                })) {
+                    Ok(inner) => inner,
+                    Err(_) => {
+                        self.track_monitor_active = false;
+                        self.test_monitor_active = false;
+                        self.shared.output_enabled.store(false, Ordering::Release);
+                        Err("Audio driver panicked while starting recording".to_string())
+                    }
+                };
+                if let Err(ref err) = res {
+                    self.shared.record_error("start_recording", err.clone());
+                }
+                let _ = tx.send(res);
             }
             EngineCommand::StopRecording(tx) => {
                 let _ = tx.send(self.handle_stop_recording());
@@ -738,6 +1254,51 @@ impl EngineWorker {
             EngineCommand::AbortRecording(tx) => {
                 let _ = tx.send(Ok(self.handle_abort_recording()));
             }
+            EngineCommand::Diagnose(tx) => {
+                let _ = tx.send(Ok(self.handle_diagnose()));
+            }
+            EngineCommand::Shutdown(tx) => {
+                self.shutdown();
+                let _ = tx.send(());
+            }
+        }
+    }
+
+    fn handle_diagnose(&self) -> AudioDiagnosticsResponse {
+        let meta = self
+            .shared
+            .meta
+            .lock()
+            .map(|m| m.clone())
+            .unwrap_or_default();
+        let active_asio = self.active_asio_driver_name();
+        let devices = collect_diagnostics_devices(active_asio.as_deref(), Some(&meta));
+        AudioDiagnosticsResponse {
+            generated_at_ms: now_unix_ms(),
+            asio_compiled: cfg!(feature = "asio"),
+            com_note: "All cpal ASIO/WASAPI operations run on dedicated studiofork-audio-ctrl thread; cpal WASAPI tolerates RPC_E_CHANGED_MODE via STA/MTA marshaling.".to_string(),
+            active_stream: ActiveStreamDiagnostics {
+                active: self.input_stream.is_some() && meta.active,
+                label: meta.label,
+                device_id: meta.device_id,
+                driver_type: meta.driver_type,
+                driver_name: meta.driver_name,
+                is_asio: meta.is_asio,
+                input_channels: meta.channel_count,
+                input_sample_rate: meta.sample_rate,
+                input_sample_format: meta.sample_format,
+                input_buffer_size_frames: meta.buffer_size_frames,
+                output_active: self.output_stream.is_some() && meta.output_active,
+                output_sample_rate: meta.output_sample_rate,
+                output_sample_format: meta.output_sample_format,
+                resampling_active: meta.resampling_active,
+                output_warning: meta.output_warning,
+                is_recording: self.is_recording,
+                track_monitor_active: self.track_monitor_active,
+                test_monitor_active: self.test_monitor_active,
+            },
+            devices,
+            recent_errors: self.shared.snapshot_errors(),
         }
     }
 
@@ -777,7 +1338,15 @@ impl EngineWorker {
             && (!effective_output || self.output_stream.is_some());
 
         if same_stream {
-            return Ok(self.snapshot_monitor_info(false, effective_output));
+            let actual_out = effective_output && self.output_stream.is_some();
+            self.shared.output_enabled.store(actual_out, Ordering::Release);
+            let prev_fell_back = self
+                .shared
+                .meta
+                .lock()
+                .map(|m| m.fell_back_to_default)
+                .unwrap_or(false);
+            return Ok(self.snapshot_monitor_info(prev_fell_back, actual_out));
         }
 
         match self.configure_and_start_streams(
@@ -787,15 +1356,22 @@ impl EngineWorker {
         ) {
             Ok(fell_back) => Ok(self.snapshot_monitor_info(fell_back, effective_output)),
             Err(err) => {
-                self.track_monitor_active = prev_track;
-                self.test_monitor_active = prev_test;
-                self.track_output_enabled = prev_track_out;
-                let keep_output = self.should_output_monitor();
-                self.shared
-                    .output_enabled
-                    .store(keep_output, Ordering::Release);
-                if !self.is_any_active() {
-                    self.teardown_streams();
+                if self.input_stream.is_none() {
+                    self.track_monitor_active = false;
+                    self.test_monitor_active = false;
+                    self.track_output_enabled = prev_track_out;
+                    self.shared.output_enabled.store(false, Ordering::Release);
+                } else {
+                    self.track_monitor_active = prev_track;
+                    self.test_monitor_active = prev_test;
+                    self.track_output_enabled = prev_track_out;
+                    let keep_output = self.should_output_monitor() && self.output_stream.is_some();
+                    self.shared
+                        .output_enabled
+                        .store(keep_output, Ordering::Release);
+                    if !self.is_any_active() {
+                        self.teardown_streams();
+                    }
                 }
                 Err(err)
             }
@@ -820,10 +1396,19 @@ impl EngineWorker {
         if !self.is_any_active() {
             self.teardown_streams();
             self.shared.clear_peaks();
-        } else if effective_output && self.output_stream.is_none() {
-            let device_id = self.active_request_device_id.clone();
+        } else if effective_output && self.output_stream.is_none() && !self.is_recording {
+            let active_device_id = self
+                .shared
+                .meta
+                .lock()
+                .ok()
+                .map(|m| m.device_id.clone())
+                .filter(|s| !s.is_empty());
+            let device_id = active_device_id.unwrap_or_else(|| self.active_request_device_id.clone());
             let buffer_size = self.active_buffer_size;
             if let Err(err) = self.configure_and_start_streams(&device_id, buffer_size, true) {
+                self.shared
+                    .record_error("restore_monitor_output", err.clone());
                 eprintln!("[studiofork-audio] failed to restore track monitor output stream: {err}");
                 self.track_monitor_active = false;
                 self.shared.output_enabled.store(false, Ordering::Release);
@@ -860,13 +1445,29 @@ impl EngineWorker {
             && (!effective_output || self.output_stream.is_some());
 
         let fell_back = if same_stream {
-            false
+            let actual_out = effective_output && self.output_stream.is_some();
+            self.shared.output_enabled.store(actual_out, Ordering::Release);
+            self.shared
+                .meta
+                .lock()
+                .map(|m| m.fell_back_to_default)
+                .unwrap_or(false)
         } else {
-            self.configure_and_start_streams(
+            match self.configure_and_start_streams(
                 &params.input_device_id,
                 params.preferred_buffer_size,
                 effective_output,
-            )?
+            ) {
+                Ok(fb) => fb,
+                Err(err) => {
+                    if self.input_stream.is_none() {
+                        self.track_monitor_active = false;
+                        self.test_monitor_active = false;
+                        self.shared.output_enabled.store(false, Ordering::Release);
+                    }
+                    return Err(err);
+                }
+            }
         };
 
         let sample_rate = self
@@ -1016,8 +1617,17 @@ impl EngineWorker {
     }
 
     fn teardown_streams(&mut self) {
-        self.input_stream = None;
-        self.output_stream = None;
+        self.shared.output_enabled.store(false, Ordering::Release);
+        self.shared.recording_active.store(false, Ordering::Release);
+        // Pause and drop output before input so ASIO callbacks detach in a clean deterministic order.
+        if let Some(out) = self.output_stream.take() {
+            let _ = out.pause();
+            drop(out);
+        }
+        if let Some(inp) = self.input_stream.take() {
+            let _ = inp.pause();
+            drop(inp);
+        }
         self.shared.monitor_ring.reset();
         self.active_request_device_id.clear();
         if let Ok(mut meta) = self.shared.meta.lock() {
@@ -1027,6 +1637,8 @@ impl EngineWorker {
 
     fn shutdown(&mut self) {
         self.stop_drain_thread_discard();
+        self.track_monitor_active = false;
+        self.test_monitor_active = false;
         self.teardown_streams();
     }
 
@@ -1039,17 +1651,7 @@ impl EngineWorker {
             .shared
             .meta
             .lock()
-            .map(|m| ActiveStreamMeta {
-                label: m.label.clone(),
-                device_id: m.device_id.clone(),
-                channel_count: m.channel_count,
-                sample_rate: m.sample_rate,
-                driver_type: m.driver_type.clone(),
-                driver_name: m.driver_name.clone(),
-                buffer_size_frames: m.buffer_size_frames,
-                is_asio: m.is_asio,
-                output_warning: m.output_warning.clone(),
-            })
+            .map(|m| m.clone())
             .unwrap_or_default();
 
         let estimated_rt =
@@ -1060,7 +1662,7 @@ impl EngineWorker {
             channel_count: meta.channel_count,
             sample_rate: meta.sample_rate,
             fell_back_to_default,
-            output_enabled,
+            output_enabled: output_enabled && meta.output_active,
             driver_type: meta.driver_type,
             driver_name: meta.driver_name,
             buffer_size_frames: meta.buffer_size_frames,
@@ -1091,6 +1693,10 @@ impl EngineWorker {
         ) {
             Ok(fell_back) => Ok(fell_back),
             Err(err) if resolved_is_asio => {
+                self.shared.record_error(
+                    "asio_fallback",
+                    format!("{resolved_label}: {err}"),
+                );
                 eprintln!("[studiofork-audio] ASIO open failed ({resolved_label}): {err}; falling back to WASAPI default");
                 let fallback = resolve_wasapi_default_input(true)?;
                 let warn = format!(
@@ -1116,49 +1722,64 @@ impl EngineWorker {
         need_output: bool,
         initial_warning: Option<String>,
     ) -> Result<bool, String> {
-        let default_cfg = resolved
-            .device
-            .default_input_config()
-            .map_err(|e| format!("Failed to query default input config: {e}"))?;
-
-        let sample_format = default_cfg.sample_format();
-        let sample_rate = default_cfg.sample_rate().0;
-        let channels = (default_cfg.channels() as usize).clamp(1, MAX_METER_CHANNELS);
-
-        let (input_stream, applied_buffer_frames) = build_input_stream_with_fallback(
+        let mut built_in = build_input_stream_staged(
             &resolved.device,
-            default_cfg.config(),
-            default_cfg.buffer_size(),
-            sample_format,
             preferred_buffer_size,
             Arc::clone(&self.shared),
         )?;
 
         let mut output_stream: Option<Stream> = None;
+        let mut output_sample_rate: Option<u32> = None;
+        let mut output_sample_format: Option<String> = None;
+        let mut resampling_active = false;
         let mut output_warning: Option<String> = initial_warning;
+
         if need_output {
             let out_device = if resolved.is_asio {
-                Some(resolved.device)
+                Some(&resolved.device)
+            } else {
+                None
+            };
+            let wasapi_out_device = if resolved.is_asio {
+                None
             } else {
                 cpal::default_host().default_output_device()
             };
-            if let Some(dev) = out_device {
-                match build_output_stream_with_fallback(
-                    &dev,
-                    sample_rate,
-                    if applied_buffer_frames > 0 {
-                        applied_buffer_frames
+            let target_out_device = out_device.or(wasapi_out_device.as_ref());
+
+            if let Some(dev) = target_out_device {
+                // For ASIO, match the exact buffer size policy of the already-built input stream
+                // so cpal does not recreate ASIO buffers with a mismatched frame length.
+                let out_buffer_pref = if resolved.is_asio {
+                    if built_in.applied_buffer_frames > 0 {
+                        Some(built_in.applied_buffer_frames)
                     } else {
-                        preferred_buffer_size
-                    },
+                        None
+                    }
+                } else if built_in.applied_buffer_frames > 0 {
+                    Some(built_in.applied_buffer_frames)
+                } else {
+                    Some(preferred_buffer_size)
+                };
+
+                match build_output_stream_staged(
+                    dev,
+                    built_in.sample_rate,
+                    out_buffer_pref,
+                    resolved.is_asio,
                     Arc::clone(&self.shared),
                 ) {
-                    Ok((stream, actual_output_sr)) => match stream.play() {
+                    Ok(built_out) => match built_out.stream.play() {
                         Ok(()) => {
-                            output_stream = Some(stream);
-                            if actual_output_sr != sample_rate {
+                            let actual_out_sr = built_out.sample_rate;
+                            output_sample_rate = Some(actual_out_sr);
+                            output_sample_format = Some(built_out.sample_format.to_string());
+                            resampling_active = actual_out_sr != built_in.sample_rate;
+                            output_stream = Some(built_out.stream);
+                            if resampling_active && output_warning.is_none() {
                                 let msg = format!(
-                                    "入出力のサンプルレートが一致しません (入力 {sample_rate}Hz / 出力 {actual_output_sr}Hz)"
+                                    "入出力のサンプルレートが異なるためリサンプリングしてモニター再生しています (入力 {}Hz → 出力 {}Hz)",
+                                    built_in.sample_rate, actual_out_sr
                                 );
                                 eprintln!("[studiofork-audio] {msg}");
                                 output_warning = Some(msg);
@@ -1166,40 +1787,71 @@ impl EngineWorker {
                         }
                         Err(err) => {
                             let msg = format!("出力ストリームの開始に失敗しました: {err}");
+                            self.shared.record_error("output_stream_play", msg.clone());
                             eprintln!("[studiofork-audio] {msg}");
                             output_warning = Some(msg);
                         }
                     },
                     Err(err) => {
                         let msg = format!("出力ストリームの構築に失敗しました: {err}");
+                        self.shared.record_error("output_stream_build", msg.clone());
                         eprintln!("[studiofork-audio] {msg}");
                         output_warning = Some(msg);
+
+                        // cpal 0.16 ASIO `get_or_create_output_stream` takes `streams.input` before
+                        // `prepare_output_stream`; if it fails, `streams.input` becomes `None`.
+                        // Rebuild the standalone input stream so metering and recording keep working.
+                        if resolved.is_asio {
+                            let _ = built_in.stream.pause();
+                            drop(built_in.stream);
+                            built_in = build_input_stream_staged(
+                                &resolved.device,
+                                preferred_buffer_size,
+                                Arc::clone(&self.shared),
+                            )?;
+                        }
                     }
                 }
             } else {
-                let msg = "出力デバイスが見つからないためモニター出力を開始できませんでした".to_string();
+                let msg =
+                    "出力デバイスが見つからないためモニター出力を開始できませんでした".to_string();
+                self.shared.record_error("output_device_missing", msg.clone());
                 eprintln!("[studiofork-audio] {msg}");
                 output_warning = Some(msg);
             }
         }
 
-        input_stream
-            .play()
-            .map_err(|e| format!("Failed to start audio input stream: {e}"))?;
+        if let Err(err) = built_in.stream.play() {
+            if let Some(out) = output_stream.take() {
+                let _ = out.pause();
+                drop(out);
+            }
+            return Err(format!("Failed to start audio input stream: {err}"));
+        }
 
         if let Ok(mut meta) = self.shared.meta.lock() {
+            meta.active = true;
             meta.label = resolved.label;
             meta.device_id = resolved.device_id;
-            meta.channel_count = channels;
-            meta.sample_rate = sample_rate;
+            meta.channel_count = built_in.channels;
+            meta.sample_rate = built_in.sample_rate;
+            meta.sample_format = built_in.sample_format.to_string();
             meta.driver_type = resolved.driver_type;
             meta.driver_name = resolved.driver_name;
-            meta.buffer_size_frames = applied_buffer_frames;
+            meta.buffer_size_frames = built_in.applied_buffer_frames;
             meta.is_asio = resolved.is_asio;
+            meta.output_active = output_stream.is_some();
+            meta.output_sample_rate = output_sample_rate;
+            meta.output_sample_format = output_sample_format;
+            meta.resampling_active = resampling_active;
+            meta.fell_back_to_default = resolved.fell_back_to_default;
             meta.output_warning = output_warning;
         }
 
-        self.input_stream = Some(input_stream);
+        self.shared
+            .output_enabled
+            .store(output_stream.is_some(), Ordering::Release);
+        self.input_stream = Some(built_in.stream);
         self.output_stream = output_stream;
         self.active_request_device_id = requested_device_id.to_string();
         self.active_buffer_size = preferred_buffer_size;
@@ -1216,6 +1868,20 @@ struct ResolvedInputDevice {
     driver_name: String,
     is_asio: bool,
     fell_back_to_default: bool,
+}
+
+struct BuiltInputStream {
+    stream: Stream,
+    sample_rate: u32,
+    channels: usize,
+    sample_format: SampleFormat,
+    applied_buffer_frames: u32,
+}
+
+struct BuiltOutputStream {
+    stream: Stream,
+    sample_rate: u32,
+    sample_format: SampleFormat,
 }
 
 fn looks_like_usb_interface(name: &str) -> bool {
@@ -1243,67 +1909,160 @@ fn looks_like_usb_interface(name: &str) -> bool {
     .any(|kw| lower.contains(kw))
 }
 
-fn query_device_channels(device: &Device) -> usize {
-    if let Ok(cfg) = device.default_input_config() {
-        return (cfg.channels() as usize).clamp(1, MAX_METER_CHANNELS);
-    }
-    if let Ok(configs) = device.supported_input_configs() {
-        if let Some(max_ch) = configs.map(|c| c.channels() as usize).max() {
-            return max_ch.clamp(1, MAX_METER_CHANNELS);
+struct InputProbeResult {
+    available: bool,
+    channels: usize,
+    reason: Option<String>,
+}
+
+fn probe_input_device_availability(device: &Device) -> InputProbeResult {
+    let default_res = catch_unwind(AssertUnwindSafe(|| device.default_input_config()));
+    match default_res {
+        Ok(Ok(cfg)) => {
+            if cfg.channels() > 0 {
+                return InputProbeResult {
+                    available: true,
+                    channels: (cfg.channels() as usize).clamp(1, MAX_METER_CHANNELS),
+                    reason: None,
+                };
+            }
+            return InputProbeResult {
+                available: false,
+                channels: 0,
+                reason: Some("入力チャンネル数が 0 です（ハードウェア未接続または出力専用）".to_string()),
+            };
         }
+        Ok(Err(def_err)) => {
+            let supp_res = catch_unwind(AssertUnwindSafe(|| device.supported_input_configs()));
+            if let Ok(Ok(configs)) = supp_res {
+                if let Some(max_ch) = configs.map(|c| c.channels() as usize).filter(|&c| c > 0).max()
+                {
+                    return InputProbeResult {
+                        available: true,
+                        channels: max_ch.clamp(1, MAX_METER_CHANNELS),
+                        reason: None,
+                    };
+                }
+            }
+            InputProbeResult {
+                available: false,
+                channels: 0,
+                reason: Some(def_err.to_string()),
+            }
+        }
+        Err(_) => InputProbeResult {
+            available: false,
+            channels: 0,
+            reason: Some("ドライバ照会中に予期しない例外が発生しました".to_string()),
+        },
     }
-    2
 }
 
 pub fn enumerate_all_inputs() -> ListInputsResponse {
+    enumerate_all_inputs_internal(None, None)
+}
+
+fn enumerate_all_inputs_internal(
+    active_asio_driver: Option<&str>,
+    active_meta: Option<&ActiveStreamMeta>,
+) -> ListInputsResponse {
     let mut inputs = Vec::new();
     let mut seen = HashSet::new();
 
     #[cfg(feature = "asio")]
     {
-        if let Ok(host) = cpal::host_from_id(cpal::HostId::Asio) {
-            if let Ok(devices) = host.input_devices() {
-                for device in devices {
-                    let name = device
-                        .name()
-                        .unwrap_or_else(|_| "ASIO Audio Device".to_string());
-                    let device_id = format!("asio:{name}");
-                    if !seen.insert(device_id.clone()) {
-                        continue;
+        if let Some(active_name) = active_asio_driver {
+            // Avoid reloading an already-active ASIO driver (Windows ASIO drivers are single-instance).
+            let device_id = format!("asio:{active_name}");
+            seen.insert(device_id.clone());
+            let ch = active_meta
+                .map(|m| m.channel_count.clamp(1, MAX_METER_CHANNELS))
+                .unwrap_or(2);
+            inputs.push(NativeAudioInputDevice {
+                device_id,
+                label: format!("[ASIO] {active_name}"),
+                port_type: "asio".to_string(),
+                driver_type: "asio".to_string(),
+                is_asio: true,
+                is_usb: true,
+                channels: ch,
+                available: true,
+                unavailable_reason: None,
+            });
+        } else {
+            let asio_entries = catch_unwind(AssertUnwindSafe(|| {
+                let mut found = Vec::new();
+                if let Ok(host) = cpal::host_from_id(cpal::HostId::Asio) {
+                    if let Ok(devices) = host.input_devices() {
+                        for device in devices {
+                            let name = catch_unwind(AssertUnwindSafe(|| device.name()))
+                                .ok()
+                                .and_then(Result::ok)
+                                .unwrap_or_else(|| "ASIO Audio Device".to_string());
+                            let probe = probe_input_device_availability(&device);
+                            found.push((name, probe));
+                        }
                     }
-                    inputs.push(NativeAudioInputDevice {
-                        device_id,
-                        label: format!("[ASIO] {name}"),
-                        port_type: "asio".to_string(),
-                        driver_type: "asio".to_string(),
-                        is_asio: true,
-                        is_usb: true,
-                        channels: query_device_channels(&device),
-                    });
                 }
+                found
+            }))
+            .unwrap_or_default();
+
+            for (name, probe) in asio_entries {
+                let device_id = format!("asio:{name}");
+                if !seen.insert(device_id.clone()) {
+                    continue;
+                }
+                let label = if probe.available {
+                    format!("[ASIO] {name}")
+                } else {
+                    format!("[ASIO] {name} (未接続)")
+                };
+                inputs.push(NativeAudioInputDevice {
+                    device_id,
+                    label,
+                    port_type: "asio".to_string(),
+                    driver_type: "asio".to_string(),
+                    is_asio: true,
+                    is_usb: true,
+                    channels: if probe.available { probe.channels } else { 0 },
+                    available: probe.available,
+                    unavailable_reason: probe.reason,
+                });
             }
         }
     }
 
+    let _ = (active_asio_driver, active_meta);
+
     let default_host = cpal::default_host();
     if let Ok(devices) = default_host.input_devices() {
         for device in devices {
-            let name = device
-                .name()
-                .unwrap_or_else(|_| "WASAPI Audio Input".to_string());
+            let name = catch_unwind(AssertUnwindSafe(|| device.name()))
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_else(|| "WASAPI Audio Input".to_string());
             let device_id = format!("wasapi:{name}");
             if !seen.insert(device_id.clone()) {
                 continue;
             }
+            let probe = probe_input_device_availability(&device);
             let is_usb = looks_like_usb_interface(&name);
+            let label = if probe.available {
+                format!("[WASAPI] {name}")
+            } else {
+                format!("[WASAPI] {name} (利用不可)")
+            };
             inputs.push(NativeAudioInputDevice {
                 device_id,
-                label: format!("[WASAPI] {name}"),
+                label,
                 port_type: "wasapi".to_string(),
                 driver_type: "wasapi".to_string(),
                 is_asio: false,
                 is_usb,
-                channels: query_device_channels(&device),
+                channels: if probe.available { probe.channels } else { 0 },
+                available: probe.available,
+                unavailable_reason: probe.reason,
             });
         }
     }
@@ -1311,29 +2070,285 @@ pub fn enumerate_all_inputs() -> ListInputsResponse {
     ListInputsResponse { inputs }
 }
 
+fn buffer_bounds(buf: &SupportedBufferSize) -> (Option<u32>, Option<u32>, bool) {
+    match buf {
+        SupportedBufferSize::Range { min, max } => (Some(*min), Some(*max), false),
+        SupportedBufferSize::Unknown => (None, None, true),
+    }
+}
+
+fn diagnose_single_device(
+    host: &str,
+    direction: &str,
+    device: &Device,
+    default_name: Option<&str>,
+) -> DiagnosedAudioDevice {
+    let name = catch_unwind(AssertUnwindSafe(|| device.name()))
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_else(|| format!("{host} {direction} device"));
+    let device_id = format!("{host}:{name}");
+    let is_default = default_name.map(|d| d == name).unwrap_or(false);
+
+    let default_cfg_res = catch_unwind(AssertUnwindSafe(|| {
+        if direction == "input" {
+            device.default_input_config()
+        } else {
+            device.default_output_config()
+        }
+    }));
+
+    let mut error: Option<String> = None;
+    let default_config = match default_cfg_res {
+        Ok(Ok(cfg)) => {
+            let (bmin, bmax, bunk) = buffer_bounds(cfg.buffer_size());
+            Some(DiagnosedStreamConfig {
+                channels: cfg.channels(),
+                sample_rate: cfg.sample_rate().0,
+                sample_format: cfg.sample_format().to_string(),
+                buffer_size_min: bmin,
+                buffer_size_max: bmax,
+                buffer_size_unknown: bunk,
+            })
+        }
+        Ok(Err(e)) => {
+            error = Some(e.to_string());
+            None
+        }
+        Err(_) => {
+            error = Some("panic while querying default config".to_string());
+            None
+        }
+    };
+
+    let mut channels_set = BTreeSet::<u16>::new();
+    let mut formats_set = BTreeSet::<String>::new();
+    let mut min_sr: Option<u32> = None;
+    let mut max_sr: Option<u32> = None;
+    let mut buf_min: Option<u32> = None;
+    let mut buf_max: Option<u32> = None;
+    let mut buf_unknown = false;
+
+    if let Some(ref dc) = default_config {
+        if dc.channels > 0 {
+            channels_set.insert(dc.channels);
+        }
+        formats_set.insert(dc.sample_format.clone());
+        min_sr = Some(dc.sample_rate);
+        max_sr = Some(dc.sample_rate);
+        buf_min = dc.buffer_size_min;
+        buf_max = dc.buffer_size_max;
+        buf_unknown = dc.buffer_size_unknown;
+    }
+
+    let ranges: Vec<SupportedStreamConfigRange> = catch_unwind(AssertUnwindSafe(|| {
+        if direction == "input" {
+            device
+                .supported_input_configs()
+                .map(|iter| iter.collect())
+                .unwrap_or_default()
+        } else {
+            device
+                .supported_output_configs()
+                .map(|iter| iter.collect())
+                .unwrap_or_default()
+        }
+    }))
+    .unwrap_or_default();
+
+    for r in &ranges {
+        if r.channels() > 0 {
+            channels_set.insert(r.channels());
+        }
+        formats_set.insert(r.sample_format().to_string());
+        let rmin = r.min_sample_rate().0;
+        let rmax = r.max_sample_rate().0;
+        min_sr = Some(min_sr.map_or(rmin, |cur| cur.min(rmin)));
+        max_sr = Some(max_sr.map_or(rmax, |cur| cur.max(rmax)));
+        let (bmin, bmax, bunk) = buffer_bounds(r.buffer_size());
+        if let Some(v) = bmin {
+            buf_min = Some(buf_min.map_or(v, |cur| cur.min(v)));
+        }
+        if let Some(v) = bmax {
+            buf_max = Some(buf_max.map_or(v, |cur| cur.max(v)));
+        }
+        if bunk {
+            buf_unknown = true;
+        }
+    }
+
+    let available = default_config
+        .as_ref()
+        .map(|dc| dc.channels > 0)
+        .unwrap_or(false)
+        || !channels_set.is_empty();
+
+    if !available && error.is_none() {
+        error = Some("0 channels reported".to_string());
+    }
+
+    DiagnosedAudioDevice {
+        host: host.to_string(),
+        direction: direction.to_string(),
+        device_id,
+        name,
+        is_default,
+        available,
+        error,
+        default_config,
+        supported_channels: channels_set.into_iter().collect(),
+        min_sample_rate: min_sr,
+        max_sample_rate: max_sr,
+        supported_sample_formats: formats_set.into_iter().collect(),
+        buffer_size_min: buf_min,
+        buffer_size_max: buf_max,
+        buffer_size_unknown: buf_unknown,
+    }
+}
+
+fn collect_diagnostics_devices(
+    active_asio_driver: Option<&str>,
+    active_meta: Option<&ActiveStreamMeta>,
+) -> Vec<DiagnosedAudioDevice> {
+    let mut results = Vec::new();
+
+    #[cfg(feature = "asio")]
+    {
+        if let Some(active_name) = active_asio_driver {
+            // Report active ASIO driver without re-instantiating ASIO host mid-stream.
+            let sr = active_meta.map(|m| m.sample_rate).unwrap_or(48000);
+            let ch = active_meta.map(|m| m.channel_count as u16).unwrap_or(2);
+            let fmt = active_meta
+                .map(|m| m.sample_format.clone())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "unknown".to_string());
+            let buf = active_meta
+                .map(|m| m.buffer_size_frames)
+                .filter(|&b| b > 0);
+            results.push(DiagnosedAudioDevice {
+                host: "asio".to_string(),
+                direction: "input".to_string(),
+                device_id: format!("asio:{active_name}"),
+                name: active_name.to_string(),
+                is_default: true,
+                available: true,
+                error: Some("active ASIO stream running; skipped re-probing other ASIO drivers to avoid single-instance conflict".to_string()),
+                default_config: Some(DiagnosedStreamConfig {
+                    channels: ch,
+                    sample_rate: sr,
+                    sample_format: fmt.clone(),
+                    buffer_size_min: buf,
+                    buffer_size_max: buf,
+                    buffer_size_unknown: buf.is_none(),
+                }),
+                supported_channels: vec![ch],
+                min_sample_rate: Some(sr),
+                max_sample_rate: Some(sr),
+                supported_sample_formats: vec![fmt],
+                buffer_size_min: buf,
+                buffer_size_max: buf,
+                buffer_size_unknown: buf.is_none(),
+            });
+        } else {
+            let asio_diag = catch_unwind(AssertUnwindSafe(|| {
+                let mut list = Vec::new();
+                if let Ok(host) = cpal::host_from_id(cpal::HostId::Asio) {
+                    if let Ok(devices) = host.devices() {
+                        let mut first = true;
+                        for device in devices {
+                            let def_name = if first {
+                                first = false;
+                                device.name().ok()
+                            } else {
+                                None
+                            };
+                            list.push(diagnose_single_device(
+                                "asio",
+                                "input",
+                                &device,
+                                def_name.as_deref(),
+                            ));
+                            list.push(diagnose_single_device(
+                                "asio",
+                                "output",
+                                &device,
+                                def_name.as_deref(),
+                            ));
+                        }
+                    }
+                }
+                list
+            }))
+            .unwrap_or_default();
+            results.extend(asio_diag);
+        }
+    }
+
+    let _ = (active_asio_driver, active_meta);
+
+    let wasapi_host = cpal::default_host();
+    let default_in_name = wasapi_host
+        .default_input_device()
+        .and_then(|d| d.name().ok());
+    let default_out_name = wasapi_host
+        .default_output_device()
+        .and_then(|d| d.name().ok());
+
+    if let Ok(devices) = wasapi_host.input_devices() {
+        for device in devices {
+            results.push(diagnose_single_device(
+                "wasapi",
+                "input",
+                &device,
+                default_in_name.as_deref(),
+            ));
+        }
+    }
+    if let Ok(devices) = wasapi_host.output_devices() {
+        for device in devices {
+            results.push(diagnose_single_device(
+                "wasapi",
+                "output",
+                &device,
+                default_out_name.as_deref(),
+            ));
+        }
+    }
+
+    results
+}
+
 fn resolve_input_device(requested_device_id: &str) -> Result<ResolvedInputDevice, String> {
     let trimmed = requested_device_id.trim();
 
     #[cfg(feature = "asio")]
     if let Some(target_name) = trimmed.strip_prefix("asio:") {
-        if let Ok(host) = cpal::host_from_id(cpal::HostId::Asio) {
-            if let Ok(devices) = host.input_devices() {
-                for device in devices {
-                    if let Ok(name) = device.name() {
-                        if name == target_name {
-                            return Ok(ResolvedInputDevice {
-                                device,
-                                device_id: format!("asio:{name}"),
-                                label: format!("[ASIO] {name}"),
-                                driver_type: "asio".to_string(),
-                                driver_name: name,
-                                is_asio: true,
-                                fell_back_to_default: false,
-                            });
+        let found = catch_unwind(AssertUnwindSafe(|| {
+            if let Ok(host) = cpal::host_from_id(cpal::HostId::Asio) {
+                if let Ok(devices) = host.input_devices() {
+                    for device in devices {
+                        if let Ok(name) = device.name() {
+                            if name == target_name {
+                                return Some(ResolvedInputDevice {
+                                    device,
+                                    device_id: format!("asio:{name}"),
+                                    label: format!("[ASIO] {name}"),
+                                    driver_type: "asio".to_string(),
+                                    driver_name: name,
+                                    is_asio: true,
+                                    fell_back_to_default: false,
+                                });
+                            }
                         }
                     }
                 }
             }
+            None
+        }))
+        .ok()
+        .flatten();
+        if let Some(dev) = found {
+            return Ok(dev);
         }
     }
 
@@ -1358,26 +2373,37 @@ fn resolve_input_device(requested_device_id: &str) -> Result<ResolvedInputDevice
         }
     }
 
-    // Auto-select first connectable ASIO device if no specific device was requested
+    // Auto-select the first genuinely available ASIO device (channels > 0) when default input is requested.
     #[cfg(feature = "asio")]
     if trimmed.is_empty() {
-        if let Ok(host) = cpal::host_from_id(cpal::HostId::Asio) {
-            if let Some(device) = host.default_input_device() {
-                if device.default_input_config().is_ok() {
-                    let name = device
-                        .name()
-                        .unwrap_or_else(|_| "ASIO Audio Device".to_string());
-                    return Ok(ResolvedInputDevice {
-                        device,
-                        device_id: format!("asio:{name}"),
-                        label: format!("[ASIO] {name}"),
-                        driver_type: "asio".to_string(),
-                        driver_name: name,
-                        is_asio: true,
-                        fell_back_to_default: false,
-                    });
+        let found = catch_unwind(AssertUnwindSafe(|| {
+            if let Ok(host) = cpal::host_from_id(cpal::HostId::Asio) {
+                if let Ok(devices) = host.input_devices() {
+                    for device in devices {
+                        let probe = probe_input_device_availability(&device);
+                        if probe.available && probe.channels > 0 {
+                            let name = device
+                                .name()
+                                .unwrap_or_else(|_| "ASIO Audio Device".to_string());
+                            return Some(ResolvedInputDevice {
+                                device,
+                                device_id: format!("asio:{name}"),
+                                label: format!("[ASIO] {name}"),
+                                driver_type: "asio".to_string(),
+                                driver_name: name,
+                                is_asio: true,
+                                fell_back_to_default: false,
+                            });
+                        }
+                    }
                 }
             }
+            None
+        }))
+        .ok()
+        .flatten();
+        if let Some(dev) = found {
+            return Ok(dev);
         }
     }
 
@@ -1404,17 +2430,116 @@ fn resolve_wasapi_default_input(fell_back_to_default: bool) -> Result<ResolvedIn
     })
 }
 
-fn select_buffer_size(
-    supported: &SupportedBufferSize,
-    preferred: u32,
-) -> (BufferSize, u32) {
+fn select_buffer_size(supported: &SupportedBufferSize, preferred: u32) -> (BufferSize, u32) {
     match supported {
         SupportedBufferSize::Range { min, max } => {
-            let clamped = preferred.clamp(*min, *max);
+            let safe_min = (*min).max(1);
+            let safe_max = (*max).max(safe_min);
+            let clamped = preferred.clamp(safe_min, safe_max);
             (BufferSize::Fixed(clamped), clamped)
         }
         SupportedBufferSize::Unknown => (BufferSize::Fixed(preferred), preferred),
     }
+}
+
+fn sample_format_priority(fmt: SampleFormat) -> u8 {
+    match fmt {
+        SampleFormat::F32 => 0,
+        SampleFormat::I32 => 1,
+        SampleFormat::I24 => 2,
+        SampleFormat::I16 => 3,
+        SampleFormat::F64 => 4,
+        SampleFormat::I64 => 5,
+        SampleFormat::U16 => 6,
+        SampleFormat::U32 => 7,
+        SampleFormat::I8 => 8,
+        SampleFormat::U8 => 9,
+        SampleFormat::U64 => 10,
+        _ => 20,
+    }
+}
+
+fn pick_preferred_rate_in_range(
+    range: &SupportedStreamConfigRange,
+    preferred_rates: &[u32],
+) -> u32 {
+    let min_sr = range.min_sample_rate().0;
+    let max_sr = range.max_sample_rate().0;
+    for &rate in preferred_rates {
+        if rate >= min_sr && rate <= max_sr {
+            return rate;
+        }
+    }
+    max_sr.max(min_sr).max(1)
+}
+
+fn rate_priority(sr: u32, preferred_first: Option<u32>) -> u8 {
+    if preferred_first == Some(sr) {
+        return 0;
+    }
+    match sr {
+        48000 => 1,
+        44100 => 2,
+        96000 => 3,
+        88200 => 4,
+        32000 => 5,
+        _ => 10,
+    }
+}
+
+fn collect_safe_fallback_configs(
+    ranges: Vec<SupportedStreamConfigRange>,
+    preferred_sample_rate: Option<u32>,
+    preferred_channels: Option<u16>,
+) -> Vec<(StreamConfig, SampleFormat)> {
+    let mut rate_order = Vec::with_capacity(5);
+    if let Some(sr) = preferred_sample_rate {
+        rate_order.push(sr);
+    }
+    for sr in [48000, 44100, 96000, 88200] {
+        if !rate_order.contains(&sr) {
+            rate_order.push(sr);
+        }
+    }
+
+    let mut scored: Vec<(u8, u8, u8, StreamConfig, SampleFormat)> = Vec::new();
+    let mut seen = HashSet::<(u16, u32, SampleFormat)>::new();
+
+    for range in ranges {
+        let ch = range.channels();
+        if ch == 0 {
+            continue;
+        }
+        let sr = pick_preferred_rate_in_range(&range, &rate_order);
+        let fmt = range.sample_format();
+        if !seen.insert((ch, sr, fmt)) {
+            continue;
+        }
+        let r_prio = rate_priority(sr, preferred_sample_rate);
+        let f_prio = sample_format_priority(fmt);
+        let ch_prio = if preferred_channels == Some(ch) {
+            0
+        } else if ch == 2 {
+            1
+        } else if ch == 1 {
+            2
+        } else {
+            3
+        };
+        let cfg = StreamConfig {
+            channels: ch,
+            sample_rate: SampleRate(sr),
+            buffer_size: BufferSize::Default,
+        };
+        scored.push((r_prio, f_prio, ch_prio, cfg, fmt));
+    }
+
+    scored.sort_by_key(|(r, f, c, _, _)| (*r, *f, *c));
+    scored
+        .into_iter()
+        .take(8)
+        .map(|(_, _, _, cfg, fmt)| (cfg, fmt))
+        .collect()
 }
 
 fn build_typed_input_stream(
@@ -1424,8 +2549,9 @@ fn build_typed_input_stream(
     shared: Arc<RealtimeSharedState>,
 ) -> Result<Stream, String> {
     let channels = config.channels as usize;
-    let err_fn = |err| {
-        eprintln!("[studiofork-audio] input stream error: {err}");
+    let err_shared = Arc::clone(&shared);
+    let err_fn = move |err: cpal::StreamError| {
+        err_shared.try_record_error_nonblocking("input_stream_callback", err.to_string());
     };
 
     match sample_format {
@@ -1433,7 +2559,27 @@ fn build_typed_input_stream(
             .build_input_stream(
                 config,
                 move |data: &[f32], _| {
-                    shared.process_input_interleaved(data, channels, |s| s);
+                    shared.process_input_interleaved(data, channels, sample_f32_to_f32);
+                },
+                err_fn,
+                None,
+            )
+            .map_err(|e| e.to_string()),
+        SampleFormat::F64 => device
+            .build_input_stream(
+                config,
+                move |data: &[f64], _| {
+                    shared.process_input_interleaved(data, channels, sample_f64_to_f32);
+                },
+                err_fn,
+                None,
+            )
+            .map_err(|e| e.to_string()),
+        SampleFormat::I8 => device
+            .build_input_stream(
+                config,
+                move |data: &[i8], _| {
+                    shared.process_input_interleaved(data, channels, sample_i8_to_f32);
                 },
                 err_fn,
                 None,
@@ -1443,7 +2589,17 @@ fn build_typed_input_stream(
             .build_input_stream(
                 config,
                 move |data: &[i16], _| {
-                    shared.process_input_interleaved(data, channels, |s| s as f32 / 32768.0);
+                    shared.process_input_interleaved(data, channels, sample_i16_to_f32);
+                },
+                err_fn,
+                None,
+            )
+            .map_err(|e| e.to_string()),
+        SampleFormat::I24 => device
+            .build_input_stream(
+                config,
+                move |data: &[I24], _| {
+                    shared.process_input_interleaved(data, channels, sample_i24_to_f32);
                 },
                 err_fn,
                 None,
@@ -1453,7 +2609,27 @@ fn build_typed_input_stream(
             .build_input_stream(
                 config,
                 move |data: &[i32], _| {
-                    shared.process_input_interleaved(data, channels, |s| s as f32 / 2147483648.0);
+                    shared.process_input_interleaved(data, channels, sample_i32_to_f32);
+                },
+                err_fn,
+                None,
+            )
+            .map_err(|e| e.to_string()),
+        SampleFormat::I64 => device
+            .build_input_stream(
+                config,
+                move |data: &[i64], _| {
+                    shared.process_input_interleaved(data, channels, sample_i64_to_f32);
+                },
+                err_fn,
+                None,
+            )
+            .map_err(|e| e.to_string()),
+        SampleFormat::U8 => device
+            .build_input_stream(
+                config,
+                move |data: &[u8], _| {
+                    shared.process_input_interleaved(data, channels, sample_u8_to_f32);
                 },
                 err_fn,
                 None,
@@ -1463,9 +2639,27 @@ fn build_typed_input_stream(
             .build_input_stream(
                 config,
                 move |data: &[u16], _| {
-                    shared.process_input_interleaved(data, channels, |s| {
-                        (s as f32 - 32768.0) / 32768.0
-                    });
+                    shared.process_input_interleaved(data, channels, sample_u16_to_f32);
+                },
+                err_fn,
+                None,
+            )
+            .map_err(|e| e.to_string()),
+        SampleFormat::U32 => device
+            .build_input_stream(
+                config,
+                move |data: &[u32], _| {
+                    shared.process_input_interleaved(data, channels, sample_u32_to_f32);
+                },
+                err_fn,
+                None,
+            )
+            .map_err(|e| e.to_string()),
+        SampleFormat::U64 => device
+            .build_input_stream(
+                config,
+                move |data: &[u64], _| {
+                    shared.process_input_interleaved(data, channels, sample_u64_to_f32);
                 },
                 err_fn,
                 None,
@@ -1475,134 +2669,289 @@ fn build_typed_input_stream(
     }
 }
 
-fn build_input_stream_with_fallback(
+fn build_input_stream_staged(
     device: &Device,
-    base_config: StreamConfig,
-    supported_buf: &SupportedBufferSize,
-    sample_format: SampleFormat,
     preferred_buffer_size: u32,
     shared: Arc<RealtimeSharedState>,
-) -> Result<(Stream, u32), String> {
-    let (buf_size, frames) = select_buffer_size(supported_buf, preferred_buffer_size);
-    let mut fixed_cfg = base_config.clone();
-    fixed_cfg.buffer_size = buf_size;
+) -> Result<BuiltInputStream, String> {
+    let mut errors = Vec::<String>::new();
+    let default_cfg_opt: Option<SupportedStreamConfig> = match device.default_input_config() {
+        Ok(cfg) if cfg.channels() > 0 => Some(cfg),
+        Ok(_) => {
+            errors.push("default_input_config reported 0 channels".to_string());
+            None
+        }
+        Err(e) => {
+            errors.push(format!("default_input_config failed: {e}"));
+            None
+        }
+    };
 
-    if let Ok(stream) = build_typed_input_stream(device, &fixed_cfg, sample_format, Arc::clone(&shared))
-    {
-        return Ok((stream, frames));
+    if let Some(ref default_cfg) = default_cfg_opt {
+        let fmt = default_cfg.sample_format();
+        let sr = default_cfg.sample_rate().0;
+        let ch = (default_cfg.channels() as usize).clamp(1, MAX_METER_CHANNELS);
+
+        // Stage (a): default_input_config + preferred fixed buffer size
+        let (buf_size, frames) =
+            select_buffer_size(default_cfg.buffer_size(), preferred_buffer_size);
+        let mut fixed_cfg = default_cfg.config();
+        fixed_cfg.buffer_size = buf_size;
+        match build_typed_input_stream(device, &fixed_cfg, fmt, Arc::clone(&shared)) {
+            Ok(stream) => {
+                return Ok(BuiltInputStream {
+                    stream,
+                    sample_rate: sr,
+                    channels: ch,
+                    sample_format: fmt,
+                    applied_buffer_frames: frames,
+                });
+            }
+            Err(e) => errors.push(format!("stage(a) fixed({frames}) failed: {e}")),
+        }
+
+        // Stage (b): default_input_config + BufferSize::Default
+        let mut def_buf_cfg = default_cfg.config();
+        def_buf_cfg.buffer_size = BufferSize::Default;
+        match build_typed_input_stream(device, &def_buf_cfg, fmt, Arc::clone(&shared)) {
+            Ok(stream) => {
+                return Ok(BuiltInputStream {
+                    stream,
+                    sample_rate: sr,
+                    channels: ch,
+                    sample_format: fmt,
+                    applied_buffer_frames: 0,
+                });
+            }
+            Err(e) => errors.push(format!("stage(b) default buffer failed: {e}")),
+        }
     }
 
-    let mut default_cfg = base_config;
-    default_cfg.buffer_size = BufferSize::Default;
-    let stream = build_typed_input_stream(device, &default_cfg, sample_format, shared)?;
-    Ok((stream, 0))
+    // Stage (c): safest supported_input_configs() prioritizing 48000Hz / 44100Hz
+    let preferred_ch = default_cfg_opt.as_ref().map(|c| c.channels());
+    if let Ok(ranges) = device.supported_input_configs() {
+        let candidates = collect_safe_fallback_configs(ranges.collect(), None, preferred_ch);
+        for (cfg, fmt) in candidates {
+            match build_typed_input_stream(device, &cfg, fmt, Arc::clone(&shared)) {
+                Ok(stream) => {
+                    return Ok(BuiltInputStream {
+                        stream,
+                        sample_rate: cfg.sample_rate.0,
+                        channels: (cfg.channels as usize).clamp(1, MAX_METER_CHANNELS),
+                        sample_format: fmt,
+                        applied_buffer_frames: 0,
+                    });
+                }
+                Err(e) => errors.push(format!(
+                    "stage(c) {}Hz/{}ch/{} failed: {e}",
+                    cfg.sample_rate.0, cfg.channels, fmt
+                )),
+            }
+        }
+    } else {
+        errors.push("supported_input_configs query failed".to_string());
+    }
+
+    Err(format!(
+        "入力ストリームの構築にすべて失敗しました: {}",
+        errors.join(" | ")
+    ))
 }
 
 fn build_typed_output_stream(
     device: &Device,
     config: &StreamConfig,
     sample_format: SampleFormat,
+    input_sample_rate: u32,
     shared: Arc<RealtimeSharedState>,
 ) -> Result<Stream, String> {
     let channels = config.channels as usize;
-    let err_fn = |err| {
-        eprintln!("[studiofork-audio] output stream error: {err}");
+    let output_sample_rate = config.sample_rate.0;
+    let err_shared = Arc::clone(&shared);
+    let err_fn = move |err: cpal::StreamError| {
+        err_shared.try_record_error_nonblocking("output_stream_callback", err.to_string());
     };
 
+    macro_rules! build_out {
+        ($ty:ty, $silence:expr, $conv:expr) => {{
+            let mut resampler = MonitorResampler::new(input_sample_rate, output_sample_rate);
+            device
+                .build_output_stream(
+                    config,
+                    move |data: &mut [$ty], _| {
+                        if !shared.output_enabled.load(Ordering::Relaxed) {
+                            resampler.reset();
+                            data.fill($silence);
+                            return;
+                        }
+                        resampler.pull_interleaved(&shared.monitor_ring, data, channels, $conv);
+                    },
+                    err_fn,
+                    None,
+                )
+                .map_err(|e| e.to_string())
+        }};
+    }
+
     match sample_format {
-        SampleFormat::F32 => device
-            .build_output_stream(
-                config,
-                move |data: &mut [f32], _| {
-                    if !shared.output_enabled.load(Ordering::Relaxed) {
-                        data.fill(0.0);
-                        return;
-                    }
-                    shared.monitor_ring.pull_interleaved(data, channels, |s| s);
-                },
-                err_fn,
-                None,
-            )
-            .map_err(|e| e.to_string()),
-        SampleFormat::I16 => device
-            .build_output_stream(
-                config,
-                move |data: &mut [i16], _| {
-                    if !shared.output_enabled.load(Ordering::Relaxed) {
-                        data.fill(0);
-                        return;
-                    }
-                    shared
-                        .monitor_ring
-                        .pull_interleaved(data, channels, f32_to_pcm_i16);
-                },
-                err_fn,
-                None,
-            )
-            .map_err(|e| e.to_string()),
-        SampleFormat::I32 => device
-            .build_output_stream(
-                config,
-                move |data: &mut [i32], _| {
-                    if !shared.output_enabled.load(Ordering::Relaxed) {
-                        data.fill(0);
-                        return;
-                    }
-                    shared.monitor_ring.pull_interleaved(data, channels, |s| {
-                        (s.clamp(-1.0, 1.0) as f64 * 2147483647.0).round() as i32
-                    });
-                },
-                err_fn,
-                None,
-            )
-            .map_err(|e| e.to_string()),
-        SampleFormat::U16 => device
-            .build_output_stream(
-                config,
-                move |data: &mut [u16], _| {
-                    if !shared.output_enabled.load(Ordering::Relaxed) {
-                        data.fill(32768);
-                        return;
-                    }
-                    shared.monitor_ring.pull_interleaved(data, channels, |s| {
-                        ((s.clamp(-1.0, 1.0) * 32767.0) + 32768.0)
-                            .round()
-                            .clamp(0.0, 65535.0) as u16
-                    });
-                },
-                err_fn,
-                None,
-            )
-            .map_err(|e| e.to_string()),
+        SampleFormat::F32 => build_out!(f32, 0.0f32, sanitize_unit_f32),
+        SampleFormat::F64 => build_out!(f64, 0.0f64, f32_to_pcm_f64),
+        SampleFormat::I8 => build_out!(i8, 0i8, f32_to_pcm_i8),
+        SampleFormat::I16 => build_out!(i16, 0i16, f32_to_pcm_i16),
+        SampleFormat::I24 => build_out!(I24, I24::EQUILIBRIUM, f32_to_pcm_i24),
+        SampleFormat::I32 => build_out!(i32, 0i32, f32_to_pcm_i32),
+        SampleFormat::I64 => build_out!(i64, 0i64, f32_to_pcm_i64),
+        SampleFormat::U8 => build_out!(u8, 128u8, f32_to_pcm_u8),
+        SampleFormat::U16 => build_out!(u16, 32768u16, f32_to_pcm_u16),
+        SampleFormat::U32 => build_out!(u32, 2_147_483_648u32, f32_to_pcm_u32),
+        SampleFormat::U64 => build_out!(u64, 9_223_372_036_854_775_808u64, f32_to_pcm_u64),
         other => Err(format!("Unsupported output sample format: {other:?}")),
     }
 }
 
-fn build_output_stream_with_fallback(
+fn build_output_stream_staged(
     device: &Device,
-    preferred_sample_rate: u32,
-    preferred_buffer_size: u32,
+    input_sample_rate: u32,
+    preferred_buffer_size: Option<u32>,
+    is_asio: bool,
     shared: Arc<RealtimeSharedState>,
-) -> Result<(Stream, u32), String> {
-    let default_cfg = device
-        .default_output_config()
-        .map_err(|e| format!("Failed to query output config: {e}"))?;
-    let sample_format = default_cfg.sample_format();
-    let (buf_size, _) = select_buffer_size(default_cfg.buffer_size(), preferred_buffer_size);
+) -> Result<BuiltOutputStream, String> {
+    let mut errors = Vec::<String>::new();
+    let default_cfg_opt: Option<SupportedStreamConfig> = match device.default_output_config() {
+        Ok(cfg) if cfg.channels() > 0 => Some(cfg),
+        Ok(_) => {
+            errors.push("default_output_config reported 0 channels".to_string());
+            None
+        }
+        Err(e) => {
+            errors.push(format!("default_output_config failed: {e}"));
+            None
+        }
+    };
 
-    let mut cfg = default_cfg.config();
-    cfg.sample_rate = cpal::SampleRate(preferred_sample_rate);
-    cfg.buffer_size = buf_size;
+    if let Some(ref default_cfg) = default_cfg_opt {
+        let fmt = default_cfg.sample_format();
 
-    if let Ok(stream) = build_typed_output_stream(device, &cfg, sample_format, Arc::clone(&shared)) {
-        return Ok((stream, cfg.sample_rate.0));
+        // Stage (a): default_output_config matching input sample rate + requested buffer size
+        if let Some(pref_buf) = preferred_buffer_size {
+            let (buf_size, _) = select_buffer_size(default_cfg.buffer_size(), pref_buf);
+            let mut cfg = default_cfg.config();
+            cfg.sample_rate = SampleRate(input_sample_rate);
+            cfg.buffer_size = buf_size;
+            match build_typed_output_stream(
+                device,
+                &cfg,
+                fmt,
+                input_sample_rate,
+                Arc::clone(&shared),
+            ) {
+                Ok(stream) => {
+                    return Ok(BuiltOutputStream {
+                        stream,
+                        sample_rate: cfg.sample_rate.0,
+                        sample_format: fmt,
+                    });
+                }
+                Err(e) => errors.push(format!("stage(a) {}Hz/fixed failed: {e}", input_sample_rate)),
+            }
+        }
+
+        // Stage (b1): default_output_config matching input sample rate + BufferSize::Default
+        if !is_asio || preferred_buffer_size.is_none() {
+            let mut cfg_match = default_cfg.config();
+            cfg_match.sample_rate = SampleRate(input_sample_rate);
+            cfg_match.buffer_size = BufferSize::Default;
+            match build_typed_output_stream(
+                device,
+                &cfg_match,
+                fmt,
+                input_sample_rate,
+                Arc::clone(&shared),
+            ) {
+                Ok(stream) => {
+                    return Ok(BuiltOutputStream {
+                        stream,
+                        sample_rate: cfg_match.sample_rate.0,
+                        sample_format: fmt,
+                    });
+                }
+                Err(e) => errors.push(format!(
+                    "stage(b1) {}Hz/default failed: {e}",
+                    input_sample_rate
+                )),
+            }
+        }
+
+        // Stage (b2): default_output_config native sample rate + BufferSize::Default (resampler handles rate mismatch)
+        let mut cfg_native = default_cfg.config();
+        cfg_native.buffer_size = if is_asio {
+            match preferred_buffer_size {
+                Some(frames) => select_buffer_size(default_cfg.buffer_size(), frames).0,
+                None => BufferSize::Default,
+            }
+        } else {
+            BufferSize::Default
+        };
+        match build_typed_output_stream(
+            device,
+            &cfg_native,
+            fmt,
+            input_sample_rate,
+            Arc::clone(&shared),
+        ) {
+            Ok(stream) => {
+                return Ok(BuiltOutputStream {
+                    stream,
+                    sample_rate: cfg_native.sample_rate.0,
+                    sample_format: fmt,
+                });
+            }
+            Err(e) => errors.push(format!(
+                "stage(b2) {}Hz/default failed: {e}",
+                cfg_native.sample_rate.0
+            )),
+        }
     }
 
-    let mut fallback_cfg = default_cfg.config();
-    fallback_cfg.buffer_size = BufferSize::Default;
-    let actual_sr = fallback_cfg.sample_rate.0;
-    let stream = build_typed_output_stream(device, &fallback_cfg, sample_format, shared)?;
-    Ok((stream, actual_sr))
+    // Stage (c): safest supported_output_configs() prioritizing input_sample_rate -> 48000 -> 44100
+    let preferred_ch = default_cfg_opt.as_ref().map(|c| c.channels());
+    if let Ok(ranges) = device.supported_output_configs() {
+        let candidates =
+            collect_safe_fallback_configs(ranges.collect(), Some(input_sample_rate), preferred_ch);
+        for (mut cfg, fmt) in candidates {
+            if is_asio {
+                if let Some(frames) = preferred_buffer_size {
+                    cfg.buffer_size = BufferSize::Fixed(frames);
+                }
+            }
+            match build_typed_output_stream(
+                device,
+                &cfg,
+                fmt,
+                input_sample_rate,
+                Arc::clone(&shared),
+            ) {
+                Ok(stream) => {
+                    return Ok(BuiltOutputStream {
+                        stream,
+                        sample_rate: cfg.sample_rate.0,
+                        sample_format: fmt,
+                    });
+                }
+                Err(e) => errors.push(format!(
+                    "stage(c) {}Hz/{}ch/{} failed: {e}",
+                    cfg.sample_rate.0, cfg.channels, fmt
+                )),
+            }
+        }
+    } else {
+        errors.push("supported_output_configs query failed".to_string());
+    }
+
+    Err(format!(
+        "出力ストリームの構築にすべて失敗しました: {}",
+        errors.join(" | ")
+    ))
 }
 
 #[cfg(test)]
@@ -1645,6 +2994,75 @@ mod tests {
         let mut stereo = [9.0f32; 8]; // 4 frames x 2 ch
         ring.pull_interleaved(&mut stereo, 2, |s| s);
         assert_eq!(stereo, [0.5, 0.5, -0.25, -0.25, 0.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn all_cpal_sample_format_conversions_roundtrip_and_handle_extremes() {
+        for sample in [-1.0f32, -0.5, 0.0, 0.5, 1.0] {
+            assert!((sample_f32_to_f32(sanitize_unit_f32(sample)) - sample).abs() < 1e-6);
+            assert!((sample_f64_to_f32(f32_to_pcm_f64(sample)) - sample).abs() < 1e-6);
+            assert!((sample_i8_to_f32(f32_to_pcm_i8(sample)) - sample).abs() < 0.02);
+            assert!((sample_i16_to_f32(f32_to_pcm_i16(sample)) - sample).abs() < 1e-3);
+            assert!((sample_i24_to_f32(f32_to_pcm_i24(sample)) - sample).abs() < 1e-5);
+            assert!((sample_i32_to_f32(f32_to_pcm_i32(sample)) - sample).abs() < 1e-5);
+            assert!((sample_i64_to_f32(f32_to_pcm_i64(sample)) - sample).abs() < 1e-5);
+            assert!((sample_u8_to_f32(f32_to_pcm_u8(sample)) - sample).abs() < 0.02);
+            assert!((sample_u16_to_f32(f32_to_pcm_u16(sample)) - sample).abs() < 1e-3);
+            assert!((sample_u32_to_f32(f32_to_pcm_u32(sample)) - sample).abs() < 1e-5);
+            assert!((sample_u64_to_f32(f32_to_pcm_u64(sample)) - sample).abs() < 1e-5);
+        }
+
+        // NaN / Inf / out-of-range must never panic and must stay finite/bounded
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 10.0, -10.0] {
+            let _ = f32_to_pcm_i8(bad);
+            let _ = f32_to_pcm_i16(bad);
+            let _ = f32_to_pcm_i24(bad);
+            let _ = f32_to_pcm_i32(bad);
+            let _ = f32_to_pcm_i64(bad);
+            let _ = f32_to_pcm_u8(bad);
+            let _ = f32_to_pcm_u16(bad);
+            let _ = f32_to_pcm_u32(bad);
+            let _ = f32_to_pcm_u64(bad);
+            let _ = f32_to_pcm_f64(bad);
+        }
+        assert_eq!(f32_to_pcm_u8(0.0), 128);
+        assert_eq!(f32_to_pcm_u16(0.0), 32768);
+        assert_eq!(f32_to_pcm_i24(0.0), I24::EQUILIBRIUM);
+    }
+
+    #[test]
+    fn monitor_resampler_interpolates_44100_to_48000_and_48000_to_44100() {
+        // Upsample 44.1kHz -> 48kHz on a smooth 440Hz sine wave
+        let ring_up = SpscRingBuffer::new(4096, Some(1024));
+        let freq = 440.0f64;
+        for i in 0..441 {
+            let s = (2.0 * std::f64::consts::PI * freq * (i as f64) / 44100.0).sin() as f32;
+            assert!(ring_up.push(s));
+        }
+        let mut resampler_up = MonitorResampler::new(44100, 48000);
+        assert!(!resampler_up.is_passthrough());
+        let mut out_stereo = vec![0.0f32; 240 * 2];
+        resampler_up.pull_interleaved(&ring_up, &mut out_stereo, 2, |s| s);
+        // Stereo channels identical and bounded, with clear non-zero energy
+        let mut peak = 0.0f32;
+        for frame in out_stereo.chunks_exact(2) {
+            assert_eq!(frame[0], frame[1]);
+            assert!(frame[0].is_finite() && frame[0].abs() <= 1.01);
+            peak = peak.max(frame[0].abs());
+        }
+        assert!(peak > 0.9, "expected resampled sine peak > 0.9, got {peak}");
+
+        // Downsample 48kHz -> 44.1kHz
+        let ring_dn = SpscRingBuffer::new(4096, Some(1024));
+        for i in 0..480 {
+            let s = (2.0 * std::f64::consts::PI * freq * (i as f64) / 48000.0).sin() as f32;
+            assert!(ring_dn.push(s));
+        }
+        let mut resampler_dn = MonitorResampler::new(48000, 44100);
+        let mut out_mono = vec![0.0f32; 220];
+        resampler_dn.pull_interleaved(&ring_dn, &mut out_mono, 1, |s| s);
+        let peak_dn = out_mono.iter().fold(0.0f32, |acc, &v| acc.max(v.abs()));
+        assert!(peak_dn > 0.9, "expected downsampled sine peak > 0.9, got {peak_dn}");
     }
 
     #[test]
@@ -1695,18 +3113,30 @@ mod tests {
     fn wav_header_matches_pcm16_mono_riff_spec() {
         let header = make_wav_header(96000, 48000);
         assert_eq!(&header[0..4], b"RIFF");
-        assert_eq!(u32::from_le_bytes(header[4..8].try_into().unwrap()), 36 + 96000);
+        assert_eq!(
+            u32::from_le_bytes(header[4..8].try_into().unwrap()),
+            36 + 96000
+        );
         assert_eq!(&header[8..12], b"WAVE");
         assert_eq!(&header[12..16], b"fmt ");
         assert_eq!(u32::from_le_bytes(header[16..20].try_into().unwrap()), 16);
         assert_eq!(u16::from_le_bytes(header[20..22].try_into().unwrap()), 1); // PCM
         assert_eq!(u16::from_le_bytes(header[22..24].try_into().unwrap()), 1); // mono
-        assert_eq!(u32::from_le_bytes(header[24..28].try_into().unwrap()), 48000);
-        assert_eq!(u32::from_le_bytes(header[28..32].try_into().unwrap()), 96000); // byte rate
+        assert_eq!(
+            u32::from_le_bytes(header[24..28].try_into().unwrap()),
+            48000
+        );
+        assert_eq!(
+            u32::from_le_bytes(header[28..32].try_into().unwrap()),
+            96000
+        ); // byte rate
         assert_eq!(u16::from_le_bytes(header[32..34].try_into().unwrap()), 2); // block align
         assert_eq!(u16::from_le_bytes(header[34..36].try_into().unwrap()), 16); // bits/sample
         assert_eq!(&header[36..40], b"data");
-        assert_eq!(u32::from_le_bytes(header[40..44].try_into().unwrap()), 96000);
+        assert_eq!(
+            u32::from_le_bytes(header[40..44].try_into().unwrap()),
+            96000
+        );
     }
 
     #[test]
@@ -1719,5 +3149,99 @@ mod tests {
         assert_eq!(compute_estimated_round_trip_ms(256, 48000), 10.7);
         // BufferSize::Default fallback sentinel (0 frames) reports 0.0 ms
         assert_eq!(compute_estimated_round_trip_ms(0, 48000), 0.0);
+    }
+
+    #[test]
+    fn error_history_caps_at_max_entries() {
+        let state = RealtimeSharedState::new();
+        for i in 0..15 {
+            state.record_error("test", format!("err-{i}"));
+        }
+        let history = state.snapshot_errors();
+        assert_eq!(history.len(), MAX_ERROR_HISTORY);
+        assert_eq!(history.first().unwrap().message, "err-5");
+        assert_eq!(history.last().unwrap().message, "err-14");
+    }
+
+    #[test]
+    #[ignore = "Requires local audio hardware; run with -- --ignored --nocapture"]
+    fn live_hardware_audio_smoke_test() {
+        println!("=== [StudioFork Live Audio Smoke Test] ===");
+
+        // 1. Enumerate all input devices
+        let listed = enumerate_all_inputs();
+        println!("Detected input devices ({}):", listed.inputs.len());
+        for dev in &listed.inputs {
+            println!(
+                "  - {} | id={} | ch={} | available={} | reason={:?}",
+                dev.label, dev.device_id, dev.channels, dev.available, dev.unavailable_reason
+            );
+        }
+
+        // 2. Inspect default_input_config on default host (WASAPI)
+        let host = cpal::default_host();
+        if let Some(def_in) = host.default_input_device() {
+            let name = def_in.name().unwrap_or_else(|_| "<unknown>".to_string());
+            match def_in.default_input_config() {
+                Ok(cfg) => println!(
+                    "Default WASAPI input: {name} -> {}Hz, {}ch, fmt={}, buf={:?}",
+                    cfg.sample_rate().0,
+                    cfg.channels(),
+                    cfg.sample_format(),
+                    cfg.buffer_size()
+                ),
+                Err(e) => println!("Default WASAPI input {name} default_input_config err: {e}"),
+            }
+        } else {
+            println!("No default WASAPI input device present on this host.");
+        }
+
+        // 3. Open default input stream briefly, read peak levels, then close cleanly
+        let engine = AudioEngineHandle::new();
+        if listed.inputs.iter().any(|d| d.available) {
+            let started = engine
+                .start_monitor(StartMonitorParams {
+                    input_device_id: String::new(),
+                    channel_mode: ChannelMode::AutoMono,
+                    output_enabled: false,
+                    scope: "test".to_string(),
+                    input_gain_db: Some(0.0),
+                    preferred_buffer_size: 128,
+                })
+                .expect("start_monitor on default input should succeed when an available device exists");
+            println!(
+                "Opened monitor stream: {} ({}Hz, {}ch, driver={}, buf={} frames, warning={:?})",
+                started.label,
+                started.sample_rate,
+                started.channel_count,
+                started.driver_type,
+                started.buffer_size_frames,
+                started.output_warning
+            );
+            assert!(started.sample_rate > 0);
+            assert!(started.channel_count >= 1);
+
+            thread::sleep(Duration::from_millis(250));
+            let levels = engine.get_input_levels();
+            println!(
+                "Polled levels: mono_peak={:.6}, channel_peaks={:?}, sample_rate={}",
+                levels.mono_peak, levels.channel_peaks, levels.sample_rate
+            );
+            assert!(levels.mono_peak.is_finite() && levels.mono_peak >= 0.0);
+
+            let stopped = engine
+                .stop_monitor(Some("test".to_string()))
+                .expect("stop_monitor should succeed");
+            assert!(stopped.stopped);
+        } else {
+            println!("Skipping live stream open check: no available input devices on host.");
+        }
+
+        // 4. Run diagnostics and print formatted JSON
+        let diag = engine.diagnose().expect("diagnose should succeed");
+        let json = serde_json::to_string_pretty(&diag).expect("diagnostics must serialize to JSON");
+        println!("Diagnostics JSON ({} devices, {} bytes):\n{}", diag.devices.len(), json.len(), json);
+
+        engine.shutdown();
     }
 }

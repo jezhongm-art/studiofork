@@ -1,17 +1,17 @@
 # Graph Report - studiofork-pwa  (2027-01-01)
 
 ## Corpus Check
-- 234 files · ~294,491 words
+- 234 files · ~299,724 words
 - Verdict: corpus is large enough that graph structure adds value.
-- Unclassified: 11 file(s) not represented in the graph (top: (none) 4, .plist 2, .ico 1)
+- Unclassified: 19 file(s) not represented in the graph (top: .toml 8, (none) 4, .plist 2)
 
 ## Summary
-- 3181 nodes · 8776 edges · 140 communities (119 shown, 21 thin omitted)
-- Extraction: 97% EXTRACTED · 3% INFERRED · 0% AMBIGUOUS · INFERRED: 290 edges (avg confidence: 0.91)
+- 3259 nodes · 8981 edges · 140 communities (119 shown, 21 thin omitted)
+- Extraction: 97% EXTRACTED · 3% INFERRED · 0% AMBIGUOUS · INFERRED: 304 edges (avg confidence: 0.91)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `b2b94d20`
+- Built from commit: `6cf3c20a`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -39,10 +39,10 @@
 - nativeAudioInput.ts
 - audio.test.ts
 - songGit.ts
-- projectReducer.ts
+- AudioEnginePort
 - audio_input_channels.test.ts
 - aiSongstarterCore.ts
-- cloudClient.ts
+- BandInvitePage.tsx
 - lib.rs
 - .application
 - audioObjectStorage.ts
@@ -54,7 +54,7 @@
 - NativeAudioInputPlugin
 - createAutoPitchClient
 - createMidiRecordingSession
-- domain/collab.ts
+- CollabForkTab.tsx
 - studio.ts
 - audio_engine.rs
 - AiToolsPanel.tsx
@@ -62,36 +62,36 @@
 - midi.ts
 - audio_input_channels.test.ts
 - StudioFork Milestone 1: コア Web Audio マルチトラックエンジン・実音再生・マイク多重録音・実波形描画
-- AudioEnginePort
+- splitWindowSegments
 - audioCalibrationStore.ts
 - compilerOptions
 - BottomDock
 - CapacitorView
 - webAudioEngine.ts
-- ProjectsProvider.tsx
+- AutoPitchTrackStatus
 - bands.ts
 - automation.ts
 - jsonResponse
 - TimelineGrid
 - ProjectsPage.tsx
-- sanitizeTrackFxSummary
+- applyTrackBusParams
 - stemSplitterWorker.ts
 - reset-user-password.mjs
 - TransportPort
 - autoPitchDsp.ts
-- m7_home_folders.test.ts
+- domain/collab.ts
 - StorageManagerModal.tsx
 - Alternatives Considered
 - useAuthSync
-- RightDrawer.tsx
-- m2.test.ts
+- studioLayoutStore.ts
+- fxPresets.ts
 - App.tsx
 - createMemoryStorage
-- NewTrackModal.tsx
+- enumerate_all_inputs_internal
 - routes/auth.ts
 - HomePage.tsx
 - AuthSyncProvider.tsx
-- exportCodec.ts
+- m3_export.test.ts
 - AssetStorePort
 - _strftime
 - asyncLoad
@@ -121,35 +121,35 @@
 - Analysis
 - MicRecorderPort
 - Tick
-- TimelineGrid.tsx
+- projectArchive.ts
 - micRecorder.ts
 - useAuthSync
-- TransportBar
+- scripts
 - timebase.ts
 - git.ts
 - WaveformCanvas.tsx
-- react
-- createStemSplitterClient
-- midiExport.ts
+- timebase.ts
+- react-router-dom
+- RightDrawer
 - RealtimeSharedState
-- createBuiltinSynthCache
+- collect_diagnostics_devices
 - InputChannelMode
 - lucide-react
 - createMemoryStorage
-- projects.ts
+- assets.ts
 - MonoRingBuffer
 - ChannelMode
-- Critical User Journeys (CUJs)
+- vite
 - tauri.conf.json
-- createMemoryStorage
+- StudioFork Milestone 1: コア Web Audio マルチトラックエンジン・実音再生・マイク多重録音・実波形描画
 - Package.swift
 - README.md
 - makeMemoryStorage
 - SpscRingBuffer
-- useStudioSession
-- createAutoPitchLruCache
+- Critical User Journeys (CUJs)
+- @capacitor/cli
+- createAutoPitchQueueController
 - Technical Plan (Architecture)
-- BandReposSection.tsx
 - ExternalAssetStoragePort
 - studiofork-desktop
 
@@ -187,24 +187,24 @@
 ## Communities (140 total, 21 thin omitted)
 
 ### Community 0 - "fxGraphBuilder.ts"
-Cohesion: 0.11
-Nodes (50): AUTOWAH_PROCESSOR_NAME, buildTrackFxChain(), cacheIrBuffer(), FX_DYNAMICS_WORKLET_URL, getCabinetIrBuffer(), getContextIrCache(), getReverbIrBuffer(), irBufferCache (+42 more)
+Cohesion: 0.10
+Nodes (54): AUTOWAH_PROCESSOR_NAME, buildTrackFxChain(), cacheIrBuffer(), FX_DYNAMICS_WORKLET_URL, getCabinetIrBuffer(), getContextIrCache(), getReverbIrBuffer(), irBufferCache (+46 more)
 
 ### Community 1 - "createAssetStore"
-Cohesion: 0.05
-Nodes (49): ARCHIVE_HEADER_FIXED_BYTES, ARCHIVE_MAGIC, ARCHIVE_VERSION, ArchiveAssetInput, ArchiveAssetManifestEntry, isRecord(), MAGIC_BYTES, packProjectArchive() (+41 more)
+Cohesion: 0.09
+Nodes (27): DEFAULT_GC_GRACE_MS, REC_ASSET_PREFIX, selectOrphanRecAssets(), ASSET_DB_NAME, ASSET_DB_VERSION, AssetStoreError, AssetStoreErrorCode, CachedRecBufferEntry (+19 more)
 
 ### Community 2 - "aiMixDoctorCore.ts"
-Cohesion: 0.12
-Nodes (25): analyzeMixLocally(), buildMixDoctorRequest(), clamp(), clampString(), finiteOrUndefined(), isLowEndTrack(), MIX_DOCTOR_MAX_FINDINGS, MIX_DOCTOR_MAX_STRENGTHS (+17 more)
+Cohesion: 0.10
+Nodes (28): requestAiMixDoctor(), handleRunMixDoctor(), analyzeMixLocally(), buildMixDoctorRequest(), clamp(), clampString(), finiteOrUndefined(), isLowEndTrack() (+20 more)
 
 ### Community 3 - "fx.ts"
 Cohesion: 0.06
-Nodes (57): FxPreset, AMP_CURVE_SAMPLES, ampCurveCache, AUTOPITCH_MAX_MANUAL_SHIFT_SEMITONES, AUTOPITCH_MIN_MANUAL_SHIFT_SEMITONES, clamp(), clampOrDefault(), COMP_ATTACK_MS (+49 more)
+Nodes (44): Gate 0 + Phase 1: Worker PWA スパイク・トラック FX チェーン・オフライン AutoPitch・FX/AutoPitch 本実装 UI（21 ファイル: 新規 7 / 変更 14）, FxPreset, AMP_CURVE_SAMPLES, ampCurveCache, AUTOPITCH_MAX_MANUAL_SHIFT_SEMITONES, AUTOPITCH_MIN_MANUAL_SHIFT_SEMITONES, COMP_ATTACK_MS, COMP_ATTACK_SEC (+36 more)
 
 ### Community 4 - "package.json"
-Cohesion: 0.05
-Nodes (47): config, @capacitor/core@^9.2.1, @happysoftware/nam-web@^0.2.0, devDependencies, @capacitor/cli@^9.2.1, @capacitor/ios@^9.2.1, @cloudflare/workers-types@^5.20261217.1, oxlint@^1.97.0 (+39 more)
+Cohesion: 0.13
+Nodes (21): devDependencies, @capacitor/ios@^9.2.1, @cloudflare/workers-types@^5.20261217.1, oxlint@^1.97.0, @types/node@^26.6.12, @types/react@^19.3.3, @types/react-dom@^19.3.0, typescript@~7.0.2 (+13 more)
 
 ### Community 5 - "worklet.js"
 Cohesion: 0.04
@@ -227,8 +227,8 @@ Cohesion: 0.11
 Nodes (18): compilerOptions, allowImportingTsExtensions, erasableSyntaxOnly, lib, module, moduleDetection, moduleResolution, noEmit (+10 more)
 
 ### Community 10 - "FxAmpCabSection.tsx"
-Cohesion: 0.09
-Nodes (33): formatNamStatus(), FxAmpCabSection(), handleIrFileChange(), handleNamFileChange(), FxAmpCabSectionProps, PendingFxAssetDelete, AMP_MODE_OPTIONS, AMP_MODEL_OPTIONS (+25 more)
+Cohesion: 0.08
+Nodes (37): formatNamStatus(), handleIrFileChange(), handleNamFileChange(), FxAmpCabSectionProps, PendingFxAssetDelete, AMP_MODE_OPTIONS, AMP_MODEL_OPTIONS, CABINET_MODEL_OPTIONS (+29 more)
 
 ### Community 11 - "TypeScript Node Configuration"
 Cohesion: 0.12
@@ -259,20 +259,16 @@ Cohesion: 0.50
 Nodes (4): Dark Studio Color Palette, Four-Bar Equalizer Motif, PWA Maskable App Icon (512x512), Maskable Safe-Zone Framing
 
 ### Community 20 - "nativeAudioInput.ts"
-Cohesion: 0.10
-Nodes (28): callNative(), CapacitorGlobalLike, clampUnit(), decodeBase64ToBytes(), getCapacitorGlobal(), getNativeAudioBackend(), getNativeAudioInputPlugin(), getNativeInputLevels() (+20 more)
+Cohesion: 0.09
+Nodes (35): MicRecorderError, configureIosAudioSession(), callNative(), CapacitorGlobalLike, clampUnit(), decodeBase64ToBytes(), diagnoseNativeAudio(), getCapacitorGlobal() (+27 more)
 
 ### Community 21 - "audio.test.ts"
-Cohesion: 0.11
-Nodes (18): FxChainHandle, createConfiguredAnalyser(), createStereoMeterTap(), disconnectMeterTap(), METER_CLIP_THRESHOLD, MeterAnalyserLike, MeterAudioContextLike, MeterNodeLike (+10 more)
+Cohesion: 0.13
+Nodes (15): createConfiguredAnalyser(), createStereoMeterTap(), disconnectMeterTap(), METER_CLIP_THRESHOLD, MeterAnalyserLike, MeterAudioContextLike, MeterNodeLike, readAnalyserPeak() (+7 more)
 
 ### Community 22 - "songGit.ts"
-Cohesion: 0.05
-Nodes (48): closeSongPr(), createSongCommit(), createSongPrReview(), deleteSongBranch(), CHANGE_TAG_LABEL, formatShortTime(), GitSubTab, GitWorkflowTab() (+40 more)
-
-### Community 23 - "projectReducer.ts"
-Cohesion: 0.09
-Nodes (41): 5. 時間契約統一・M0 後方互換・選択クリップ削除 UI・観測性, Key Decisions & Staging for Next Steps, 6. データ契約・後方互換・観測性・`node --test` 純粋検証境界, deleteAutomationPointInLane(), sanitizeBandId(), NudgeAudioClipTimingResult, cloneAutomation(), cloneAutomationLane() (+33 more)
+Cohesion: 0.04
+Nodes (76): apiJson(), closeSongPr(), CloudAssetMeta, CloudExternalProviderInfo, cloudForkPublicProject(), CloudProjectStorageUsage, CloudStorageGcResult, createBandInvite() (+68 more)
 
 ### Community 24 - "audio_input_channels.test.ts"
 Cohesion: 0.07
@@ -282,85 +278,85 @@ Nodes (21): DEFAULT_INPUT_GAIN_DB, DEFAULT_PREFERRED_BUFFER_SIZE, MAX_INPUT_GAIN
 Cohesion: 0.05
 Nodes (62): BASS_STYLES, buildBassNotesFromStyle(), buildDrumGridForGenre(), buildDrumGridFromStyle(), buildLeadNotesFromStyle(), buildScalePool(), CHORD_QUALITY_INTERVALS, ChordDegree (+54 more)
 
-### Community 26 - "cloudClient.ts"
-Cohesion: 0.09
-Nodes (40): acceptBandInvite(), acceptProjectInvite(), apiJson(), CloudApiError, CloudAssetMeta, CloudExternalProviderInfo, cloudForkPublicProject(), CloudProjectStorageUsage (+32 more)
+### Community 26 - "BandInvitePage.tsx"
+Cohesion: 0.16
+Nodes (17): acceptBandInvite(), acceptProjectInvite(), CloudApiError, fetchAssetMeta(), fetchBandInvitePreview(), fetchInvitePreview(), fetchPublicFeed(), fetchPublicProject() (+9 more)
 
 ### Community 27 - "lib.rs"
-Cohesion: 0.13
-Nodes (26): AbortRecordingResponse, AudioEngineHandle, EngineCommand, AbortRecording, ListInputs, StartMonitor, StartRecording, StopMonitor (+18 more)
+Cohesion: 0.11
+Nodes (29): AbortRecordingResponse, ActiveStreamDiagnostics, AudioDiagnosticsResponse, AudioEngineHandle, EngineCommand, AbortRecording, Diagnose, Shutdown (+21 more)
 
 ### Community 28 - ".application"
 Cohesion: 0.11
 Nodes (3): AppDelegate, SceneDelegate, UIKit
 
 ### Community 29 - "audioObjectStorage.ts"
-Cohesion: 0.05
-Nodes (62): CloudStorageShardUsage, ALLOWED_AUDIO_MIME_SET, ALLOWED_AUDIO_MIME_TYPES, AllowedAudioMimeType, evaluateRateLimitWindow(), normalizeAllowedAudioMimeType(), RateLimitWindowDecision, RateLimitWindowState (+54 more)
+Cohesion: 0.07
+Nodes (48): CloudStorageShardUsage, CLOUD_GC_GRACE_MS, computeUserStorageLimitBytes(), D1_SHARD_BACKENDS, D1_SHARD_SET, D1ShardBackend, isD1ShardBackend(), MAX_SINGLE_DB_BYTES (+40 more)
 
 ### Community 30 - "audioFileImport.ts"
-Cohesion: 0.07
-Nodes (40): AudioFileImportError, AudioImportErrorCode, AudioImportValidationResult, BuildImportedAudioClipParams, decodeAudioFileForImport(), DecodedAudioImportResult, encodeMonoFloat32ToWavBlob(), isPcm16RiffWaveBytes() (+32 more)
+Cohesion: 0.06
+Nodes (41): AudioFileImportError, AudioImportErrorCode, AudioImportValidationResult, BuildImportedAudioClipParams, decodeAudioFileForImport(), DecodedAudioImportResult, encodeMonoFloat32ToWavBlob(), isPcm16RiffWaveBytes() (+33 more)
 
 ### Community 31 - "StudioPage.tsx"
-Cohesion: 0.11
-Nodes (25): CLIP_FADE_PRESET_SECS, ExportShareModal, isEditableElement(), LatencyCalibrationModal, StudioPage(), StudioWorkspace(), handleSaveAudioTimingAsDeviceCalibration(), clampDockHeightPx() (+17 more)
+Cohesion: 0.15
+Nodes (17): CLIP_FADE_PRESET_SECS, ExportShareModal, isEditableElement(), LatencyCalibrationModal, StudioPage(), StudioWorkspace(), handleSaveAudioTimingAsDeviceCalibration(), clampDockHeightPx() (+9 more)
 
 ### Community 32 - "createMockTransportClock"
-Cohesion: 0.22
-Nodes (8): wrapLoopTick(), createMockTransportClock(), cancelFrame(), computeLiveTick(), emitFrame(), onFrame(), scheduleNextFrame(), updateSnapshot()
+Cohesion: 0.14
+Nodes (16): 2. トランスポート／録音単一ステートマシン（FSM）とオーディオ状態, Phase 1: コア Web Audio マルチトラック再生・内蔵音源・合成キャッシュ・実ピーク波形（20 ファイル: 新規 6 / 変更 14）, handleAddLoop(), rebaseAnchor(), wrapLoopTick(), createMockTransportClock(), cancelFrame(), computeLiveTick() (+8 more)
 
 ### Community 33 - "LatencyCalibrationModal.tsx"
-Cohesion: 0.09
-Nodes (32): AudioInputProcessingFlags, inputGainDbToLinear(), isNativeAudioAvailable(), NativeDriverType, clampManualLatencyOffsetMs(), AudioDeviceOption, CalibrationTestMode, estimateNativeRawMixedPeak() (+24 more)
+Cohesion: 0.10
+Nodes (30): AudioInputProcessingFlags, NativeDriverType, clampManualLatencyOffsetMs(), AudioDeviceOption, CalibrationTestMode, estimateNativeRawMixedPeak(), formatMeasuredDb(), formatSignedGainDb() (+22 more)
 
 ### Community 35 - "NativeAudioInputPlugin"
 Cohesion: 0.13
 Nodes (3): NativeAudioInputPlugin, .isAnyMonitorActiveLocked, .shouldOutputMonitorLocked
 
 ### Community 36 - "createAutoPitchClient"
-Cohesion: 0.12
-Nodes (11): createAutoPitchClient(), clearAllDebounces(), clearDebounceForTrack(), pruneAudioBufferCache(), dispatchJob(), wrapOutputBuffer(), buildAutoPitchCacheKey(), createAutoPitchQueueController() (+3 more)
+Cohesion: 0.22
+Nodes (6): createAutoPitchClient(), clearAllDebounces(), clearDebounceForTrack(), pruneAudioBufferCache(), dispatchJob(), wrapOutputBuffer()
 
 ### Community 37 - "createMidiRecordingSession"
 Cohesion: 0.13
-Nodes (16): createInitialWebMidiStatus(), createWebMidiAdapter(), detachAccess(), emitStatus(), syncInputs(), unbindAllInputs(), isWebMidiSupported(), MinimalMIDIAccess (+8 more)
+Nodes (14): createInitialWebMidiStatus(), createWebMidiAdapter(), detachAccess(), emitStatus(), syncInputs(), unbindAllInputs(), isWebMidiSupported(), MinimalMIDIAccess (+6 more)
 
-### Community 38 - "domain/collab.ts"
-Cohesion: 0.09
-Nodes (28): createProjectComment(), deleteProjectComment(), fetchProjectCollab(), removeProjectCollaborator(), CollabForkTab(), handleCreateInvite(), handleDeleteComment(), handleRemoveCollaborator() (+20 more)
+### Community 38 - "CollabForkTab.tsx"
+Cohesion: 0.16
+Nodes (12): createProjectComment(), createProjectInvite(), deleteProjectComment(), fetchProjectCollab(), CollabForkTab(), handleCreateInvite(), handleDeleteComment(), handleRemoveCollaborator() (+4 more)
 
 ### Community 39 - "studio.ts"
-Cohesion: 0.09
-Nodes (46): 2. トランスポート／録音単一ステートマシン（FSM）とオーディオ状態, Phase 1: コア Web Audio マルチトラック再生・内蔵音源・合成キャッシュ・実ピーク波形（20 ファイル: 新規 6 / 変更 14）, Goals vs. Non-Goals, Key Decisions & Staging for Next Steps, buildImportedAudioClipMeta(), formatMicErrorNotice(), configureIosAudioSession(), DockTabDefinition (+38 more)
+Cohesion: 0.12
+Nodes (46): RenderProjectMixdownOptions, AutomationOverlayProps, BandFolderGroup, GroupedBandProjects, ClipTrimEdge, UnpackProjectArchiveResult, ProjectUndoEntry, formatFlushErrorNotice() (+38 more)
 
 ### Community 40 - "audio_engine.rs"
-Cohesion: 0.07
-Nodes (18): apply_input_gain_and_soft_clip(), atomic_max_unit_f32(), DEFAULT_PREFERRED_BUFFER_SIZE, enumerate_all_inputs(), f32_to_pcm_i16(), looks_like_usb_interface(), make_wav_header(), MAX_METER_CHANNELS (+10 more)
+Cohesion: 0.05
+Nodes (37): all_cpal_sample_format_conversions_roundtrip_and_handle_extremes(), apply_input_gain_and_soft_clip(), compute_estimated_round_trip_ms(), DEFAULT_PREFERRED_BUFFER_SIZE, estimated_round_trip_ms_calculation(), f32_to_pcm_f64(), f32_to_pcm_i16(), f32_to_pcm_i24() (+29 more)
 
 ### Community 41 - "AiToolsPanel.tsx"
-Cohesion: 0.09
-Nodes (29): requestAiMixDoctor(), SongstarterSource, AI_TOOL_LABELS, AiToolKind, AiToolsPanel(), handleAnalyzeMastering(), handleRunMixDoctor(), CATEGORY_LABELS (+21 more)
+Cohesion: 0.06
+Nodes (42): 5. Web MIDI・最小ピアノロール・非破壊 MIDI 録音・ライブ FX ルーティング, requestSongstarter(), SongstarterSource, AI_TOOL_LABELS, AiToolKind, AiToolsPanel(), handleRunSongstarter(), CATEGORY_LABELS (+34 more)
 
 ### Community 42 - "createWebAudioEngine"
-Cohesion: 0.11
-Nodes (51): decodeAndCacheCustomIr(), ensureFxDynamicsWorklet(), getCachedCustomIrBuffer(), isFxDynamicsWorkletReady(), createMonoInputMixer(), createZeroLatencySoftClipCurve(), scheduleMetronomeClick(), createWebAudioEngine() (+43 more)
+Cohesion: 0.18
+Nodes (32): createZeroLatencySoftClipCurve(), scheduleMetronomeClick(), createWebAudioEngine(), cancelActiveSources(), clearStallProbe(), computeAudioLiveTick(), disconnectMonitorNode(), disconnectNodes() (+24 more)
 
 ### Community 43 - "midi.ts"
-Cohesion: 0.13
-Nodes (14): ActiveRecordedNote, clampMidiPitch(), compareMidiNotes(), COUNT_IN_PREROLL_MS, createMidiRecordingSession(), canAcceptMoreNotes(), closeActiveNote(), MAX_MIDI_NOTES_PER_CLIP (+6 more)
+Cohesion: 0.23
+Nodes (6): clampMidiPitch(), compareMidiNotes(), createMidiRecordingSession(), canAcceptMoreNotes(), closeActiveNote(), upsertMidiNoteInClip()
 
 ### Community 44 - "audio_input_channels.test.ts"
-Cohesion: 0.18
-Nodes (16): acquireAudioInputStream(), acquireDefault(), AcquiredAudioInputStream, applyZeroLatencySoftClip(), buildAudioCaptureConstraints(), ChannelModeGains, clampMixerChannels(), computeMonoMixedPeak() (+8 more)
+Cohesion: 0.16
+Nodes (18): acquireAudioInputStream(), acquireDefault(), AcquiredAudioInputStream, applyZeroLatencySoftClip(), buildAudioCaptureConstraints(), ChannelModeGains, clampMixerChannels(), computeMonoMixedPeak() (+10 more)
 
 ### Community 45 - "StudioFork Milestone 1: コア Web Audio マルチトラックエンジン・実音再生・マイク多重録音・実波形描画"
-Cohesion: 0.14
-Nodes (14): Critical User Journeys (CUJs), CUJ 1: 初期デモ曲を開いて即座に全体演奏・ミキサー操作・実波形を確認する, CUJ 2: Audio トラックへ 1 小節カウントイン付きでマイク多重録音しリロード復元・Fork 共有する, CUJ 3: カウントインキャンセル・クリップ削除・GC 保護を安全に行う, CUJ 4: Safari 割り込み・マイク拒否・容量超過／データ欠損・ヘッドレス環境でクラッシュせず継続する, Detailed Implementation Plan, Gate 0: PWA `AudioWorklet` オフライン配信＆ヘッドレス停滞検知スパイク（2 ファイル: 新規 1 / 変更 1）, Goals (+6 more)
+Cohesion: 0.20
+Nodes (10): Detailed Implementation Plan, Gate 0: PWA `AudioWorklet` オフライン配信＆ヘッドレス停滞検知スパイク（2 ファイル: 新規 1 / 変更 1）, Goals, Non-Functional Requirements, Non-Goals, Open Questions, Overview, Phase 2: マイク多重録音・カウントイン・IndexedDB アセットストア・選択クリップ削除・GC（新規対象 14 ファイル: 新規 5 / 変更 9、＋Phase 1 拡張 6 ファイル） (+2 more)
 
-### Community 46 - "AudioEnginePort"
-Cohesion: 0.05
-Nodes (31): 1. トラック FX チェーンの遅延構築・無クリック切替と既存シード互換, 2. オフライン AutoPitch の対象尺上限・F0/合成の分離と既存デモ曲整合, 3. Volume / Pan オートメーションのノード所有権分離と Safari 互換スケジューリング, 4. Web MIDI・ピアノロール・MIDI 録音とライブ FX ルーティング, 5. PC（1440×900）・モバイル（390×844）のレイアウト統合と操作競合回避, Alternatives Weighed, Analysis, Goals vs. Non-Goals (+23 more)
+### Community 46 - "splitWindowSegments"
+Cohesion: 0.06
+Nodes (34): 1. トラック FX チェーンの遅延構築・無クリック切替と既存シード互換, 2. オフライン AutoPitch の対象尺上限・F0/合成の分離と既存デモ曲整合, 3. Volume / Pan オートメーションのノード所有権分離と Safari 互換スケジューリング, 5. PC（1440×900）・モバイル（390×844）のレイアウト統合と操作競合回避, Alternatives Weighed, Analysis, Goals vs. Non-Goals, Ideal Final Result (IFR) (+26 more)
 
 ### Community 47 - "audioCalibrationStore.ts"
 Cohesion: 0.11
@@ -371,48 +367,48 @@ Cohesion: 0.11
 Nodes (18): compilerOptions, allowImportingTsExtensions, erasableSyntaxOnly, lib, module, moduleDetection, moduleResolution, noEmit (+10 more)
 
 ### Community 49 - "BottomDock"
-Cohesion: 0.12
-Nodes (8): AiToolsPanel, BottomDock(), BottomDockProps, DOCK_TABS, DockPanelFallback(), FxAutoPitchPanel, DOCK_HEIGHT_MAX, DOCK_HEIGHT_MIN
+Cohesion: 0.15
+Nodes (4): AiToolsPanel, BottomDock(), DockPanelFallback(), FxAutoPitchPanel
 
 ### Community 50 - "CapacitorView"
 Cohesion: 0.17
 Nodes (6): Capacitor, CapacitorApp, .body, CapacitorView, StudioForkBridgeViewController, SwiftUI
 
 ### Community 51 - "webAudioEngine.ts"
-Cohesion: 0.08
-Nodes (32): BuildTrackFxChainOptions, disposeFxChain(), createNamAudioNode(), ensureNamWorkletRegistered(), fetchNamWasmBinary(), NAM_WASM_URL, NAM_WORKLET_URL, NamNodeHandle (+24 more)
+Cohesion: 0.10
+Nodes (40): AutoPitchClientOptions, disposeFxChain(), ensureFxDynamicsWorklet(), FxChainHandle, applyAutomationOps(), buildTrackChain(), computeProjectEndTick(), createAbortError() (+32 more)
 
-### Community 52 - "ProjectsProvider.tsx"
-Cohesion: 0.14
-Nodes (21): RenderProjectMixdownOptions, MagneticDragOptions, MagneticTrimOptions, createBlankProject(), createEmptyTrack(), canRedoProject(), canUndoProject(), ProjectsContext (+13 more)
+### Community 52 - "AutoPitchTrackStatus"
+Cohesion: 0.11
+Nodes (7): AutoPitchClient, WorkerProcessMessage, FxAutoPitchSectionProps, AutoPitchJobRequest, AutoPitchQueueController, AutoPitchTrackStatus, TrackAutoPitchParams
 
 ### Community 54 - "bands.ts"
-Cohesion: 0.17
-Nodes (21): BAND_ID_PATTERN, BAND_INVITE_TTL_MS, BandInvitePreview, BandMember, BandRole, BandValidationResult, isValidBandInviteToken(), validateBandDescription() (+13 more)
+Cohesion: 0.18
+Nodes (20): BAND_ID_PATTERN, BAND_INVITE_TTL_MS, BandInvitePreview, BandMember, BandRole, BandValidationResult, isValidBandInviteToken(), validateBandDescription() (+12 more)
 
 ### Community 55 - "automation.ts"
-Cohesion: 0.12
-Nodes (28): AutomationOverlay(), handlePointPointerMove(), handleSvgClick(), buildPolylinePoints(), clientYToValue(), valueToY(), handleRunSongstarter(), handleRunSplitter() (+20 more)
+Cohesion: 0.15
+Nodes (22): AutomationOverlay(), handlePointPointerMove(), handleSvgClick(), buildPolylinePoints(), clientYToValue(), valueToY(), handleAddAtPlayhead(), handleAdjustValue() (+14 more)
 
 ### Community 56 - "jsonResponse"
-Cohesion: 0.18
-Nodes (32): isValidInviteToken(), sanitizeCommentTick(), verifyCsrf(), handleCreateBandInvite(), handleDeleteBand(), handleRemoveBandMember(), CollabAuthedUser, getProjectAccess() (+24 more)
+Cohesion: 0.17
+Nodes (33): isValidInviteToken(), sanitizeCommentTick(), validateCommentBody(), verifyCsrf(), handleCreateBandInvite(), handleDeleteBand(), handleListBands(), handleRemoveBandMember() (+25 more)
 
 ### Community 57 - "TimelineGrid"
 Cohesion: 0.15
 Nodes (30): TimelineGrid(), abortRulerScrub(), applyClipDragAtClientX(), cleanupClipDragSession(), cleanupClipTrimSession(), clearSnapFeedback(), finishClipDrag(), finishClipTrim() (+22 more)
 
 ### Community 58 - "ProjectsPage.tsx"
-Cohesion: 0.14
-Nodes (9): formatUpdatedAt(), ProjectsPage(), closeOpenChoiceModal(), handleForkAndOpen(), handleOpenAsIs(), resolveProjectBandName(), SlimSeekBar(), StorageManagerModal (+1 more)
+Cohesion: 0.07
+Nodes (24): AUDIO_FILE_INPUT_ACCEPT, SongstarterResult, NewTrackModal(), NewTrackModalContent(), handleAiSubmit(), runSongstarter(), NewTrackModalProps, NewTrackModalTab (+16 more)
 
-### Community 59 - "sanitizeTrackFxSummary"
-Cohesion: 0.45
-Nodes (15): mergeTrackFxPatch(), sanitizeTrackFxSummary(), clampOrDefault(), isFxSyncDivision(), isRecord(), round1(), round2(), sanitizeTrackAutoWahParams() (+7 more)
+### Community 59 - "applyTrackBusParams"
+Cohesion: 0.15
+Nodes (21): decodeAndCacheCustomIr(), getCachedCustomIrBuffer(), isFxDynamicsWorkletReady(), createNamAudioNode(), ensureNamWorkletRegistered(), fetchNamWasmBinary(), NAM_WASM_URL, NAM_WORKLET_URL (+13 more)
 
 ### Community 60 - "stemSplitterWorker.ts"
-Cohesion: 0.08
-Nodes (31): PendingJob, SplitAudioResult, SplitStemOutput, StemSplitterClient, scope, StemSplitterWorkerEncodedStem, StemSplitterWorkerError, StemSplitterWorkerProgress (+23 more)
+Cohesion: 0.06
+Nodes (40): createStemSplitterClient(), cancelActiveJob(), ensureWorker(), terminateWorker(), PendingJob, SplitAudioResult, SplitStemOutput, StemSplitCancelledError (+32 more)
 
 ### Community 61 - "reset-user-password.mjs"
 Cohesion: 0.33
@@ -420,55 +416,55 @@ Nodes (5): args, bytesToHex(), hashPassword(), textEncoder, username
 
 ### Community 63 - "autoPitchDsp.ts"
 Cohesion: 0.05
-Nodes (41): Verification Plan, AutoPitchClient, AutoPitchClientOptions, CachedAssetAnalysis, f0Cache, scope, WorkerClearMessage, WorkerIncoming (+33 more)
+Nodes (45): Detailed Implementation Plan, Target Files to Create/Modify, Verification Plan, CachedAssetAnalysis, f0Cache, scope, WorkerClearMessage, WorkerIncoming (+37 more)
 
-### Community 64 - "m7_home_folders.test.ts"
+### Community 64 - "domain/collab.ts"
 Cohesion: 0.18
-Nodes (13): BandFolderGroup, collectBandFolders(), getCanonicalSeedFingerprints(), GroupedBandProjects, groupProjectsByBandFolder(), isSeedDemoModified(), MAX_FOLDER_NAME_LENGTH, MAX_PROJECT_TITLE_LENGTH (+5 more)
+Nodes (15): clampBpmValue(), clampTickValue(), COLLAB_POLL_INTERVAL_MS, CommentValidationResult, INVITE_TTL_MS, MAX_COMMENT_BODY_CHARS, ProjectCollaborator, ProjectCollabSnapshot (+7 more)
 
 ### Community 65 - "StorageManagerModal.tsx"
 Cohesion: 0.11
-Nodes (27): CloudStorageUsage, fetchCloudStorageUsage(), clampRatioPct(), formatBytes(), formatLimitMb(), formatShardLabel(), formatUpdatedAt(), ProjectRowEntry (+19 more)
+Nodes (26): CloudStorageUsage, clampRatioPct(), formatBytes(), formatLimitMb(), formatShardLabel(), formatUpdatedAt(), ProjectRowEntry, QUALITY_OPTIONS (+18 more)
 
 ### Community 66 - "Alternatives Considered"
 Cohesion: 0.22
 Nodes (9): Alternative A: `MediaRecorder`（WebM/Opus・MP4/AAC）によるマイク録音, Alternative B: 手動参照カウントによる Fork 共有アセット管理, Alternative C: `performance.now()` + `AudioContext.currentTime` ハイブリッド継続（100ms クランプ維持）, Alternative D: 録音クリップの BPM 追従（`playbackRate` 変更）, Alternative E: デモ 4 種＋ループ 7 種の個別プロシージャル DSP レシピ開発, Alternative F: 録音カウントイン（1 小節）の M2 先送り, Alternative G: `AudioWorklet` の `?raw` Blob URL 配信を第 1 優先とする方式, Alternative H: 鍵盤／16 パッド試聴音の選択トラックバス経由ルーティング (+1 more)
 
 ### Community 67 - "useAuthSync"
-Cohesion: 0.14
-Nodes (19): AppShell(), handleInstallClick(), AuthModal, syncStatusLabel(), applyPwaUpdate(), BeforeInstallPromptEvent, createInitialSnapshot(), detectIosSafari() (+11 more)
+Cohesion: 0.12
+Nodes (20): AppShell(), handleInstallClick(), AuthModal, syncStatusLabel(), ModalFrame(), ModalFrameProps, applyPwaUpdate(), BeforeInstallPromptEvent (+12 more)
 
-### Community 68 - "RightDrawer.tsx"
-Cohesion: 0.10
-Nodes (11): DRAWER_TABS, DrawerTabDefinition, GitWorkflowTab, RightDrawer(), RightDrawerProps, DEFAULT_MOBILE_SHEET_HEIGHT_DVH, DRAWER_WIDTH_MAX, DRAWER_WIDTH_MIN (+3 more)
+### Community 68 - "studioLayoutStore.ts"
+Cohesion: 0.12
+Nodes (18): DRAWER_TABS, DrawerTabDefinition, RightDrawerProps, DEFAULT_MOBILE_SHEET_HEIGHT_DVH, DEFAULT_STUDIO_LAYOUT, DOCK_HEIGHT_MAX, DOCK_HEIGHT_MIN, DOCK_HEIGHT_VIEWPORT_RATIO (+10 more)
 
-### Community 69 - "m2.test.ts"
-Cohesion: 0.08
-Nodes (29): formatAutoPitchStatus(), FxAutoPitchSection(), FxAutoPitchSectionProps, ACCENT_CLASS, FxCardAccent, FxModuleCard(), FxModuleCardProps, ParamControl() (+21 more)
+### Community 69 - "fxPresets.ts"
+Cohesion: 0.11
+Nodes (35): lucide-react, formatAutoPitchStatus(), FxAutoPitchSection(), ACCENT_CLASS, FxCardAccent, FxModuleCard(), FxModuleCardProps, ParamControl() (+27 more)
 
 ### Community 70 - "App.tsx"
-Cohesion: 0.11
-Nodes (18): dependencies, lucide-react@^1.94.0, react@^19.3.1, react-dom@^19.3.1, react-router-dom@^7.18.8, react-dom, react-router-dom, App() (+10 more)
+Cohesion: 0.15
+Nodes (11): App(), BandInvitePage, HomePage, InvitePage, NotFoundPage(), ProjectsPage, RouteLoadingFallback(), StudioPage (+3 more)
 
-### Community 72 - "NewTrackModal.tsx"
-Cohesion: 0.11
-Nodes (16): AUDIO_FILE_INPUT_ACCEPT, requestSongstarter(), SongstarterResult, ModalFrame(), ModalFrameProps, NewTrackModal(), NewTrackModalContent(), handleAiSubmit() (+8 more)
+### Community 72 - "enumerate_all_inputs_internal"
+Cohesion: 0.16
+Nodes (12): ActiveStreamMeta, ListInputs, enumerate_all_inputs(), enumerate_all_inputs_internal(), InputProbeResult, ListInputsResponse, looks_like_usb_interface(), NativeAudioInputDevice (+4 more)
 
 ### Community 73 - "routes/auth.ts"
-Cohesion: 0.13
-Nodes (38): buildClearSessionCookie(), buildSessionCookie(), bytesToHex(), generateSessionToken(), hashPassword(), hexToBytes(), isSecureRequest(), parseSessionCookie() (+30 more)
+Cohesion: 0.12
+Nodes (37): buildClearSessionCookie(), buildSessionCookie(), bytesToHex(), generateSessionToken(), hashPassword(), hexToBytes(), isSecureRequest(), parseSessionCookie() (+29 more)
 
 ### Community 74 - "HomePage.tsx"
-Cohesion: 0.12
-Nodes (19): createBand(), deleteBand(), removeBandMember(), updateBand(), buildBandInviteUrl(), MAX_BAND_DESCRIPTION_LENGTH, MAX_BAND_NAME_LENGTH, BandListItem (+11 more)
+Cohesion: 0.09
+Nodes (23): createBand(), deleteBand(), listBandRepos(), removeBandMember(), updateBand(), BandReposSection(), BandReposSectionProps, buildBandInviteUrl() (+15 more)
 
 ### Community 75 - "AuthSyncProvider.tsx"
-Cohesion: 0.14
-Nodes (28): CloudUser, deleteCloudProject(), fetchMe(), listBands(), listCloudProjects(), loginAccount(), logoutAccount(), putCloudProject() (+20 more)
+Cohesion: 0.09
+Nodes (42): CloudUser, deleteCloudProject(), downloadRecordingAsset(), fetchMe(), listBands(), listCloudProjects(), loginAccount(), logoutAccount() (+34 more)
 
-### Community 76 - "exportCodec.ts"
-Cohesion: 0.14
-Nodes (20): @breezystack/lamejs@^1.2.7, @breezystack/lamejs, buildExportFilename(), copyToOwnedUint8Array(), createAbortError(), encodeMonoMp3FromWavBlob(), encodeStereoMp3(), encodeStereoWav() (+12 more)
+### Community 76 - "m3_export.test.ts"
+Cohesion: 0.28
+Nodes (6): PPQ, parseChannelEvents(), ParsedTrackEvent, parseMtrkChunks(), readAscii(), readVlq()
 
 ### Community 78 - "_strftime"
 Cohesion: 0.14
@@ -483,8 +479,8 @@ Cohesion: 0.17
 Nodes (4): ___cxa_begin_catch(), ___cxa_find_matching_catch(), ___cxa_throw(), ExceptionInfo()
 
 ### Community 83 - "synthPrimitives.ts"
-Cohesion: 0.12
-Nodes (17): ActiveVoiceEntry, ClipFadeEnvelopeOptions, createPolyVoicePool(), evictOldestIfNeeded(), getNoiseBuffer(), noiseBufferCache, scheduleDrumPad(), scheduleDrumRow() (+9 more)
+Cohesion: 0.09
+Nodes (27): CachedBufferEntry, createBuiltinSynthCache(), evictIfOverBudget(), synthesizeSerial(), touchBuffer(), estimateBufferBytes(), getBuiltinSynthCache(), renderRecipe() (+19 more)
 
 ### Community 84 - "abort"
 Cohesion: 0.17
@@ -499,20 +495,20 @@ Cohesion: 0.24
 Nodes (4): dbToGain(), readParam(), StudioForkAutoWahProcessor, StudioForkNoiseGateProcessor
 
 ### Community 87 - "projectStore.ts"
-Cohesion: 0.10
-Nodes (28): Non-Functional Requirements, handleCreatePattern(), BuiltinDrumHit, cloneMidiNotes(), createDefaultStepPattern(), createSeedProjects(), DEFAULT_SEED_MIDI_NOTES, makeSteps() (+20 more)
+Cohesion: 0.06
+Nodes (68): 5. 時間契約統一・M0 後方互換・選択クリップ削除 UI・観測性, Key Decisions & Staging for Next Steps, 6. データ契約・後方互換・観測性・`node --test` 純粋検証境界, handleCreatePattern(), sanitizeBandId(), collectBandFolders(), getCanonicalSeedFingerprints(), groupProjectsByBandFolder() (+60 more)
 
 ### Community 88 - "fxExtended.ts"
-Cohesion: 0.08
-Nodes (47): ALL_OFF_PATCH, FX_PRESETS, PHASER_STAGE_OPTIONS, REVERB_MODE_OPTIONS, SYNC_DIVISION_OPTIONS, TREMOLO_WAVEFORM_OPTIONS, ResolvedTrackAmpParams, AMP_MODEL_PROFILES (+39 more)
+Cohesion: 0.10
+Nodes (50): clampOrDefault(), finiteOrDefault(), isRecord(), mergeTrackFxPatch(), round1(), sanitizeTrackAmpParams(), sanitizeTrackAutoPitchParams(), sanitizeTrackCompressorParams() (+42 more)
 
 ### Community 89 - "intArrayFromString"
 Cohesion: 0.25
 Nodes (6): intArrayFromString(), LazyUint8Array(), lengthBytesUTF8(), stringToUTF8(), stringToUTF8Array(), stringToUTF8OnStack()
 
 ### Community 90 - "ExportShareModal.tsx"
-Cohesion: 0.11
-Nodes (18): Mp3BitrateKbps, WavBitDepth, MixdownPhase, ExportFormat, ExportScope, ExportShareModal(), ExportShareModalContent(), handleSubmit() (+10 more)
+Cohesion: 0.05
+Nodes (64): @breezystack/lamejs, buildExportFilename(), copyToOwnedUint8Array(), createAbortError(), encodeMonoMp3FromWavBlob(), encodeStereoMp3(), encodeStereoWav(), encodeStereoWav16() (+56 more)
 
 ### Community 91 - "Alternatives Considered"
 Cohesion: 0.20
@@ -547,20 +543,20 @@ Cohesion: 0.07
 Nodes (26): runs-on, steps, timeout-minutes, GITHUB_TOKEN, runner, jobs, build-ios, name (+18 more)
 
 ### Community 100 - "useHomePreviewPlayer.ts"
-Cohesion: 0.14
-Nodes (19): computePreviewTotalTicks(), HomePreviewPlayer, preloadPreviewEngine(), PreviewSeekTarget, resolvePreviewLoop(), useHomePreviewPlayer(), WebAudioEngineModule, PrAbPreviewController (+11 more)
+Cohesion: 0.11
+Nodes (21): computePreviewTotalTicks(), HomePreviewPlayer, preloadPreviewEngine(), PreviewSeekTarget, resolvePreviewLoop(), useHomePreviewPlayer(), WebAudioEngineModule, PrAbPreviewController (+13 more)
 
 ### Community 101 - "EngineWorker"
-Cohesion: 0.29
-Nodes (3): EngineWorker, input_gain_db_to_linear(), run()
+Cohesion: 0.22
+Nodes (4): EngineWorker, input_gain_db_to_linear(), now_unix_ms(), run()
 
 ### Community 102 - "bandFolderStore.ts"
-Cohesion: 0.34
-Nodes (15): sanitizeFolderName(), useBandFolders(), addBandFolder(), BAND_FOLDERS_STORE_KEY, emitChange(), getBandFoldersSnapshot(), listeners, loadBandFolders() (+7 more)
+Cohesion: 0.37
+Nodes (13): useBandFolders(), addBandFolder(), BAND_FOLDERS_STORE_KEY, emitChange(), getBandFoldersSnapshot(), listeners, loadBandFolders(), normalizeFolderList() (+5 more)
 
 ### Community 103 - "Analysis"
-Cohesion: 0.17
-Nodes (10): 1. アーキテクチャ責務分離と単一非同期ステートマシン, 2. AudioWorklet 録音・カウントイン・入力フィードバック vs. PWA 配信・RAM 経済性, 3. 2 ストア（`localStorage` + IndexedDB）整合性と Mark-and-Sweep GC の安全境界, 4. 単一内蔵音源によるオンデマンド合成キャッシュと実ピーク波形, Alternatives Weighed, Analysis, Ideal Final Result (IFR), Overview (+2 more)
+Cohesion: 0.29
+Nodes (7): 1. アーキテクチャ責務分離と単一非同期ステートマシン, 2. AudioWorklet 録音・カウントイン・入力フィードバック vs. PWA 配信・RAM 経済性, 3. 2 ストア（`localStorage` + IndexedDB）整合性と Mark-and-Sweep GC の安全境界, 4. 単一内蔵音源によるオンデマンド合成キャッシュと実ピーク波形, Analysis, Ideal Final Result (IFR), decodeAudioData()
 
 ### Community 104 - "MicRecorderPort"
 Cohesion: 0.20
@@ -568,119 +564,123 @@ Nodes (3): The Problem, MicRecorderInstance, MicRecorderPort
 
 ### Community 105 - "Tick"
 Cohesion: 0.13
-Nodes (13): AudioScheduledEvent, DrumScheduledEvent, MetronomeEvent, MidiScheduledEvent, ScheduledEvent, ScheduleWindowOptions, WindowSegment, DragState (+5 more)
+Nodes (13): DrumScheduledEvent, MetronomeEvent, MidiScheduledEvent, ScheduledEvent, ScheduleWindowOptions, WindowSegment, DragState, AutomationWindowSegment (+5 more)
 
-### Community 106 - "TimelineGrid.tsx"
-Cohesion: 0.17
-Nodes (16): AutomationOverlayProps, ClipDragSession, ClipTrimSession, ClipVisual, TimelineGridProps, TrackHeaderRow, TrackHeaderRowProps, TrackKindIcon() (+8 more)
+### Community 106 - "projectArchive.ts"
+Cohesion: 0.19
+Nodes (13): ARCHIVE_HEADER_FIXED_BYTES, ARCHIVE_MAGIC, ARCHIVE_VERSION, ArchiveAssetManifestEntry, isRecord(), MAGIC_BYTES, packProjectArchive(), ProjectArchiveManifest (+5 more)
 
 ### Community 107 - "micRecorder.ts"
-Cohesion: 0.07
-Nodes (41): classifyMicError(), createMicRecorder(), disconnectNodesSync(), emitLevel(), finalizeRecordedPcm(), handleWorkletMessage(), releaseHardwareSync(), resetBuffers() (+33 more)
+Cohesion: 0.13
+Nodes (23): classifyMicError(), createMicRecorder(), disconnectNodesSync(), emitLevel(), finalizeRecordedPcm(), handleWorkletMessage(), releaseHardwareSync(), resetBuffers() (+15 more)
 
 ### Community 108 - "useAuthSync"
 Cohesion: 0.16
 Nodes (16): AuthModal(), AuthModalContent(), handleSubmit(), AuthMode, AuthValidationResult, ChunkByteRange, CloudProjectRecord, DEFAULT_CLOUD_CHUNK_BYTES (+8 more)
 
-### Community 109 - "TransportBar"
+### Community 109 - "scripts"
 Cohesion: 0.15
-Nodes (3): TransportBar(), commitBpm(), transportSyncLabel()
+Nodes (13): scripts, build, db:migrate:local, db:migrate:remote, deploy, dev, dev:worker, ios:sync (+5 more)
 
 ### Community 110 - "timebase.ts"
-Cohesion: 0.14
-Nodes (39): Verification Plan, collectScheduledEvents(), computeLatencyCompensation(), clampClipFadeSec(), cloneClipForPaste(), cloneStepPattern(), computeAudioClipTimingDeltaMs(), computeClipTrimBounds() (+31 more)
+Cohesion: 0.10
+Nodes (53): Verification Plan, buildImportedAudioClipMeta(), collectScheduledEvents(), computeLatencyCompensation(), clampClipFadeSec(), cloneClipForPaste(), cloneStepPattern(), computeAudioClipTimingDeltaMs() (+45 more)
 
 ### Community 111 - "git.ts"
-Cohesion: 0.13
-Nodes (39): handleCreatePr(), computeSongDiff(), isValidPrVerdict(), mergeSongProjects(), parseSongProjectSnapshot(), toDiffTrackEntry(), validateBranchName(), validateCommitMessage() (+31 more)
+Cohesion: 0.18
+Nodes (32): computeSongDiff(), isValidPrVerdict(), parseSongProjectSnapshot(), toDiffTrackEntry(), validateBranchName(), validateCommitMessage(), readJsonBody(), BranchRow (+24 more)
 
 ### Community 112 - "WaveformCanvas.tsx"
 Cohesion: 0.27
 Nodes (11): clamp01(), computeChannelPeak(), computePcmColumnMetrics(), computeVisibleWaveformSlice(), PcmColumnMetrics, VisibleWaveformSlice, VisibleWaveformSliceParams, audioBufferPeakCache (+3 more)
 
-### Community 113 - "react"
-Cohesion: 0.20
-Nodes (13): Phase 2: マイク多重録音・カウントイン・IndexedDB アセットストア・選択クリップ削除・GC（新規対象 14 ファイル: 新規 5 / 変更 9、＋Phase 1 拡張 6 ファイル）, 5. Web MIDI・最小ピアノロール・非破壊 MIDI 録音・ライブ FX ルーティング, Phase 2: オートメーション・Web MIDI・最小ピアノロール・MIDI 録音（新規対象 20 ファイル: 新規 9 / 変更 11、＋Phase 1 継続拡張 13 ファイル / 10 項目）, react, TrackDetailSheet(), AutomationMobileEditor(), formatValue(), MixerPanel() (+5 more)
+### Community 113 - "timebase.ts"
+Cohesion: 0.06
+Nodes (53): Phase 2: オートメーション・Web MIDI・最小ピアノロール・MIDI 録音（新規対象 20 ファイル: 新規 9 / 変更 11、＋Phase 1 継続拡張 13 ファイル / 10 項目）, react, BottomDockProps, ContextAdaptiveEditor(), DOCK_TABS, DockTabDefinition, PianoRollPanel, TrackDetailSheet() (+45 more)
 
-### Community 114 - "createStemSplitterClient"
-Cohesion: 0.39
-Nodes (5): createStemSplitterClient(), cancelActiveJob(), ensureWorker(), terminateWorker(), StemSplitCancelledError
-
-### Community 115 - "midiExport.ts"
-Cohesion: 0.21
-Nodes (17): appendEncodedEvents(), buildTrackChunk(), collectDrumTrackEvents(), collectMidiTrackEvents(), collectTargetTrackEvents(), encoder, encodeVlq(), exportProjectToMidi() (+9 more)
+### Community 114 - "react-router-dom"
+Cohesion: 0.17
+Nodes (12): dependencies, @breezystack/lamejs@^1.2.7, @capacitor/core@^9.2.1, @happysoftware/nam-web@^0.2.0, lucide-react@^1.94.0, react@^19.3.1, react-dom@^19.3.1, react-router-dom@^7.18.8 (+4 more)
 
 ### Community 116 - "RealtimeSharedState"
-Cohesion: 0.30
-Nodes (6): build_input_stream_with_fallback(), build_output_stream_with_fallback(), build_typed_input_stream(), build_typed_output_stream(), RealtimeSharedState, select_buffer_size()
+Cohesion: 0.15
+Nodes (14): atomic_max_unit_f32(), AudioErrorEntry, build_input_stream_staged(), build_output_stream_staged(), build_typed_input_stream(), build_typed_output_stream(), BuiltInputStream, BuiltOutputStream (+6 more)
 
-### Community 117 - "createBuiltinSynthCache"
-Cohesion: 0.36
-Nodes (6): createBuiltinSynthCache(), evictIfOverBudget(), synthesizeSerial(), touchBuffer(), estimateBufferBytes(), getBuiltinSynthCache()
+### Community 117 - "collect_diagnostics_devices"
+Cohesion: 0.29
+Nodes (6): buffer_bounds(), collect_diagnostics_devices(), diagnose_single_device(), DiagnosedAudioDevice, DiagnosedStreamConfig, select_buffer_size()
 
 ### Community 118 - "InputChannelMode"
-Cohesion: 0.13
+Cohesion: 0.12
 Nodes (6): MonoInputMixerHandle, NativeAudioInputPluginBridge, StartNativeMonitorOptions, StartNativeRecordingOptions, AudioCalibrationData, InputChannelMode
 
 ### Community 119 - "lucide-react"
-Cohesion: 0.18
-Nodes (6): lucide-react, buildOctaveKeys(), InstrumentPanel(), InstrumentView, KeySpec, PAD_LABELS
+Cohesion: 0.20
+Nodes (5): buildOctaveKeys(), InstrumentPanel(), InstrumentView, KeySpec, PAD_LABELS
 
-### Community 121 - "projects.ts"
-Cohesion: 0.27
-Nodes (10): detectVersionConflict(), extractReferencedRecAssetIdsFromPayloadJson(), PROJECT_ID_PATTERN, AuthedUser, handleDeleteProject(), handlePutProject(), parseProjectPayload(), ProjectRow (+2 more)
+### Community 121 - "assets.ts"
+Cohesion: 0.12
+Nodes (25): detectVersionConflict(), ALLOWED_AUDIO_MIME_SET, ALLOWED_AUDIO_MIME_TYPES, AllowedAudioMimeType, evaluateRateLimitWindow(), normalizeAllowedAudioMimeType(), RateLimitWindowDecision, RateLimitWindowState (+17 more)
 
 ### Community 122 - "MonoRingBuffer"
 Cohesion: 0.18
 Nodes (8): MonoRingBuffer, NativeChannelMode, autoMono, ch1, ch2, ch3, ch34, ch4
 
 ### Community 123 - "ChannelMode"
-Cohesion: 0.15
-Nodes (9): ChannelMode, AutoMono, Ch1, Ch2, Ch3, Ch34, Ch4, compute_estimated_round_trip_ms() (+1 more)
+Cohesion: 0.22
+Nodes (7): ChannelMode, AutoMono, Ch1, Ch2, Ch3, Ch34, Ch4
 
-### Community 124 - "Critical User Journeys (CUJs)"
-Cohesion: 0.40
-Nodes (5): Critical User Journeys (CUJs), CUJ 1: 再生中にクリック音なしでトラック FX（EQ・コンプ・ギターアンプ）を作り込む, CUJ 2: ボーカル録音やオーディオクリップへオフライン AutoPitch を適用する, CUJ 3: PC とモバイルで Volume / Pan オートメーションを編集・再生追従させる, CUJ 4: 外部 MIDI または画面鍵盤で非破壊 MIDI 録音し、最小ピアノロールで仕上げる
+### Community 124 - "vite"
+Cohesion: 0.29
+Nodes (6): vite@^8.4.3, vite-plugin-pwa@^2.0.0, @vitejs/plugin-react@^6.3.1, vite, vite-plugin-pwa, @vitejs/plugin-react
 
 ### Community 125 - "tauri.conf.json"
 Cohesion: 0.14
 Nodes (13): app, windows, withGlobalTauri, build, frontendDist, bundle, active, icon (+5 more)
 
-### Community 131 - "SpscRingBuffer"
-Cohesion: 0.20
-Nodes (4): ActiveStreamMeta, spsc_ring_buffer_pull_interleaved_centers_mono_and_zero_pads(), spsc_ring_buffer_push_pop_and_max_lag_drop(), SpscRingBuffer
+### Community 126 - "StudioFork Milestone 1: コア Web Audio マルチトラックエンジン・実音再生・マイク多重録音・実波形描画"
+Cohesion: 0.33
+Nodes (4): Alternatives Weighed, Goals vs. Non-Goals, Overview, StudioFork Milestone 1: コア Web Audio マルチトラックエンジン・実音再生・マイク多重録音・実波形描画
 
-### Community 132 - "useStudioSession"
-Cohesion: 0.11
-Nodes (24): ContextAdaptiveEditor(), PianoRollPanel, BLACK_PITCH_CLASSES, inferInitialBaseOctave(), LENGTH_PRESETS, PianoRollPanel(), auditionPitch(), handleCellClick() (+16 more)
+### Community 131 - "SpscRingBuffer"
+Cohesion: 0.17
+Nodes (5): monitor_resampler_interpolates_44100_to_48000_and_48000_to_44100(), MonitorResampler, spsc_ring_buffer_pull_interleaved_centers_mono_and_zero_pads(), spsc_ring_buffer_push_pop_and_max_lag_drop(), SpscRingBuffer
+
+### Community 132 - "Critical User Journeys (CUJs)"
+Cohesion: 0.40
+Nodes (5): Critical User Journeys (CUJs), CUJ 1: 初期デモ曲を開いて即座に全体演奏・ミキサー操作・実波形を確認する, CUJ 2: Audio トラックへ 1 小節カウントイン付きでマイク多重録音しリロード復元・Fork 共有する, CUJ 3: カウントインキャンセル・クリップ削除・GC 保護を安全に行う, CUJ 4: Safari 割り込み・マイク拒否・容量超過／データ欠損・ヘッドレス環境でクラッシュせず継続する
+
+### Community 133 - "@capacitor/cli"
+Cohesion: 0.50
+Nodes (3): config, @capacitor/cli@^9.2.1, @capacitor/cli
+
+### Community 134 - "createAutoPitchQueueController"
+Cohesion: 0.12
+Nodes (6): createAutoPitchLruCache(), evict(), createAutoPitchQueueController(), emitStatuses(), pump(), setStatus()
 
 ### Community 136 - "Technical Plan (Architecture)"
 Cohesion: 0.33
 Nodes (6): 1. 4 ポート分離アーキテクチャとデータフロー, 3. Web Audio グラフ・単一内蔵音源・`OfflineAudioContext` キャッシュ, 4. `AudioWorklet` 録音・レイテンシ補正・時間契約の統一, 5. 型契約の拡張（`STORAGE_SCHEMA_VERSION = 1` 後方互換維持）, 6. 2 ストア整合性・Mark-and-Sweep GC・削除 UI・構造化ログ, Technical Plan (Architecture)
 
-### Community 137 - "BandReposSection.tsx"
-Cohesion: 0.40
-Nodes (4): listBandRepos(), BandReposSection(), BandReposSectionProps, BandRepoSummary
-
 ## Knowledge Gaps
 - **33 isolated node(s):** `AutoMono`, `Ch1`, `Ch2`, `Ch3`, `Ch4` (+28 more)
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 975 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 989 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
 - **21 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `createWebAudioEngine()` connect `createWebAudioEngine` to `fxGraphBuilder.ts`, `fx.ts`, `audio.test.ts`, `audio_input_channels.test.ts`, `createMockTransportClock`, `createAutoPitchClient`, `studio.ts`, `AudioEnginePort`, `webAudioEngine.ts`, `synthPrimitives.ts`, `timebase.ts`?**
-  _High betweenness centrality (0.025) - this node is a cross-community bridge._
+- **Why does `Project` connect `studio.ts` to `createAssetStore`, `nativeAudioInput.ts`, `audio.test.ts`, `songGit.ts`, `audio_input_channels.test.ts`, `StudioPage.tsx`, `AiToolsPanel.tsx`, `splitWindowSegments`, `webAudioEngine.ts`, `ProjectsPage.tsx`, `StorageManagerModal.tsx`, `AuthSyncProvider.tsx`, `m3_export.test.ts`, `AssetStorePort`, `projectStore.ts`, `ExportShareModal.tsx`, `useHomePreviewPlayer.ts`, `Analysis`, `Tick`, `projectArchive.ts`, `useAuthSync`, `timebase.ts`?**
+  _High betweenness centrality (0.028) - this node is a cross-community bridge._
 - **Are the 2 inferred relationships involving `Project` (e.g. with `1. アーキテクチャ責務分離と単一非同期ステートマシン` and `3. Volume / Pan オートメーションのノード所有権分離と Safari 互換スケジューリング`) actually correct?**
   _`Project` has 2 INFERRED edges - model-reasoned connections that need verification._
 - **What connects `AutoMono`, `Ch1`, `Ch2` to the rest of the system?**
   _33 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `fxGraphBuilder.ts` be split into smaller, more focused modules?**
-  _Cohesion score 0.1090146750524109 - nodes in this community are weakly interconnected._
-- **Why does `react` connect `react` to `fxGraphBuilder.ts`, `package.json`, `FxAmpCabSection.tsx`, `songGit.ts`, `cloudClient.ts`, `StudioPage.tsx`, `LatencyCalibrationModal.tsx`, `domain/collab.ts`, `studio.ts`, `AiToolsPanel.tsx`, `BottomDock`, `ProjectsProvider.tsx`, `automation.ts`, `ProjectsPage.tsx`, `m7_home_folders.test.ts`, `StorageManagerModal.tsx`, `useAuthSync`, `RightDrawer.tsx`, `m2.test.ts`, `App.tsx`, `NewTrackModal.tsx`, `HomePage.tsx`, `AuthSyncProvider.tsx`, `ExportShareModal.tsx`, `useHomePreviewPlayer.ts`, `bandFolderStore.ts`, `TimelineGrid.tsx`, `useAuthSync`, `WaveformCanvas.tsx`, `lucide-react`, `useStudioSession`, `BandReposSection.tsx`?**
-  _High betweenness centrality (0.025) - this node is a cross-community bridge._
+  _Cohesion score 0.10344827586206896 - nodes in this community are weakly interconnected._
+- **Why does `react` connect `timebase.ts` to `fxGraphBuilder.ts`, `package.json`, `FxAmpCabSection.tsx`, `nativeAudioInput.ts`, `songGit.ts`, `BandInvitePage.tsx`, `StudioPage.tsx`, `LatencyCalibrationModal.tsx`, `CollabForkTab.tsx`, `studio.ts`, `AiToolsPanel.tsx`, `automation.ts`, `ProjectsPage.tsx`, `StorageManagerModal.tsx`, `useAuthSync`, `studioLayoutStore.ts`, `fxPresets.ts`, `App.tsx`, `HomePage.tsx`, `AuthSyncProvider.tsx`, `projectStore.ts`, `ExportShareModal.tsx`, `useHomePreviewPlayer.ts`, `bandFolderStore.ts`, `useAuthSync`, `WaveformCanvas.tsx`, `react-router-dom`, `lucide-react`?**
+  _High betweenness centrality (0.026) - this node is a cross-community bridge._
 - **Are the 13 inferred relationships involving `sanitizeProject()` (e.g. with `Phase 1: コア Web Audio マルチトラック再生・内蔵音源・合成キャッシュ・実ピーク波形（20 ファイル: 新規 6 / 変更 14）` and `Verification Plan`) actually correct?**
   _`sanitizeProject()` has 13 INFERRED edges - model-reasoned connections that need verification._
 - **Should `createAssetStore` be split into smaller, more focused modules?**
-  _Cohesion score 0.05384615384615385 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.08826945412311266 - nodes in this community are weakly interconnected._

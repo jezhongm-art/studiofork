@@ -9,6 +9,7 @@ fn main() {
                 "native_audio_start_recording",
                 "native_audio_stop_recording",
                 "native_audio_abort_recording",
+                "native_audio_diagnose",
             ]),
         ),
     )

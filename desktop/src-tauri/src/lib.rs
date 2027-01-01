@@ -1,11 +1,12 @@
 mod audio_engine;
 
 use audio_engine::{
-    sanitize_preferred_buffer_size, AbortRecordingResponse, AudioEngineHandle, ChannelMode,
-    InputLevelsResponse, ListInputsResponse, MonitorInfoResponse, RecordingStartResponse,
-    RecordingStopResponse, StartMonitorParams, StartRecordingParams, StopMonitorResponse,
+    sanitize_preferred_buffer_size, AbortRecordingResponse, AudioDiagnosticsResponse,
+    AudioEngineHandle, ChannelMode, InputLevelsResponse, ListInputsResponse, MonitorInfoResponse,
+    RecordingStartResponse, RecordingStopResponse, StartMonitorParams, StartRecordingParams,
+    StopMonitorResponse,
 };
-use tauri::State;
+use tauri::{Manager, State};
 
 #[tauri::command]
 fn native_audio_list_inputs(
@@ -51,9 +52,7 @@ fn native_audio_stop_monitor(
 }
 
 #[tauri::command]
-fn native_audio_get_input_levels(
-    engine: State<'_, AudioEngineHandle>,
-) -> InputLevelsResponse {
+fn native_audio_get_input_levels(engine: State<'_, AudioEngineHandle>) -> InputLevelsResponse {
     engine.get_input_levels()
 }
 
@@ -87,12 +86,24 @@ fn native_audio_abort_recording(
     engine.abort_recording()
 }
 
+#[tauri::command]
+fn native_audio_diagnose(
+    engine: State<'_, AudioEngineHandle>,
+) -> Result<AudioDiagnosticsResponse, String> {
+    engine.diagnose()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let audio_engine = AudioEngineHandle::new();
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .manage(audio_engine)
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                window.state::<AudioEngineHandle>().shutdown();
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             native_audio_list_inputs,
             native_audio_start_monitor,
@@ -101,7 +112,14 @@ pub fn run() {
             native_audio_start_recording,
             native_audio_stop_recording,
             native_audio_abort_recording,
+            native_audio_diagnose,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running StudioFork desktop application");
+        .build(tauri::generate_context!())
+        .expect("error while building StudioFork desktop application");
+
+    app.run(|app_handle, event| {
+        if matches!(event, tauri::RunEvent::Exit) {
+            app_handle.state::<AudioEngineHandle>().shutdown();
+        }
+    });
 }

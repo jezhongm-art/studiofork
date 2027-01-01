@@ -20,6 +20,7 @@
     "allow-native-audio-get-input-levels",
     "allow-native-audio-start-recording",
     "allow-native-audio-stop-recording",
-    "allow-native-audio-abort-recording"
+    "allow-native-audio-abort-recording",
+    "allow-native-audio-diagnose"
   ]
 }
