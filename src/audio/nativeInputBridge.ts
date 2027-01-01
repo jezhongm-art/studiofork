@@ -153,6 +153,7 @@ class NativeInputBridgeProcessor extends AudioWorkletProcessor {
             if (next !== null) {
               this._curr = next;
             } else {
+              this._prev *= 0.85;
               this._curr *= 0.85;
               this._phase = 0;
               if (

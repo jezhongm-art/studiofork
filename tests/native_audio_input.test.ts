@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { describe, it } from 'node:test'
-import { createMicRecorder, formatMicErrorNotice } from '../src/audio/micRecorder.ts'
+import { classifyMicError, createMicRecorder, formatMicErrorNotice } from '../src/audio/micRecorder.ts'
 import {
   abortNativeRecording,
   configureNativePlaybackOutput,
@@ -829,13 +830,28 @@ describe('NativeAudioInput: Windows Tauri 2 ASIO bridge', () => {
     )
   })
 
-  it('surfaces backend failure details in formatMicErrorNotice', () => {
+  it('surfaces backend failure details and classifies AUDCLNT/Japanese errors in classifyMicError & formatMicErrorNotice', () => {
     const msg = formatMicErrorNotice('入力ストリームの構築にすべて失敗しました: stage(a) fixed(128) failed')
     assert.match(msg, /入力ストリームの構築にすべて失敗しました/)
     assert.match(msg, /stage\(a\) fixed\(128\) failed/)
 
     const notFound = formatMicErrorNotice('No audio input device found')
     assert.match(notFound, /接続されているマイクデバイスが見つかりません/)
+
+    assert.equal(classifyMicError('AUDCLNT_E_DEVICE_IN_USE'), 'not-readable')
+    assert.equal(
+      classifyMicError(new Error('WASAPI open failed: AUDCLNT_E_DEVICE_IN_USE (0x8889000a)')),
+      'not-readable',
+    )
+    assert.equal(classifyMicError('マイクデバイスが他のアプリで使用中です'), 'not-readable')
+    assert.match(formatMicErrorNotice('AUDCLNT_E_DEVICE_IN_USE'), /他のアプリが使用中でないか/)
+
+    assert.equal(classifyMicError('指定された入力デバイスが見つかりません'), 'not-found')
+    assert.equal(classifyMicError(new Error('デバイスが見つかりません')), 'not-found')
+    assert.match(formatMicErrorNotice('デバイスが見つかりません'), /見つかりません/)
+
+    // Existing AbortError classification must remain intact even if message contains other keywords
+    assert.equal(classifyMicError({ name: 'AbortError', message: '見つかりません' }), 'aborted')
   })
 
   it('lists native outputs, configures playback output, and pushes raw binary PCM via Tauri invoke', async () => {
@@ -952,18 +968,42 @@ describe('NativeAudioInput: Windows Tauri 2 ASIO bridge', () => {
     })
   })
 
-  it('validates nativeOutputBridge silence gate and Windows WebAudioEngine output routing', async () => {
+  it('validates static worklet files match buildNative*BridgeWorkletSource() verbatim', () => {
+    const normalize = (s: string) => s.replace(/\r\n/g, '\n').trim()
+    const inputStatic = readFileSync(
+      new URL('../public/worklets/native-input-bridge-processor.js', import.meta.url),
+      'utf8',
+    )
+    const outputStatic = readFileSync(
+      new URL('../public/worklets/native-output-bridge-processor.js', import.meta.url),
+      'utf8',
+    )
+    assert.equal(normalize(inputStatic), normalize(buildNativeInputBridgeWorkletSource()))
+    assert.equal(normalize(outputStatic), normalize(buildNativeOutputBridgeWorkletSource()))
+  })
+
+  it('validates nativeOutputBridge silence gate, deferred setOutputDeviceId, and concurrent ensureNativeOutputBridge guard', async () => {
     assert.equal(isPcmChunkAudible(new Float32Array([0, 1e-6, -5e-6])), false)
     assert.equal(isPcmChunkAudible(new Float32Array([0, 0.0001, 0])), true)
     assert.match(buildNativeOutputBridgeWorkletSource(), new RegExp(NATIVE_OUTPUT_BRIDGE_PROCESSOR_NAME))
 
-    const configuredCalls: unknown[] = []
+    const configuredCalls: Record<string, unknown>[] = []
+    let failFirstConfigure = false
+    let gateConfigurePromise: Promise<void> | null = null
     const invoke = async (cmd: string, args?: unknown) => {
       if (cmd === 'native_audio_configure_playback_output') {
-        configuredCalls.push(args)
+        const rec = (args ?? {}) as Record<string, unknown>
+        configuredCalls.push(rec)
+        if (rec.enabled === true && gateConfigurePromise) {
+          await gateConfigurePromise
+        }
+        if (rec.enabled === true && failFirstConfigure) {
+          failFirstConfigure = false
+          throw new Error('temporary output device busy')
+        }
         return {
-          active: true,
-          outputDeviceId: 'wasapi:Speakers (Realtek)',
+          active: rec.enabled !== false,
+          outputDeviceId: typeof rec.outputDeviceId === 'string' ? rec.outputDeviceId : 'wasapi:Speakers (Realtek)',
           outputLabel: '[WASAPI] Speakers (Realtek)',
           driverType: 'wasapi',
           isAsio: false,
@@ -997,27 +1037,273 @@ describe('NativeAudioInput: Windows Tauri 2 ASIO bridge', () => {
       releaseInactiveBuffers: () => {},
     }
 
+    const makeFakeParam = (initial = 0) => ({
+      value: initial,
+      setValueAtTime(v: number) {
+        this.value = v
+      },
+      linearRampToValueAtTime(v: number) {
+        this.value = v
+      },
+      exponentialRampToValueAtTime(v: number) {
+        this.value = v
+      },
+      cancelScheduledValues() {},
+    })
+    const makeFakeNode = () => ({
+      gain: makeFakeParam(1),
+      threshold: makeFakeParam(-1),
+      knee: makeFakeParam(6),
+      ratio: makeFakeParam(20),
+      attack: makeFakeParam(0.003),
+      release: makeFakeParam(0.1),
+      reduction: 0,
+      curve: null as Float32Array | null,
+      oversample: 'none',
+      connect() {},
+      disconnect() {},
+    })
+
+    let createdWorkletNodes = 0
+    let disposedWorkletNodes = 0
+    class FakeAudioWorkletNode {
+      port = {
+        onmessage: null as ((ev: MessageEvent<unknown>) => void) | null,
+        postMessage(msg: unknown) {
+          if (msg && typeof msg === 'object' && (msg as { type?: string }).type === 'stop') {
+            disposedWorkletNodes += 1
+          }
+        },
+      }
+      constructor() {
+        createdWorkletNodes += 1
+      }
+      connect() {}
+      disconnect() {}
+    }
+
+    class FakeAudioContext {
+      sampleRate = 48000
+      currentTime = 0
+      state: AudioContextState = 'running'
+      destination = makeFakeNode()
+      audioWorklet = {
+        async addModule(_url: string) {},
+      }
+      createGain() {
+        return makeFakeNode()
+      }
+      createDynamicsCompressor() {
+        return makeFakeNode()
+      }
+      createWaveShaper() {
+        return makeFakeNode()
+      }
+      addEventListener() {}
+      removeEventListener() {}
+      async resume() {
+        this.state = 'running'
+      }
+      async close() {
+        this.state = 'closed'
+      }
+    }
+
+    const g = globalThis as { AudioContext?: unknown; AudioWorkletNode?: unknown }
+    const prevAudioCtx = g.AudioContext
+    const prevWorkletNode = g.AudioWorkletNode
+
     await withMockCapacitor(undefined, async () => {
       await withMockTauri({ core: { invoke } }, async () => {
-        const { audioEngine } = createWebAudioEngine({
-          initialProject: minimalProject,
-          assetStore: noopAssetStore,
-        })
         try {
-          assert.equal(audioEngine.supportsOutputDeviceSelection(), true)
-          const ok = await audioEngine.setOutputDeviceId('wasapi:Speakers (Realtek)')
-          assert.equal(ok, true)
-          assert.equal(configuredCalls.length, 1)
-          assert.deepEqual(configuredCalls[0], {
-            outputDeviceId: 'wasapi:Speakers (Realtek)',
-            playbackSampleRate: 48000,
-            enabled: true,
+          g.AudioContext = FakeAudioContext
+          g.AudioWorkletNode = FakeAudioWorkletNode
+
+          // 1. Deferred setOutputDeviceId before AudioContext/bridge exists
+          const { audioEngine } = createWebAudioEngine({
+            initialProject: minimalProject,
+            assetStore: noopAssetStore,
           })
+          try {
+            assert.equal(audioEngine.supportsOutputDeviceSelection(), true)
+            assert.equal(audioEngine.isNativeOutputBridgeActive?.(), false)
+            const ok = await audioEngine.setOutputDeviceId('wasapi:Speakers (Realtek)')
+            assert.equal(ok, true)
+            // Must NOT immediately open native playback output while ctx === null && bridge === null
+            assert.equal(configuredCalls.length, 0)
+
+            // Initializing bridge applies the stored outputDeviceId
+            const ready = await audioEngine.ensureNativeOutputBridge?.(128)
+            assert.equal(ready, true)
+            assert.equal(audioEngine.isNativeOutputBridgeActive?.(), true)
+            assert.equal(configuredCalls.length, 1)
+            assert.equal(configuredCalls[0].outputDeviceId, 'wasapi:Speakers (Realtek)')
+            assert.equal(configuredCalls[0].enabled, true)
+
+            // Once bridge is active, setOutputDeviceId forwards immediately
+            const ok2 = await audioEngine.setOutputDeviceId('wasapi:Headphones')
+            assert.equal(ok2, true)
+            assert.equal(configuredCalls.length, 2)
+            assert.equal(configuredCalls[1].outputDeviceId, 'wasapi:Headphones')
+          } finally {
+            audioEngine.dispose()
+          }
+
+          // 2. Concurrent ensureNativeOutputBridge retries share one in-flight creation (no duplicate leak)
+          configuredCalls.length = 0
+          createdWorkletNodes = 0
+          disposedWorkletNodes = 0
+          failFirstConfigure = true
+          const { audioEngine: engine2 } = createWebAudioEngine({
+            initialProject: minimalProject,
+            assetStore: noopAssetStore,
+          })
+          try {
+            // Trigger AudioContext creation whose initial native bridge attempt fails
+            engine2.getAudioContext()
+            await engine2.resumeAudio()
+            // Wait for initial failed bridge promise to settle
+            await new Promise((r) => setTimeout(r, 15))
+            assert.equal(engine2.isNativeOutputBridgeActive?.(), false)
+            assert.equal(configuredCalls.filter((c) => c.enabled === true).length, 1)
+
+            // Gate the retry configure call so two concurrent callers overlap completely
+            let releaseGate!: () => void
+            gateConfigurePromise = new Promise<void>((resolve) => {
+              releaseGate = resolve
+            })
+            const p1 = engine2.ensureNativeOutputBridge?.(128)
+            const p2 = engine2.ensureNativeOutputBridge?.(128)
+            await new Promise((r) => setTimeout(r, 10))
+            releaseGate()
+            gateConfigurePromise = null
+
+            const [r1, r2] = await Promise.all([p1, p2])
+            assert.equal(r1, true)
+            assert.equal(r2, true)
+            assert.equal(engine2.isNativeOutputBridgeActive?.(), true)
+            // Exactly 1 initial (failed) + 1 shared retry = 2 enabled calls total, and 1 worklet node
+            assert.equal(configuredCalls.filter((c) => c.enabled === true).length, 2)
+            assert.equal(createdWorkletNodes, 1)
+            assert.equal(disposedWorkletNodes, 0)
+          } finally {
+            engine2.dispose()
+          }
         } finally {
-          audioEngine.dispose()
+          gateConfigurePromise = null
+          if (prevAudioCtx === undefined) {
+            delete g.AudioContext
+          } else {
+            g.AudioContext = prevAudioCtx
+          }
+          if (prevWorkletNode === undefined) {
+            delete g.AudioWorkletNode
+          } else {
+            g.AudioWorkletNode = prevWorkletNode
+          }
         }
       })
     })
+  })
+
+  it('skips stopNativeRecording when start failed and aborts native recording on pagehide with listener cleanup', async () => {
+    const calls: string[] = []
+    let failStart = true
+    const invoke = async (cmd: string) => {
+      calls.push(cmd)
+      if (cmd === 'native_audio_list_inputs') {
+        return {
+          inputs: [
+            {
+              deviceId: 'wasapi:Mic',
+              label: '[WASAPI] Mic',
+              channels: 1,
+              isDefault: true,
+              available: true,
+            },
+          ],
+        }
+      }
+      if (cmd === 'native_audio_start_recording') {
+        if (failStart) {
+          await new Promise((r) => setTimeout(r, 10))
+          throw new Error('AUDCLNT_E_DEVICE_IN_USE')
+        }
+        return { sampleRate: 48000 }
+      }
+      if (cmd === 'native_audio_stop_recording') {
+        return { wavBase64: '', sampleRate: 48000, sampleCount: 0, limitReached: false }
+      }
+      if (cmd === 'native_audio_abort_recording') {
+        return { aborted: true }
+      }
+      return {}
+    }
+
+    const pagehideListeners = new Set<() => void>()
+    const g = globalThis as {
+      addEventListener?: (type: string, fn: () => void) => void
+      removeEventListener?: (type: string, fn: () => void) => void
+    }
+    const prevAdd = g.addEventListener
+    const prevRemove = g.removeEventListener
+    g.addEventListener = (type: string, fn: () => void) => {
+      if (type === 'pagehide') pagehideListeners.add(fn)
+    }
+    g.removeEventListener = (type: string, fn: () => void) => {
+      if (type === 'pagehide') pagehideListeners.delete(fn)
+    }
+
+    try {
+      await withMockCapacitor(undefined, async () => {
+        await withMockTauri({ core: { invoke } }, async () => {
+          // 1. start() fails asynchronously while stop() awaits pendingStart -> must NOT call stopNativeRecording
+          const recorder = createMicRecorder({ getAudioContext: () => null })
+          let capturedErr: unknown = null
+          recorder.setOnError((err) => {
+            capturedErr = err
+          })
+          await recorder.prepare({ inputDeviceId: 'wasapi:Mic' })
+          recorder.start()
+          const result = await recorder.stop()
+          assert.equal(result, null)
+          assert.ok(capturedErr !== null)
+          assert.equal(calls.includes('native_audio_stop_recording'), false)
+          assert.equal(pagehideListeners.size, 0)
+
+          // 2. Active native recording aborts on pagehide and cleans up listener on abort/stop
+          calls.length = 0
+          failStart = false
+          await recorder.prepare({ inputDeviceId: 'wasapi:Mic' })
+          recorder.start()
+          assert.equal(pagehideListeners.size, 1)
+          for (const listener of Array.from(pagehideListeners)) {
+            listener()
+          }
+          assert.equal(calls.includes('native_audio_abort_recording'), true)
+          assert.equal(pagehideListeners.size, 0)
+
+          // Subsequent abort cleans up cleanly without leaking listeners
+          calls.length = 0
+          await recorder.prepare({ inputDeviceId: 'wasapi:Mic' })
+          recorder.start()
+          assert.equal(pagehideListeners.size, 1)
+          recorder.abort()
+          assert.equal(pagehideListeners.size, 0)
+        })
+      })
+    } finally {
+      if (prevAdd === undefined) {
+        delete g.addEventListener
+      } else {
+        g.addEventListener = prevAdd
+      }
+      if (prevRemove === undefined) {
+        delete g.removeEventListener
+      } else {
+        g.removeEventListener = prevRemove
+      }
+    }
   })
 
   it('pulls raw binary monitor PCM zero-copy via pullNativeMonitorPcm and forwards FX monitor options', async () => {
@@ -1185,10 +1471,24 @@ describe('NativeAudioInput: Windows Tauri 2 ASIO bridge', () => {
     }
     assert.ok(resampPeak > 0.75 && resampPeak <= 0.81, `resampPeak=${resampPeak}`)
 
+    // 2b. Resampling underrun decays both _prev and _curr smoothly to 0 without DC step
+    for (const inSr of [44100, 96000]) {
+      const procDecay = new Ctor({ processorOptions: { inputSampleRate: inSr } })
+      const seed = new Float32Array([0.8, 0.8])
+      procDecay.port.onmessage?.({ data: seed.buffer })
+      const outDecay = new Float32Array(256)
+      assert.equal(procDecay.process([], [[outDecay]]), true)
+      assert.ok(Math.abs(outDecay[0] - 0.8) < 1e-5)
+      let prev = outDecay[0]
+      for (let i = 1; i < outDecay.length; i++) {
+        assert.ok(outDecay[i] >= -1e-6 && outDecay[i] <= prev + 1e-6)
+        prev = outDecay[i]
+      }
+      assert.equal(outDecay[255], 0, `expected smooth decay to 0 for inputSampleRate=${inSr}`)
+    }
+
     // 3. createNativeInputBridge main-thread bridge deduplicates overlapping pulls and transfers ArrayBuffer
     const prevNodeCtor = (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode
-    const prevCreateObjUrl = URL.createObjectURL
-    const prevRevokeObjUrl = URL.revokeObjectURL
     const postedToWorklet: { readonly msg: unknown; readonly transfer?: unknown[] }[] = []
     const portState: { onmessage: ((ev: MessageEvent<unknown>) => void) | null } = {
       onmessage: null,
@@ -1214,8 +1514,6 @@ describe('NativeAudioInput: Windows Tauri 2 ASIO bridge', () => {
 
     try {
       ;(globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode = FakeAudioWorkletNode
-      URL.createObjectURL = () => 'blob:mock-native-input-bridge'
-      URL.revokeObjectURL = () => {}
 
       const addModuleCalls: string[] = []
       const fakeCtx = {
@@ -1266,8 +1564,6 @@ describe('NativeAudioInput: Windows Tauri 2 ASIO bridge', () => {
       } else {
         ;(globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode = prevNodeCtor
       }
-      URL.createObjectURL = prevCreateObjUrl
-      URL.revokeObjectURL = prevRevokeObjUrl
     }
   })
 

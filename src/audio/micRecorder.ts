@@ -98,7 +98,7 @@ function extractRawErrorDetail(error: unknown): string {
   return text.length > 140 ? `${text.slice(0, 140)}…` : text
 }
 
-function classifyMicError(error: unknown): MicRecorderErrorCode {
+export function classifyMicError(error: unknown): MicRecorderErrorCode {
   if (error && typeof error === 'object') {
     if ('code' in error) {
       const code = String((error as { code: unknown }).code).toUpperCase()
@@ -122,10 +122,25 @@ function classifyMicError(error: unknown): MicRecorderErrorCode {
       }
     }
   }
-  if (typeof error === 'string') {
-    const lower = error.toLowerCase()
-    if (lower.includes('no audio input device')) return 'not-found'
-    if (lower.includes('permission')) return 'permission-denied'
+  const message =
+    typeof error === 'string'
+      ? error
+      : error instanceof Error
+        ? error.message
+        : error && typeof error === 'object' && 'message' in error
+          ? String((error as { message: unknown }).message)
+          : ''
+  if (message) {
+    const lower = message.toLowerCase()
+    if (lower.includes('audclnt_e_device_in_use') || message.includes('使用中')) {
+      return 'not-readable'
+    }
+    if (lower.includes('no audio input device') || message.includes('見つかりません')) {
+      return 'not-found'
+    }
+    if (lower.includes('permission')) {
+      return 'permission-denied'
+    }
   }
   return 'unknown'
 }
@@ -235,6 +250,7 @@ export function createMicRecorder({
   let nativeRecordingActive = false
   let nativeStartPromise: Promise<void> | null = null
   let nativeLevelTimer: ReturnType<typeof setInterval> | null = null
+  let nativePageHideHandler: (() => void) | null = null
 
   function emitLevel(level: number): void {
     const safeLevel = Number.isFinite(level) ? Math.min(1, Math.max(0, level)) : 0
@@ -248,6 +264,31 @@ export function createMicRecorder({
       globalThis.clearInterval(nativeLevelTimer)
       nativeLevelTimer = null
     }
+  }
+
+  function detachNativePageHideListener(): void {
+    if (nativePageHideHandler && typeof globalThis.removeEventListener === 'function') {
+      globalThis.removeEventListener('pagehide', nativePageHideHandler)
+    }
+    nativePageHideHandler = null
+  }
+
+  function attachNativePageHideListener(myGen: number): void {
+    detachNativePageHideListener()
+    if (typeof globalThis.addEventListener !== 'function') {
+      return
+    }
+    nativePageHideHandler = () => {
+      if (myGen !== sessionGen) {
+        return
+      }
+      detachNativePageHideListener()
+      if (nativeRecordingActive || nativeMode) {
+        nativeRecordingActive = false
+        void abortNativeRecording().catch(() => {})
+      }
+    }
+    globalThis.addEventListener('pagehide', nativePageHideHandler)
   }
 
   function disconnectNodesSync(): void {
@@ -288,6 +329,7 @@ export function createMicRecorder({
 
   function releaseHardwareSync(): void {
     stopNativeLevelPolling()
+    detachNativePageHideListener()
     nativeMode = false
     nativeRecordingActive = false
     nativeStartPromise = null
@@ -612,6 +654,7 @@ export function createMicRecorder({
         resetBuffers()
         capturing = true
         nativeRecordingActive = true
+        attachNativePageHideListener(myGen)
 
         nativeStartPromise = startNativeRecording({
           inputDeviceId: nativeInputDeviceId,
@@ -693,7 +736,7 @@ export function createMicRecorder({
         if (pendingStart) {
           await pendingStart
         }
-        if (myGen !== sessionGen) {
+        if (myGen !== sessionGen || !nativeMode) {
           return null
         }
 

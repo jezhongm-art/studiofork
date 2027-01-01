@@ -96,6 +96,22 @@ export default defineConfig({
         runtimeCaching: [
           {
             urlPattern: ({ url }) =>
+              /^\/worklets\/native-(input|output)-bridge-processor\.js$/.test(url.pathname),
+            handler: 'NetworkFirst',
+            options: {
+              cacheName: 'studiofork-native-worklets-v1',
+              networkTimeoutSeconds: 3,
+              expiration: {
+                maxEntries: 8,
+                maxAgeSeconds: 60 * 60 * 24 * 30,
+              },
+              cacheableResponse: {
+                statuses: [0, 200],
+              },
+            },
+          },
+          {
+            urlPattern: ({ url }) =>
               url.pathname.startsWith('/worklets/nam/') ||
               /^\/assets\/(lamejs|ExportShareModal|LatencyCalibrationModal|NewTrackModal|StorageManagerModal|AiToolsPanel|InvitePage|BandInvitePage|GitWorkflowTab|BandReposSection|nativeOutputBridge|nativeInputBridge)-.*\.(js|css)$/.test(
                 url.pathname,

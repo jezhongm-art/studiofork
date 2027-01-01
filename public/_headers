@@ -17,3 +17,6 @@
 
 /manifest.webmanifest
   Cache-Control: no-cache, no-store, must-revalidate
+
+/worklets/*
+  Cache-Control: no-cache

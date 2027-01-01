@@ -229,6 +229,7 @@ export function createWebAudioEngine({
   let destinationGain: GainNode | null = null
   let nativeOutputBridge: NativeOutputBridgeHandle | null = null
   let nativeBridgeReadyPromise: Promise<void> | null = null
+  let nativeBridgeRetryPromise: Promise<void> | null = null
   let lastOutputWarning: string | null = null
   let masterChain: MasterChainNodes | null = null
   let lastMasteringRef: ProjectMasteringSettings | undefined = undefined
@@ -284,6 +285,8 @@ export function createWebAudioEngine({
   let fallbackUnsubFrame: (() => void) | null = null
   let fallbackUnsubSnap: (() => void) | null = null
   let lifecycleGen = 0
+  let playStartGen = 0
+  let pendingPlayStart = false
   let visibilityBound = false
   let stateChangeHandler: (() => void) | null = null
 
@@ -1506,14 +1509,14 @@ export function createWebAudioEngine({
       applyTrackBusParams(created, project)
       syncMasterChain(created, project.mastering)
       if (isWindowsNative) {
-        nativeBridgeReadyPromise = import('./nativeOutputBridge.ts')
+        const initPromise = import('./nativeOutputBridge.ts')
           .then(({ createNativeOutputBridge }) =>
             createNativeOutputBridge(created, nextMasterOutputBus, {
               outputDeviceId,
             }),
           )
           .then((handle) => {
-            if (createdGen !== lifecycleGen || ctx !== created) {
+            if (createdGen !== lifecycleGen || ctx !== created || nativeOutputBridge !== null) {
               handle.dispose()
               return
             }
@@ -1532,6 +1535,12 @@ export function createWebAudioEngine({
               destinationGain.gain.setValueAtTime(1, created.currentTime)
             }
           })
+          .finally(() => {
+            if (nativeBridgeReadyPromise === initPromise) {
+              nativeBridgeReadyPromise = null
+            }
+          })
+        nativeBridgeReadyPromise = initPromise
       } else if (
         outputDeviceId &&
         typeof (created as Partial<AudioContextWithSinkId>).setSinkId === 'function'
@@ -1975,7 +1984,9 @@ export function createWebAudioEngine({
   }
 
   function pauseInternal(): void {
+    playStartGen += 1
     if (usingFallback && fallbackClock) {
+      pendingPlayStart = false
       anchorTick = fallbackClock.getCurrentTick()
       fallbackClock.pause()
       phase = 'idle'
@@ -1983,9 +1994,10 @@ export function createWebAudioEngine({
       emitSnapshot()
       return
     }
-    if (ctx && isPlayingState()) {
+    if (ctx && isPlayingState() && !pendingPlayStart) {
       anchorTick = computeAudioLiveTick(ctx.currentTime).tick
     }
+    pendingPlayStart = false
     phase = 'idle'
     stopAudioTimers()
     cancelActiveSources()
@@ -2007,11 +2019,14 @@ export function createWebAudioEngine({
   }
 
   function teardownAudioContextGraph(): void {
+    playStartGen += 1
+    pendingPlayStart = false
     if (nativeOutputBridge) {
       nativeOutputBridge.dispose()
       nativeOutputBridge = null
     }
     nativeBridgeReadyPromise = null
+    nativeBridgeRetryPromise = null
     disconnectMonitorNode()
     liveVoicePool.stopAll(CANCEL_FADE_SEC)
     liveRoutedTrackIds.clear()
@@ -2101,7 +2116,7 @@ export function createWebAudioEngine({
               const savedTick = anchorTick
               teardownFallback()
               anchorTick = savedTick
-              if (isPlayingState()) {
+              if (isPlayingState() && !pendingPlayStart) {
                 startAudioLoops()
               }
             }
@@ -2153,7 +2168,7 @@ export function createWebAudioEngine({
       if (usingFallback && fallbackClock) {
         return fallbackClock.getCurrentTick()
       }
-      if (!isPlayingState() || !ctx) {
+      if (!isPlayingState() || !ctx || pendingPlayStart) {
         return anchorTick
       }
       return computeAudioLiveTick(ctx.currentTime).tick
@@ -2200,9 +2215,35 @@ export function createWebAudioEngine({
 
       phase = isRecording ? 'recording' : 'playing'
       countInBeat = null
+      anchorAudioSec = audioCtx.currentTime
+      lastSchedulerAudioSec = audioCtx.currentTime
+      scheduledOffsetTicks = 0
       emitSnapshot()
       emitFrame(anchorTick)
-      startAudioLoops()
+
+      const pendingBridge = nativeBridgeReadyPromise
+      if (pendingBridge && getNativeAudioBackend() === 'windows') {
+        const startGen = ++playStartGen
+        const expectedLifecycleGen = lifecycleGen
+        pendingPlayStart = true
+        void pendingBridge.finally(() => {
+          if (
+            startGen !== playStartGen ||
+            expectedLifecycleGen !== lifecycleGen ||
+            ctx !== audioCtx ||
+            !isPlayingState() ||
+            usingFallback
+          ) {
+            return
+          }
+          pendingPlayStart = false
+          reanchorAllAutomation(anchorTick)
+          startAudioLoops()
+        })
+      } else {
+        pendingPlayStart = false
+        startAudioLoops()
+      }
     },
 
     pause(): void {
@@ -2213,6 +2254,8 @@ export function createWebAudioEngine({
     },
 
     stop(): void {
+      playStartGen += 1
+      pendingPlayStart = false
       stopAudioTimers()
       cancelActiveSources()
       isRecording = false
@@ -2252,7 +2295,7 @@ export function createWebAudioEngine({
       }
       if (usingFallback && fallbackClock) {
         fallbackClock.setBpm(clamped)
-      } else if (isPlayingState() && ctx) {
+      } else if (isPlayingState() && !pendingPlayStart && ctx) {
         const rebased = rebaseAudioAnchor(anchorTick, anchorAudioSec, ctx.currentTime, bpm)
         anchorTick = isRecording ? rebased.anchorTick : wrapLoopTick(rebased.anchorTick, loop)
         anchorAudioSec = rebased.anchorAudioSec
@@ -2280,7 +2323,7 @@ export function createWebAudioEngine({
       if (usingFallback && fallbackClock) {
         fallbackClock.setLoop(loop)
       } else if (ctx) {
-        if (isPlayingState()) {
+        if (isPlayingState() && !pendingPlayStart) {
           const liveTick = computeAudioLiveTick(ctx.currentTime).tick
           anchorTick = liveTick
           anchorAudioSec = ctx.currentTime
@@ -2584,11 +2627,21 @@ export function createWebAudioEngine({
       if (!audioCtx || !masterOutputBus) {
         return false
       }
+      if (nativeOutputBridge) {
+        return true
+      }
       if (nativeBridgeReadyPromise) {
         await nativeBridgeReadyPromise
       }
       if (nativeOutputBridge) {
         return true
+      }
+      if (nativeBridgeRetryPromise) {
+        await nativeBridgeRetryPromise
+        return nativeOutputBridge !== null
+      }
+      if (ctx !== audioCtx || !masterOutputBus) {
+        return false
       }
       const targetCtx = audioCtx
       const targetBus = masterOutputBus
@@ -2601,7 +2654,7 @@ export function createWebAudioEngine({
           }),
         )
         .then((handle) => {
-          if (bridgeGen !== lifecycleGen || ctx !== targetCtx) {
+          if (bridgeGen !== lifecycleGen || ctx !== targetCtx || nativeOutputBridge !== null) {
             handle.dispose()
             return
           }
@@ -2620,8 +2673,21 @@ export function createWebAudioEngine({
             destinationGain.gain.setValueAtTime(1, targetCtx.currentTime)
           }
         })
+        .finally(() => {
+          if (nativeBridgeRetryPromise === retryPromise) {
+            nativeBridgeRetryPromise = null
+          }
+          if (nativeBridgeReadyPromise === retryPromise) {
+            nativeBridgeReadyPromise = null
+          }
+        })
+      nativeBridgeRetryPromise = retryPromise
       nativeBridgeReadyPromise = retryPromise
       await retryPromise
+      return nativeOutputBridge !== null
+    },
+
+    isNativeOutputBridgeActive(): boolean {
       return nativeOutputBridge !== null
     },
 
@@ -2714,6 +2780,11 @@ export function createWebAudioEngine({
     async setOutputDeviceId(deviceId: string): Promise<boolean> {
       const normalized = typeof deviceId === 'string' ? deviceId.trim().slice(0, 256) : ''
       if (getNativeAudioBackend() === 'windows') {
+        if (ctx === null && nativeOutputBridge === null) {
+          outputDeviceId = normalized
+          lastOutputWarning = null
+          return true
+        }
         try {
           const info = nativeOutputBridge
             ? await nativeOutputBridge.setOutputDeviceId(normalized)
@@ -2849,7 +2920,19 @@ export function createWebAudioEngine({
       if (!audioCtx || !masterGain) {
         return
       }
-      scheduleMetronomeClick(audioCtx, masterGain, audioCtx.currentTime, isAccent, metronomeVolume)
+      const targetMaster = masterGain
+      const clickGen = lifecycleGen
+      const pendingBridge = nativeBridgeReadyPromise
+      if (pendingBridge && getNativeAudioBackend() === 'windows') {
+        void pendingBridge.finally(() => {
+          if (clickGen !== lifecycleGen || ctx !== audioCtx) {
+            return
+          }
+          scheduleMetronomeClick(audioCtx, targetMaster, audioCtx.currentTime, isAccent, metronomeVolume)
+        })
+        return
+      }
+      scheduleMetronomeClick(audioCtx, targetMaster, audioCtx.currentTime, isAccent, metronomeVolume)
     },
 
     subscribeAutoPitchStatus(listener) {

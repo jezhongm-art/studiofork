@@ -401,6 +401,17 @@ impl SpscRingBuffer {
         self.write_idx.store(0, Ordering::Release);
     }
 
+    /// Consumer-only: discards all queued samples by advancing `read_idx` to `write_idx`.
+    /// Safe to call from the consumer callback while the producer is active or idle.
+    #[inline]
+    pub fn discard_all(&self) {
+        let w = self.write_idx.load(Ordering::Acquire);
+        let r = self.read_idx.load(Ordering::Relaxed);
+        if w != r {
+            self.read_idx.store(w, Ordering::Release);
+        }
+    }
+
     #[inline]
     pub fn push(&self, sample: f32) -> bool {
         let w = self.write_idx.load(Ordering::Relaxed);
@@ -703,11 +714,21 @@ impl MonitorResampler {
                     self.curr_sample = next;
                 }
                 None => {
+                    self.prev_sample *= 0.85;
                     self.curr_sample *= 0.85;
                     self.phase = 0.0;
+                    if self.curr_sample.abs() < 1e-5 && self.prev_sample.abs() < 1e-5 {
+                        self.prev_sample = 0.0;
+                        self.curr_sample = 0.0;
+                        self.primed = false;
+                    }
                     break;
                 }
             }
+        }
+
+        if !self.primed {
+            return 0.0;
         }
 
         let frac = self.phase as f32;
@@ -737,44 +758,12 @@ impl MonitorResampler {
         let frames = output.len() / ch;
         ring.trim_to_max_lag();
 
-        if !self.primed {
-            if let Some(first) = ring.pop_one() {
-                self.prev_sample = first;
-                self.curr_sample = ring.pop_one().unwrap_or(first);
-                self.phase = 0.0;
-                self.primed = true;
-            } else {
-                let zero = convert(0.0);
-                output.fill(zero);
-                return;
-            }
-        }
-
         for i in 0..frames {
-            while self.phase >= 1.0 {
-                self.phase -= 1.0;
-                self.prev_sample = self.curr_sample;
-                match ring.pop_one() {
-                    Some(next) => {
-                        self.curr_sample = next;
-                    }
-                    None => {
-                        // Gentle decay on underrun to avoid hard click
-                        self.curr_sample *= 0.85;
-                        self.phase = 0.0;
-                        break;
-                    }
-                }
-            }
-
-            let frac = self.phase as f32;
-            let interp = self.prev_sample + (self.curr_sample - self.prev_sample) * frac;
-            let sample = convert(interp);
+            let sample = convert(self.next_sample(ring));
             let base = i * ch;
             for c in 0..ch {
                 output[base + c] = sample;
             }
-            self.phase += self.ratio;
         }
     }
 }
@@ -850,7 +839,11 @@ impl StereoPlaybackResampler {
                         *had_underrun = true;
                         self.curr_l *= 0.85;
                         self.curr_r *= 0.85;
+                        self.prev_l = self.curr_l;
+                        self.prev_r = self.curr_r;
                         if self.curr_l.abs() < 1e-5 && self.curr_r.abs() < 1e-5 {
+                            self.prev_l = 0.0;
+                            self.prev_r = 0.0;
                             self.curr_l = 0.0;
                             self.curr_r = 0.0;
                             self.primed = false;
@@ -887,6 +880,8 @@ impl StereoPlaybackResampler {
                 }
                 None => {
                     *had_underrun = true;
+                    self.prev_l *= 0.85;
+                    self.prev_r *= 0.85;
                     self.curr_l *= 0.85;
                     self.curr_r *= 0.85;
                     self.phase = 0.0;
@@ -904,6 +899,10 @@ impl StereoPlaybackResampler {
                     break;
                 }
             }
+        }
+
+        if !self.primed {
+            return (0.0, 0.0);
         }
 
         let frac = self.phase as f32;
@@ -938,6 +937,7 @@ where
     if !playback_active && !monitor_active {
         playback_resampler.reset();
         monitor_resampler.reset();
+        monitor_ring.discard_all();
         output.fill(silence);
         return (false, 0);
     }
@@ -947,6 +947,7 @@ where
     }
     if !monitor_active {
         monitor_resampler.reset();
+        monitor_ring.discard_all();
     }
 
     let overrun_frames = if playback_active {
@@ -1087,6 +1088,7 @@ struct RealtimeSharedState {
     playback_sample_rate: AtomicU32,
     playback_underruns: AtomicU64,
     playback_overruns: AtomicU64,
+    monitor_drain_gen: AtomicU64,
     monitor_input_sample_rate: AtomicU32,
     channel_mode: AtomicU8,
     input_gain_linear_bits: AtomicU32,
@@ -1114,6 +1116,7 @@ impl RealtimeSharedState {
             playback_sample_rate: AtomicU32::new(DEFAULT_PLAYBACK_SAMPLE_RATE),
             playback_underruns: AtomicU64::new(0),
             playback_overruns: AtomicU64::new(0),
+            monitor_drain_gen: AtomicU64::new(0),
             monitor_input_sample_rate: AtomicU32::new(DEFAULT_PLAYBACK_SAMPLE_RATE),
             channel_mode: AtomicU8::new(ChannelMode::AutoMono as u8),
             input_gain_linear_bits: AtomicU32::new(1.0f32.to_bits()),
@@ -2048,6 +2051,8 @@ impl EngineWorker {
             return Ok(self.snapshot_playback_output_info());
         }
 
+        let prev_playback_enabled = self.playback_enabled;
+        let prev_playback_active = self.shared.playback_active.load(Ordering::Acquire);
         self.playback_enabled = true;
         self.shared.playback_active.store(true, Ordering::Release);
 
@@ -2081,62 +2086,87 @@ impl EngineWorker {
             }
         }
 
-        // Handle transitions when an ASIO input stream is currently active
-        if input_open && cur_meta.is_asio {
-            if self.is_recording && cur_meta.output_is_asio && self.output_stream.is_some() {
-                let mut info = self.snapshot_playback_output_info();
-                info.output_warning = Some(
-                    "録音中のため出力設定の変更を保留し、現在の ASIO 出力を維持しています"
-                        .to_string(),
-                );
-                return Ok(info);
-            }
-            let wants_same_asio = self.preferred_output_device_id.is_empty()
-                || self.preferred_output_device_id == cur_meta.device_id;
-            if wants_same_asio {
-                if !self.is_recording {
-                    let in_id = cur_meta.device_id.clone();
-                    let buf = self.active_buffer_size;
-                    let mon_out = self.should_output_monitor();
-                    self.configure_and_start_streams(&in_id, buf, mon_out)?;
+        let open_res: Result<ConfigurePlaybackOutputResponse, String> = (|| {
+            // Handle transitions when an ASIO input stream is currently active
+            if input_open && cur_meta.is_asio {
+                if self.is_recording && cur_meta.output_is_asio && self.output_stream.is_some() {
+                    let mut info = self.snapshot_playback_output_info();
+                    info.output_warning = Some(
+                        "録音中のため出力設定の変更を保留し、現在の ASIO 出力を維持しています"
+                            .to_string(),
+                    );
+                    return Ok(info);
+                }
+                let wants_same_asio = self.preferred_output_device_id.is_empty()
+                    || self.preferred_output_device_id == cur_meta.device_id;
+                if wants_same_asio {
+                    if !self.is_recording {
+                        // Preserve active_request_device_id (e.g. "") instead of overwriting with resolved device_id
+                        let req_id = self.active_request_device_id.clone();
+                        let buf = self.active_buffer_size;
+                        let mon_out = self.should_output_monitor();
+                        self.configure_and_start_streams(&req_id, buf, mon_out)?;
+                        return Ok(self.snapshot_playback_output_info());
+                    }
+                    // Never interrupt an active recording: open standalone WASAPI default output with warning
+                    let warn =
+                        "録音中のため ASIO 出力への切替を保留し、WASAPI 既定出力で再生しています"
+                            .to_string();
+                    self.open_standalone_output_stream_internal(
+                        "",
+                        self.playback_buffer_size,
+                        Some(warn),
+                    )?;
                     return Ok(self.snapshot_playback_output_info());
                 }
-                // Never interrupt an active recording: open standalone WASAPI default output with warning
-                let warn = "録音中のため ASIO 出力への切替を保留し、WASAPI 既定出力で再生しています"
-                    .to_string();
-                self.open_standalone_output_stream_internal("", self.playback_buffer_size, Some(warn))?;
+
+                if cur_meta.output_is_asio && !self.is_recording {
+                    // Switching away from ASIO full-duplex to an independent output (e.g. WASAPI):
+                    // rebuild ASIO input-only + target output cleanly while preserving active_request_device_id.
+                    let req_id = self.active_request_device_id.clone();
+                    let buf = self.active_buffer_size;
+                    let mon_out = self.should_output_monitor();
+                    self.configure_and_start_streams(&req_id, buf, mon_out)?;
+                    return Ok(self.snapshot_playback_output_info());
+                }
+
+                // ASIO input is running without ASIO output (or recording): open independent output directly
+                if self.preferred_output_device_id.starts_with("asio:") {
+                    let warn = format!(
+                        "ASIO ドライバは同時に1つしか開けないため（入力で {} が稼働中）、WASAPI 既定出力へ自動フォールバックしました",
+                        cur_meta.driver_name
+                    );
+                    self.open_standalone_output_stream_internal(
+                        "",
+                        self.playback_buffer_size,
+                        Some(warn),
+                    )?;
+                    return Ok(self.snapshot_playback_output_info());
+                }
+
+                let target = self.preferred_output_device_id.clone();
+                self.open_standalone_output_stream_internal(
+                    &target,
+                    self.playback_buffer_size,
+                    None,
+                )?;
                 return Ok(self.snapshot_playback_output_info());
             }
 
-            if cur_meta.output_is_asio && !self.is_recording {
-                // Switching away from ASIO full-duplex to an independent output (e.g. WASAPI):
-                // rebuild ASIO input-only + target output cleanly so cpal ASIO releases output buffers safely.
-                let in_id = cur_meta.device_id.clone();
-                let buf = self.active_buffer_size;
-                let mon_out = self.should_output_monitor();
-                self.configure_and_start_streams(&in_id, buf, mon_out)?;
-                return Ok(self.snapshot_playback_output_info());
-            }
-
-            // ASIO input is running without ASIO output (or recording): open independent output directly
-            if self.preferred_output_device_id.starts_with("asio:") {
-                let warn = format!(
-                    "ASIO ドライバは同時に1つしか開けないため（入力で {} が稼働中）、WASAPI 既定出力へ自動フォールバックしました",
-                    cur_meta.driver_name
-                );
-                self.open_standalone_output_stream_internal("", self.playback_buffer_size, Some(warn))?;
-                return Ok(self.snapshot_playback_output_info());
-            }
-
+            // Playback-only mode or WASAPI input active: open/switch independent output stream
             let target = self.preferred_output_device_id.clone();
             self.open_standalone_output_stream_internal(&target, self.playback_buffer_size, None)?;
-            return Ok(self.snapshot_playback_output_info());
-        }
+            Ok(self.snapshot_playback_output_info())
+        })();
 
-        // Playback-only mode or WASAPI input active: open/switch independent output stream
-        let target = self.preferred_output_device_id.clone();
-        self.open_standalone_output_stream_internal(&target, self.playback_buffer_size, None)?;
-        Ok(self.snapshot_playback_output_info())
+        if open_res.is_err() {
+            self.playback_enabled = prev_playback_enabled;
+            self.shared.playback_active.store(
+                prev_playback_active && self.output_stream.is_some(),
+                Ordering::Release,
+            );
+        }
+        open_res
     }
 
     fn handle_start_monitor(
@@ -2357,7 +2387,9 @@ impl EngineWorker {
                     if self.input_stream.is_none() {
                         self.track_monitor_active = false;
                         self.test_monitor_active = false;
+                        self.track_fx_monitor_tap = false;
                         self.shared.output_enabled.store(false, Ordering::Release);
+                        self.disable_and_reset_fx_monitor_tap();
                     }
                     return Err(err);
                 }
@@ -2554,7 +2586,9 @@ impl EngineWorker {
             let _ = inp.pause();
             drop(inp);
         }
-        self.shared.monitor_ring.reset();
+        // Never call monitor_ring.reset() here because output_stream may still be consuming it;
+        // signal the output callback to discard any queued stale frames on the consumer side.
+        self.shared.monitor_drain_gen.fetch_add(1, Ordering::Release);
         self.disable_and_reset_fx_monitor_tap();
         self.active_request_device_id.clear();
         if let Ok(mut meta) = self.shared.meta.lock() {
@@ -4094,7 +4128,7 @@ fn collect_safe_fallback_configs(
     ranges: Vec<SupportedStreamConfigRange>,
     preferred_sample_rate: Option<u32>,
     preferred_channels: Option<u16>,
-) -> Vec<(StreamConfig, SampleFormat)> {
+) -> Vec<(StreamConfig, SampleFormat, SupportedBufferSize)> {
     let mut rate_order = Vec::with_capacity(5);
     if let Some(sr) = preferred_sample_rate {
         rate_order.push(sr);
@@ -4105,7 +4139,7 @@ fn collect_safe_fallback_configs(
         }
     }
 
-    let mut scored: Vec<(u8, u8, u8, StreamConfig, SampleFormat)> = Vec::new();
+    let mut scored: Vec<(u8, u8, u8, StreamConfig, SampleFormat, SupportedBufferSize)> = Vec::new();
     let mut seen = HashSet::<(u16, u32, SampleFormat)>::new();
 
     for range in ranges {
@@ -4134,14 +4168,14 @@ fn collect_safe_fallback_configs(
             sample_rate: SampleRate(sr),
             buffer_size: BufferSize::Default,
         };
-        scored.push((r_prio, f_prio, ch_prio, cfg, fmt));
+        scored.push((r_prio, f_prio, ch_prio, cfg, fmt, *range.buffer_size()));
     }
 
-    scored.sort_by_key(|(r, f, c, _, _)| (*r, *f, *c));
+    scored.sort_by_key(|(r, f, c, _, _, _)| (*r, *f, *c));
     scored
         .into_iter()
         .take(8)
-        .map(|(_, _, _, cfg, fmt)| (cfg, fmt))
+        .map(|(_, _, _, cfg, fmt, buf)| (cfg, fmt, buf))
         .collect()
 }
 
@@ -4334,7 +4368,7 @@ fn build_input_stream_staged(
     let preferred_ch = default_cfg_opt.as_ref().map(|c| c.channels());
     if let Ok(ranges) = device.supported_input_configs() {
         let candidates = collect_safe_fallback_configs(ranges.collect(), None, preferred_ch);
-        for (cfg, fmt) in candidates {
+        for (cfg, fmt, _) in candidates {
             match build_typed_input_stream(device, &cfg, fmt, Arc::clone(&shared)) {
                 Ok(stream) => {
                     return Ok(BuiltInputStream {
@@ -4382,10 +4416,17 @@ fn build_typed_output_stream(
                 shared.playback_sample_rate.load(Ordering::Relaxed),
                 output_sample_rate,
             );
+            let mut last_mon_drain_gen = shared.monitor_drain_gen.load(Ordering::Acquire);
             device
                 .build_output_stream(
                     config,
                     move |data: &mut [$ty], _| {
+                        let mon_drain_gen = shared.monitor_drain_gen.load(Ordering::Acquire);
+                        if mon_drain_gen != last_mon_drain_gen {
+                            last_mon_drain_gen = mon_drain_gen;
+                            monitor_resampler.reset();
+                            shared.monitor_ring.discard_all();
+                        }
                         let pb_active = shared.playback_active.load(Ordering::Relaxed);
                         let mon_active = shared.output_enabled.load(Ordering::Relaxed);
                         let mon_gain = f32::from_bits(
@@ -4556,10 +4597,10 @@ fn build_output_stream_staged(
     if let Ok(ranges) = device.supported_output_configs() {
         let candidates =
             collect_safe_fallback_configs(ranges.collect(), Some(input_sample_rate), preferred_ch);
-        for (mut cfg, fmt) in candidates {
+        for (mut cfg, fmt, supported_buf) in candidates {
             if is_asio {
                 if let Some(frames) = preferred_buffer_size {
-                    cfg.buffer_size = BufferSize::Fixed(frames);
+                    cfg.buffer_size = select_buffer_size(&supported_buf, frames).0;
                 }
             }
             match build_typed_output_stream(
@@ -5102,6 +5143,8 @@ mod tests {
         );
         assert!((out_fx[0] - 0.3).abs() < 1e-6);
         assert!((out_fx[1] - (-0.4)).abs() < 1e-6);
+        // Consumer-side drain clears stale monitor frames while monitor is inactive
+        assert_eq!(mon_ring.available_samples(), 0);
 
         // 5. Mixer in direct monitor mode applies monitor_output_gain
         assert_eq!(sanitize_monitor_output_gain(Some(0.5)), 0.5);
@@ -5110,6 +5153,7 @@ mod tests {
         assert_eq!(sanitize_monitor_output_gain(Some(f64::NAN)), 1.0);
         assert_eq!(sanitize_monitor_output_gain(None), 1.0);
 
+        assert!(mon_ring.push(0.5));
         let mut out_direct = [0.0f32; 2];
         mix_output_interleaved(
             &mut out_direct,
@@ -5134,6 +5178,88 @@ mod tests {
         worker.disable_and_reset_fx_monitor_tap();
         assert!(!shared.fx_monitor_tap_enabled.load(Ordering::Acquire));
         assert_eq!(shared.fx_monitor_ring.available_samples(), 0);
+    }
+
+    #[test]
+    fn resamplers_decay_smoothly_to_zero_without_dc_step_on_underrun() {
+        // MonitorResampler: both upsampling (44.1->48) and downsampling (48->44.1)
+        for (in_sr, out_sr) in [(44100, 48000), (48000, 44100)] {
+            let ring = SpscRingBuffer::new(256, Some(128));
+            assert!(ring.push(0.8));
+            assert!(ring.push(0.8));
+            let mut mon = MonitorResampler::new(in_sr, out_sr);
+            // First sample consumes primed window
+            let first = mon.next_sample(&ring);
+            assert!((first - 0.8).abs() < 1e-5);
+            // Subsequent samples must monotonically decay without sticking at 0.8 and reach 0.0
+            let mut prev_val = first;
+            let mut reached_zero = false;
+            let mut decayed = false;
+            for _ in 0..200 {
+                let s = mon.next_sample(&ring);
+                assert!(s.is_finite() && s >= -1e-6 && s <= prev_val + 1e-6);
+                if s < 0.75 {
+                    decayed = true;
+                }
+                if s == 0.0 {
+                    reached_zero = true;
+                    break;
+                }
+                prev_val = s;
+            }
+            assert!(decayed, "MonitorResampler ({in_sr}->{out_sr}) stuck at DC");
+            assert!(reached_zero, "MonitorResampler ({in_sr}->{out_sr}) did not converge to 0");
+        }
+
+        // StereoPlaybackResampler: both upsampling and downsampling
+        for (in_sr, out_sr) in [(44100, 48000), (48000, 44100)] {
+            let ring = SpscRingBuffer::new(256, Some(128));
+            ring.push_stereo_f32_slice(&[0.8, -0.6, 0.8, -0.6]);
+            let mut pb = StereoPlaybackResampler::new(in_sr, out_sr);
+            let mut underrun = false;
+            let (l0, r0) = pb.next_frame(&ring, &mut underrun);
+            assert!((l0 - 0.8).abs() < 1e-5);
+            assert!((r0 - (-0.6)).abs() < 1e-5);
+            let mut prev_l = l0;
+            let mut prev_r = r0;
+            let mut reached_zero = false;
+            for _ in 0..200 {
+                let (l, r) = pb.next_frame(&ring, &mut underrun);
+                assert!(l.is_finite() && r.is_finite());
+                assert!(l >= -1e-6 && l <= prev_l + 1e-6);
+                assert!(r <= 1e-6 && r >= prev_r - 1e-6);
+                if l == 0.0 && r == 0.0 {
+                    reached_zero = true;
+                    break;
+                }
+                prev_l = l;
+                prev_r = r;
+            }
+            assert!(underrun);
+            assert!(reached_zero, "StereoPlaybackResampler ({in_sr}->{out_sr}) did not converge to 0");
+        }
+    }
+
+    #[test]
+    fn teardown_input_only_signals_consumer_drain_without_resetting_ring_and_select_buffer_clamps() {
+        let shared = Arc::new(RealtimeSharedState::new());
+        let mut worker = EngineWorker::new(Arc::clone(&shared));
+        assert!(shared.monitor_ring.push(0.25));
+        assert!(shared.monitor_ring.push(0.5));
+        let gen_before = shared.monitor_drain_gen.load(Ordering::Acquire);
+        worker.teardown_input_only();
+        // SPSC safety: teardown_input_only must NOT reset monitor_ring indices directly
+        assert_eq!(shared.monitor_ring.available_samples(), 2);
+        assert_eq!(shared.monitor_drain_gen.load(Ordering::Acquire), gen_before + 1);
+        // Consumer discards queued samples safely
+        shared.monitor_ring.discard_all();
+        assert_eq!(shared.monitor_ring.available_samples(), 0);
+
+        // Buffer size clamping for Stage (c) ASIO fallback
+        let range = SupportedBufferSize::Range { min: 64, max: 512 };
+        assert_eq!(select_buffer_size(&range, 32), (BufferSize::Fixed(64), 64));
+        assert_eq!(select_buffer_size(&range, 128), (BufferSize::Fixed(128), 128));
+        assert_eq!(select_buffer_size(&range, 2048), (BufferSize::Fixed(512), 512));
     }
 
     #[test]
