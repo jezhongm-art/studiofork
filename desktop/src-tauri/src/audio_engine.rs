@@ -1088,6 +1088,7 @@ struct RealtimeSharedState {
     playback_sample_rate: AtomicU32,
     playback_underruns: AtomicU64,
     playback_overruns: AtomicU64,
+    playback_pushed_frames: AtomicU64,
     monitor_drain_gen: AtomicU64,
     monitor_input_sample_rate: AtomicU32,
     channel_mode: AtomicU8,
@@ -1116,6 +1117,7 @@ impl RealtimeSharedState {
             playback_sample_rate: AtomicU32::new(DEFAULT_PLAYBACK_SAMPLE_RATE),
             playback_underruns: AtomicU64::new(0),
             playback_overruns: AtomicU64::new(0),
+            playback_pushed_frames: AtomicU64::new(0),
             monitor_drain_gen: AtomicU64::new(0),
             monitor_input_sample_rate: AtomicU32::new(DEFAULT_PLAYBACK_SAMPLE_RATE),
             channel_mode: AtomicU8::new(ChannelMode::AutoMono as u8),
@@ -1437,6 +1439,7 @@ pub struct PlaybackBridgeDiagnostics {
     pub output_channels: usize,
     pub underruns: u64,
     pub overruns: u64,
+    pub pushed_frames: u64,
     pub resampling_active: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_warning: Option<String>,
@@ -1578,6 +1581,11 @@ impl AudioEngineHandle {
     pub fn push_playback_pcm_bytes(&self, bytes: &[u8]) -> (usize, usize) {
         let _guard = self.shared.playback_push_lock.lock().unwrap_or_else(|e| e.into_inner());
         let (written, dropped) = self.shared.playback_ring.push_stereo_le_bytes(bytes);
+        if written > 0 {
+            self.shared
+                .playback_pushed_frames
+                .fetch_add(written as u64, Ordering::Relaxed);
+        }
         if dropped > 0 {
             self.shared
                 .playback_overruns
@@ -1984,6 +1992,7 @@ impl EngineWorker {
                 output_channels: meta.output_channels,
                 underruns: self.shared.playback_underruns.load(Ordering::Relaxed),
                 overruns: self.shared.playback_overruns.load(Ordering::Relaxed),
+                pushed_frames: self.shared.playback_pushed_frames.load(Ordering::Relaxed),
                 resampling_active: playback_resampling,
                 output_warning: meta.output_warning,
             },

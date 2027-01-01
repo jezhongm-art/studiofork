@@ -171,6 +171,7 @@ export async function createNativeOutputBridge(
 
   let disposed = false
   let inFlight = 0
+  let loggedPushError = false
 
   workletNode.port.onmessage = (event: MessageEvent<unknown>) => {
     if (disposed) {
@@ -185,8 +186,11 @@ export async function createNativeOutputBridge(
     }
     inFlight += 1
     void pushNativePlaybackPcm(payload)
-      .catch(() => {
-        // Ignore transient IPC push errors during shutdown/device switch
+      .catch((err) => {
+        if (!loggedPushError && !disposed) {
+          loggedPushError = true
+          console.warn('[audio]', { event: 'native-output-push-failed', error: String(err) })
+        }
       })
       .finally(() => {
         inFlight = Math.max(0, inFlight - 1)

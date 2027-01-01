@@ -49,7 +49,15 @@ fn native_audio_push_playback_pcm(
             engine.push_playback_pcm_bytes(bytes);
             Ok(())
         }
-        tauri::ipc::InvokeBody::Json(_) => {
+        tauri::ipc::InvokeBody::Json(value) => {
+            if let Some(b64) = value.get("pcmBase64").and_then(|v| v.as_str()) {
+                use base64::Engine;
+                let decoded = base64::engine::general_purpose::STANDARD
+                    .decode(b64)
+                    .map_err(|e| format!("Invalid pcmBase64 payload: {e}"))?;
+                engine.push_playback_pcm_bytes(&decoded);
+                return Ok(());
+            }
             Err("Expected raw binary interleaved f32 PCM payload".to_string())
         }
     }

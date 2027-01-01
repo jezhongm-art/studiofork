@@ -549,10 +549,31 @@ export async function configureNativePlaybackOutput(
   }
 }
 
+let playbackPushUsesBase64 = false
+
+function encodeBytesToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.length))
+    binary += String.fromCharCode(...slice)
+  }
+  return btoa(binary)
+}
+
+export function resetPlaybackPushTransportForTest(): void {
+  playbackPushUsesBase64 = false
+}
+
 export async function pushNativePlaybackPcm(bytes: Uint8Array | ArrayBuffer): Promise<void> {
   const invoke = getTauriInvoke()
   if (!invoke) {
     throw new Error('NativeAudioInput output backend unavailable')
+  }
+  const u8 = bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : bytes
+  if (playbackPushUsesBase64) {
+    await invoke('native_audio_push_playback_pcm', { pcmBase64: encodeBytesToBase64(u8) })
+    return
   }
   const payload =
     bytes instanceof ArrayBuffer
@@ -560,7 +581,17 @@ export async function pushNativePlaybackPcm(bytes: Uint8Array | ArrayBuffer): Pr
       : bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
         ? bytes
         : bytes.slice()
-  await invoke('native_audio_push_playback_pcm', payload)
+  try {
+    await invoke('native_audio_push_playback_pcm', payload)
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    if (msg.includes('Expected raw binary')) {
+      playbackPushUsesBase64 = true
+      await invoke('native_audio_push_playback_pcm', { pcmBase64: encodeBytesToBase64(u8) })
+      return
+    }
+    throw err
+  }
 }
 
 export async function pullNativeMonitorPcm(maxFrames = 2048): Promise<Float32Array<ArrayBuffer>> {
