@@ -191,7 +191,8 @@ async function listAudioDevices(
     try {
       const nativeInputs = await listNativeAudioInputs()
       return nativeInputs.map((item) => ({ deviceId: item.deviceId, label: item.label }))
-    } catch {
+    } catch (error) {
+      console.warn('[audio-calibration] listNativeAudioInputs failed:', error)
       return []
     }
   }

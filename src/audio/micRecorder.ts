@@ -72,9 +72,30 @@ export function formatMicErrorNotice(error: unknown): string {
       return '録音プロセッサ（AudioWorklet）の読み込みに失敗しました。ページを再読み込みしてください。'
     case 'aborted':
       return '録音をキャンセルしました。'
-    default:
+    default: {
+      const rawDetail = extractRawErrorDetail(error)
+      if (rawDetail) {
+        return `マイク録音の開始に失敗しました（${rawDetail}）。デバイス設定を確認してください。`
+      }
       return 'マイク録音の開始に失敗しました。デバイスとブラウザ設定を確認してください。'
+    }
   }
+}
+
+function extractRawErrorDetail(error: unknown): string {
+  const target = error instanceof MicRecorderError && error.cause !== undefined ? error.cause : error
+  let text = ''
+  if (typeof target === 'string') {
+    text = target.trim()
+  } else if (target instanceof Error) {
+    text = target.message.trim()
+  } else if (target && typeof target === 'object' && 'message' in target) {
+    text = String((target as { message: unknown }).message).trim()
+  }
+  if (!text || text === 'Failed to prepare native audio input') {
+    return ''
+  }
+  return text.length > 140 ? `${text.slice(0, 140)}…` : text
 }
 
 function classifyMicError(error: unknown): MicRecorderErrorCode {
@@ -100,6 +121,11 @@ function classifyMicError(error: unknown): MicRecorderErrorCode {
         return 'aborted'
       }
     }
+  }
+  if (typeof error === 'string') {
+    const lower = error.toLowerCase()
+    if (lower.includes('no audio input device')) return 'not-found'
+    if (lower.includes('permission')) return 'permission-denied'
   }
   return 'unknown'
 }

@@ -1080,6 +1080,42 @@ impl EngineWorker {
         self.shared.clear_peaks();
 
         let resolved = resolve_input_device(requested_device_id)?;
+        let resolved_is_asio = resolved.is_asio;
+        let resolved_label = resolved.label.clone();
+        match self.open_resolved_streams(
+            resolved,
+            requested_device_id,
+            preferred_buffer_size,
+            need_output,
+            None,
+        ) {
+            Ok(fell_back) => Ok(fell_back),
+            Err(err) if resolved_is_asio => {
+                eprintln!("[studiofork-audio] ASIO open failed ({resolved_label}): {err}; falling back to WASAPI default");
+                let fallback = resolve_wasapi_default_input(true)?;
+                let warn = format!(
+                    "ASIO デバイス（{resolved_label}）を開始できなかったため WASAPI 既定入力に切り替えました: {err}"
+                );
+                self.open_resolved_streams(
+                    fallback,
+                    requested_device_id,
+                    preferred_buffer_size,
+                    need_output,
+                    Some(warn),
+                )
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    fn open_resolved_streams(
+        &mut self,
+        resolved: ResolvedInputDevice,
+        requested_device_id: &str,
+        preferred_buffer_size: u32,
+        need_output: bool,
+        initial_warning: Option<String>,
+    ) -> Result<bool, String> {
         let default_cfg = resolved
             .device
             .default_input_config()
@@ -1099,7 +1135,7 @@ impl EngineWorker {
         )?;
 
         let mut output_stream: Option<Stream> = None;
-        let mut output_warning: Option<String> = None;
+        let mut output_warning: Option<String> = initial_warning;
         if need_output {
             let out_device = if resolved.is_asio {
                 Some(resolved.device)
@@ -1322,27 +1358,33 @@ fn resolve_input_device(requested_device_id: &str) -> Result<ResolvedInputDevice
         }
     }
 
-    // Auto-select first ASIO device if no specific device was requested and ASIO is available
+    // Auto-select first connectable ASIO device if no specific device was requested
     #[cfg(feature = "asio")]
     if trimmed.is_empty() {
         if let Ok(host) = cpal::host_from_id(cpal::HostId::Asio) {
             if let Some(device) = host.default_input_device() {
-                let name = device
-                    .name()
-                    .unwrap_or_else(|_| "ASIO Audio Device".to_string());
-                return Ok(ResolvedInputDevice {
-                    device,
-                    device_id: format!("asio:{name}"),
-                    label: format!("[ASIO] {name}"),
-                    driver_type: "asio".to_string(),
-                    driver_name: name,
-                    is_asio: true,
-                    fell_back_to_default: false,
-                });
+                if device.default_input_config().is_ok() {
+                    let name = device
+                        .name()
+                        .unwrap_or_else(|_| "ASIO Audio Device".to_string());
+                    return Ok(ResolvedInputDevice {
+                        device,
+                        device_id: format!("asio:{name}"),
+                        label: format!("[ASIO] {name}"),
+                        driver_type: "asio".to_string(),
+                        driver_name: name,
+                        is_asio: true,
+                        fell_back_to_default: false,
+                    });
+                }
             }
         }
     }
 
+    resolve_wasapi_default_input(!trimmed.is_empty())
+}
+
+fn resolve_wasapi_default_input(fell_back_to_default: bool) -> Result<ResolvedInputDevice, String> {
     let host = cpal::default_host();
     let device = host
         .default_input_device()
@@ -1358,7 +1400,7 @@ fn resolve_input_device(requested_device_id: &str) -> Result<ResolvedInputDevice
         driver_type: "wasapi".to_string(),
         driver_name: name,
         is_asio: false,
-        fell_back_to_default: !trimmed.is_empty(),
+        fell_back_to_default,
     })
 }
 

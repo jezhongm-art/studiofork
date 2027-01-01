@@ -1,3 +1,16 @@
 fn main() {
-    tauri_build::build()
+    tauri_build::try_build(
+        tauri_build::Attributes::new().app_manifest(
+            tauri_build::AppManifest::new().commands(&[
+                "native_audio_list_inputs",
+                "native_audio_start_monitor",
+                "native_audio_stop_monitor",
+                "native_audio_get_input_levels",
+                "native_audio_start_recording",
+                "native_audio_stop_recording",
+                "native_audio_abort_recording",
+            ]),
+        ),
+    )
+    .expect("failed to run tauri-build");
 }

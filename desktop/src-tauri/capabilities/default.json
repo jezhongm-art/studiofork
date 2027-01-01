@@ -1,13 +1,25 @@
 {
   "identifier": "default",
   "description": "StudioFork desktop native audio bridge scoped strictly to production and local dev origins",
-  "windows": ["main"],
+  "windows": [
+    "main"
+  ],
   "remote": {
     "urls": [
+      "https://studiofork.kksozjiwbx.workers.dev",
       "https://studiofork.kksozjiwbx.workers.dev/*",
       "http://127.0.0.1:*/*",
       "http://localhost:*/*"
     ]
   },
-  "permissions": ["core:default"]
+  "permissions": [
+    "core:default",
+    "allow-native-audio-list-inputs",
+    "allow-native-audio-start-monitor",
+    "allow-native-audio-stop-monitor",
+    "allow-native-audio-get-input-levels",
+    "allow-native-audio-start-recording",
+    "allow-native-audio-stop-recording",
+    "allow-native-audio-abort-recording"
+  ]
 }
