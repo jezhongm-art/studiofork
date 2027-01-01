@@ -26,6 +26,7 @@ import {
   getNativeInputLevels,
   isNativeAudioAvailable,
   listNativeAudioInputs,
+  listNativeAudioOutputs,
   startNativeMonitor,
   stopNativeMonitor,
   type NativeDriverType,
@@ -68,6 +69,11 @@ interface LatencyCalibrationModalProps {
 interface AudioDeviceOption {
   readonly deviceId: string
   readonly label: string
+  readonly isAsio?: boolean
+  readonly isDefault?: boolean
+  readonly available?: boolean
+  readonly sampleRate?: number | null
+  readonly channels?: number
 }
 
 interface InputTestInfo {
@@ -203,9 +209,32 @@ async function listAudioDevices(
   if (kind === 'audioinput' && isNativeAudioAvailable()) {
     try {
       const nativeInputs = await listNativeAudioInputs()
-      return nativeInputs.map((item) => ({ deviceId: item.deviceId, label: item.label }))
+      return nativeInputs.map((item) => ({
+        deviceId: item.deviceId,
+        label: item.label,
+        isAsio: item.isAsio,
+        available: item.available,
+        channels: item.channels,
+      }))
     } catch (error) {
       console.warn('[audio-calibration] listNativeAudioInputs failed:', error)
+      return []
+    }
+  }
+  if (kind === 'audiooutput' && getNativeAudioBackend() === 'windows') {
+    try {
+      const nativeOutputs = await listNativeAudioOutputs()
+      return nativeOutputs.map((item) => ({
+        deviceId: item.deviceId,
+        label: item.isDefault ? `${item.label}（既定）` : item.label,
+        isAsio: item.isAsio,
+        isDefault: item.isDefault,
+        available: item.available,
+        sampleRate: item.sampleRate,
+        channels: item.channels,
+      }))
+    } catch (error) {
+      console.warn('[audio-calibration] listNativeAudioOutputs failed:', error)
       return []
     }
   }
@@ -250,6 +279,7 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
     preferredBufferSize,
     setPreferredBufferSize,
     outputDeviceId,
+    outputDeviceWarning,
     setOutputDeviceId,
     supportsOutputDeviceSelection,
     metronomeVolume,
@@ -259,6 +289,7 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
     getAudioLatencyBreakdown,
     getLiveSharedMonitorStream,
     playCalibrationClick,
+    playOutputTestTone,
     resumeAudio,
   } = useStudioSession()
 
@@ -268,6 +299,8 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
   const [inputDevices, setInputDevices] = useState<readonly AudioDeviceOption[]>([])
   const [outputDevices, setOutputDevices] = useState<readonly AudioDeviceOption[]>([])
   const [outputDeviceError, setOutputDeviceError] = useState<string | null>(null)
+  const [testTonePlaying, setTestTonePlaying] = useState(false)
+  const testToneTimerRef = useRef<number | null>(null)
   const [devicesLoading, setDevicesLoading] = useState(false)
   const [draftValue, setDraftValue] = useState<string | null>(null)
   const [testRunning, setTestRunning] = useState(false)
@@ -321,6 +354,21 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
 
   const nativeBackend = getNativeAudioBackend()
   const isNative = nativeBackend !== null
+  const effectiveSupportsOutputSelection =
+    supportsOutputDeviceSelection || nativeBackend === 'windows'
+
+  const handlePlayOutputTestTone = useCallback(() => {
+    setOutputDeviceError(null)
+    playOutputTestTone()
+    setTestTonePlaying(true)
+    if (testToneTimerRef.current !== null) {
+      window.clearTimeout(testToneTimerRef.current)
+    }
+    testToneTimerRef.current = window.setTimeout(() => {
+      testToneTimerRef.current = null
+      setTestTonePlaying(false)
+    }, 550)
+  }, [playOutputTestTone])
 
   const inputChannelModeRef = useRef(inputChannelMode)
   const inputGainDbRef = useRef(inputGainDb)
@@ -915,7 +963,7 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
     try {
       const [inputs, outputs] = await Promise.all([
         listAudioDevices('audioinput', '入力デバイス'),
-        supportsOutputDeviceSelection
+        effectiveSupportsOutputSelection
           ? listAudioDevices('audiooutput', '出力デバイス')
           : Promise.resolve<readonly AudioDeviceOption[]>([]),
       ])
@@ -924,7 +972,7 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
     } finally {
       setDevicesLoading(false)
     }
-  }, [supportsOutputDeviceSelection])
+  }, [effectiveSupportsOutputSelection])
 
   useEffect(() => {
     if (!open) {
@@ -937,7 +985,7 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
     let active = true
     void Promise.all([
       listAudioDevices('audioinput', '入力デバイス'),
-      supportsOutputDeviceSelection
+      effectiveSupportsOutputSelection
         ? listAudioDevices('audiooutput', '出力デバイス')
         : Promise.resolve<readonly AudioDeviceOption[]>([]),
       isNativeAudioAvailable() ? getNativeInputLevels().catch(() => null) : Promise.resolve(null),
@@ -963,6 +1011,10 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
         window.clearTimeout(diagTimerRef.current)
         diagTimerRef.current = null
       }
+      if (testToneTimerRef.current !== null) {
+        window.clearTimeout(testToneTimerRef.current)
+        testToneTimerRef.current = null
+      }
       clearTestTimers()
       clearAutoGainTimers()
       releaseInputTestResources()
@@ -970,7 +1022,7 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
     }
   }, [
     open,
-    supportsOutputDeviceSelection,
+    effectiveSupportsOutputSelection,
     clearTestTimers,
     clearAutoGainTimers,
     releaseInputTestResources,
@@ -1794,23 +1846,35 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
           </div>
         </div>
 
-        {supportsOutputDeviceSelection && (
+        {effectiveSupportsOutputSelection && (
           <div className={styles.section}>
             <div className={styles.sectionHeader}>
               <label htmlFor="audio-output-device-select" className={styles.sectionLabel}>
                 <Speaker size={14} aria-hidden="true" />
                 <span>オーディオ出力デバイス</span>
               </label>
-              <button
-                type="button"
-                className={styles.resetBtn}
-                onClick={() => void refreshAudioDevices()}
-                disabled={devicesLoading}
-                aria-label="出力デバイス一覧を更新"
-              >
-                <RefreshCw size={13} aria-hidden="true" />
-                <span>{devicesLoading ? '更新中…' : '更新'}</span>
-              </button>
+              <div className={styles.headerActions}>
+                <button
+                  type="button"
+                  className={`${styles.resetBtn} ${testTonePlaying ? styles.testBtnActive : ''}`}
+                  onClick={handlePlayOutputTestTone}
+                  aria-label="出力テスト音（440Hz）を再生"
+                  data-testid="audio-output-test-tone-btn"
+                >
+                  <Volume2 size={13} aria-hidden="true" />
+                  <span>{testTonePlaying ? '再生中…' : '出力テスト音（440Hz）'}</span>
+                </button>
+                <button
+                  type="button"
+                  className={styles.resetBtn}
+                  onClick={() => void refreshAudioDevices()}
+                  disabled={devicesLoading}
+                  aria-label="出力デバイス一覧を更新"
+                >
+                  <RefreshCw size={13} aria-hidden="true" />
+                  <span>{devicesLoading ? '更新中…' : '更新'}</span>
+                </button>
+              </div>
             </div>
             <select
               id="audio-output-device-select"
@@ -1832,16 +1896,51 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
               aria-label="オーディオ出力デバイス"
               data-testid="audio-output-device-select"
             >
-              <option value="">OS 既定の出力デバイス</option>
+              <option value="">
+                {nativeBackend === 'windows'
+                  ? '自動（稼働中 ASIO / OS 既定出力）'
+                  : 'OS 既定の出力デバイス'}
+              </option>
               {!hasSavedOutputDeviceInList && (
                 <option value={outputDeviceId}>保存済み出力デバイス（未接続）</option>
               )}
               {outputDevices.map((device) => (
-                <option key={device.deviceId} value={device.deviceId}>
+                <option
+                  key={device.deviceId}
+                  value={device.deviceId}
+                  disabled={device.available === false}
+                >
                   {device.label}
                 </option>
               ))}
             </select>
+            {nativeBackend === 'windows' &&
+              inputDeviceId.startsWith('asio:') &&
+              outputDeviceId.startsWith('asio:') &&
+              outputDeviceId !== inputDeviceId && (
+                <p className={styles.warnHint} role="alert" data-testid="asio-dual-driver-warn">
+                  異なる ASIO ドライバ同士の同時利用はできないため、出力は WASAPI 既定出力へ自動フォールバックされます。同じ ASIO デバイスまたは [WASAPI] 出力を選択してください。
+                </p>
+              )}
+            {nativeBackend === 'windows' &&
+              inputDeviceId.startsWith('asio:') &&
+              outputDeviceId.startsWith('wasapi:') && (
+                <p className={styles.gainOkHint} role="status" data-testid="asio-wasapi-split-hint">
+                  ASIO 入力＋WASAPI 出力の独立ルーティングが有効です（DAW 再生と低遅延マイクモニターを同時出力します）。
+                </p>
+              )}
+            {nativeBackend === 'windows' &&
+              inputDeviceId.startsWith('asio:') &&
+              outputDeviceId === '' && (
+                <p className={styles.hint}>
+                  自動選択: ASIO モニター／録音中は同じ ASIO デバイスへ出力し、再生専用時は WASAPI 既定出力を使用します。
+                </p>
+              )}
+            {outputDeviceWarning && (
+              <p className={styles.warnHint} role="status" data-testid="audio-output-device-warning">
+                {outputDeviceWarning}
+              </p>
+            )}
             {outputDeviceError && (
               <p className={styles.errorHint} role="alert">
                 {outputDeviceError}

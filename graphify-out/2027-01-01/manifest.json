@@ -498,9 +498,9 @@
     "semantic_hash": ""
   },
   "src/audio/micRecorder.ts": {
-    "mtime": 1798782335.3168354,
-    "seen": 1798782601.5866358,
-    "ast_hash": "cdc236a93ee20cf3709475dab507d4e8",
+    "mtime": 1798786366.37679,
+    "seen": 1798787268.7002525,
+    "ast_hash": "bb780f9ec62d095740a4b14d24df48a5",
     "semantic_hash": ""
   },
   "src/audio/wavCodec.ts": {
@@ -888,9 +888,9 @@
     "semantic_hash": ""
   },
   "src/components/modals/LatencyCalibrationModal.tsx": {
-    "mtime": 1798783060.772842,
-    "seen": 1798783085.4293053,
-    "ast_hash": "125640baaaf9eed474300f090ed05ecd",
+    "mtime": 1798787156.3334966,
+    "seen": 1798787268.7042525,
+    "ast_hash": "90b331718057a625bc18d44f75c3db84",
     "semantic_hash": ""
   },
   "src/domain/clipEdit.ts": {
@@ -1128,9 +1128,9 @@
     "semantic_hash": ""
   },
   "src/state/hooks/useAudioInputMonitor.ts": {
-    "mtime": 1798782335.3306377,
-    "seen": 1798782601.6084042,
-    "ast_hash": "220086cc4cfe1a0c694c744ad7db0185",
+    "mtime": 1798783222.7775319,
+    "seen": 1798787268.7306364,
+    "ast_hash": "83187b079398e7a7227a8391344c36e4",
     "semantic_hash": ""
   },
   "tests/e2e/smoke.mjs": {
@@ -1362,15 +1362,15 @@
     "semantic_hash": ""
   },
   "src/audio/nativeAudioInput.ts": {
-    "mtime": 1798783060.7466366,
-    "seen": 1798783085.424306,
-    "ast_hash": "df21c8716fa522a59bc307490fe0dde2",
+    "mtime": 1798787156.3224752,
+    "seen": 1798787268.7002525,
+    "ast_hash": "280a4570844a7b983d669aa7bfde1516",
     "semantic_hash": ""
   },
   "tests/native_audio_input.test.ts": {
-    "mtime": 1798782403.7067606,
-    "seen": 1798782601.6154044,
-    "ast_hash": "7e1ee8174287437c6866b9174eae03c1",
+    "mtime": 1798787156.3453405,
+    "seen": 1798787268.7387476,
+    "ast_hash": "7dbbbb9c9cb31d908f9a07ac12a83668",
     "semantic_hash": ""
   },
   "tests/clip_trim_latency.test.ts": {
@@ -1380,9 +1380,9 @@
     "semantic_hash": ""
   },
   ".github/workflows/windows-desktop-asio.yml": {
-    "mtime": 1798782586.7473538,
-    "seen": 1798782601.580884,
-    "ast_hash": "a10bc2bf8e9d8bd2a5368236a49a2e93",
+    "mtime": 1798784721.5146954,
+    "seen": 1798787268.6930208,
+    "ast_hash": "d43d842222d1bb3d47026335eb8efa09",
     "semantic_hash": ""
   },
   "desktop/src-tauri/Cargo.toml": {
@@ -1392,27 +1392,27 @@
     "semantic_hash": ""
   },
   "desktop/src-tauri/build.rs": {
-    "mtime": 1798782165.3673491,
-    "seen": 1798782601.5826175,
-    "ast_hash": "1be34a5c61c2c35365de3dab14298f0b",
+    "mtime": 1798787122.4037805,
+    "seen": 1798787268.6941311,
+    "ast_hash": "1f5f6c28856ae18a3bc1e72f22dd4d62",
     "semantic_hash": ""
   },
   "desktop/src-tauri/capabilities/default.json": {
-    "mtime": 1798782165.405753,
-    "seen": 1798782601.5826175,
-    "ast_hash": "a4aa95ce423a21a52a00e852039fb8ae",
+    "mtime": 1798787122.4804072,
+    "seen": 1798787268.6941311,
+    "ast_hash": "18627240178320b8c09a8efc18f9916e",
     "semantic_hash": ""
   },
   "desktop/src-tauri/src/audio_engine.rs": {
-    "mtime": 1798783060.7253492,
-    "seen": 1798783085.4183059,
-    "ast_hash": "ba5936b509941f923ed6b65299fda849",
+    "mtime": 1798787218.1511965,
+    "seen": 1798787268.6941311,
+    "ast_hash": "02e80c80430c03adcf6afbd0811272c3",
     "semantic_hash": ""
   },
   "desktop/src-tauri/src/lib.rs": {
-    "mtime": 1798782270.0749297,
-    "seen": 1798782601.5826175,
-    "ast_hash": "8b8e80f73ddafa9fa578cfcad8bd0cd8",
+    "mtime": 1798787122.3418567,
+    "seen": 1798787268.6941311,
+    "ast_hash": "cd67107223386cca108328eb2e659447",
     "semantic_hash": ""
   },
   "desktop/src-tauri/src/main.rs": {

@@ -3,18 +3,28 @@ import { describe, it } from 'node:test'
 import { createMicRecorder, formatMicErrorNotice } from '../src/audio/micRecorder.ts'
 import {
   abortNativeRecording,
+  configureNativePlaybackOutput,
   diagnoseNativeAudio,
   getNativeAudioBackend,
   getNativeInputLevels,
   isIosNativeAudioAvailable,
   isNativeAudioAvailable,
   listNativeAudioInputs,
+  listNativeAudioOutputs,
+  pushNativePlaybackPcm,
   startNativeMonitor,
   startNativeRecording,
   stopNativeMonitor,
   stopNativeRecording,
 } from '../src/audio/nativeAudioInput.ts'
+import {
+  buildNativeOutputBridgeWorkletSource,
+  isPcmChunkAudible,
+  NATIVE_OUTPUT_BRIDGE_PROCESSOR_NAME,
+} from '../src/audio/nativeOutputBridge.ts'
+import { createWebAudioEngine } from '../src/audio/webAudioEngine.ts'
 import { createWavHeader } from '../src/audio/wavCodec.ts'
+import type { AssetStorePort, Project } from '../src/types/studio.ts'
 
 function withMockCapacitor(
   value: unknown,
@@ -814,5 +824,187 @@ describe('NativeAudioInput: Windows Tauri 2 ASIO bridge', () => {
 
     const notFound = formatMicErrorNotice('No audio input device found')
     assert.match(notFound, /接続されているマイクデバイスが見つかりません/)
+  })
+
+  it('lists native outputs, configures playback output, and pushes raw binary PCM via Tauri invoke', async () => {
+    const calls: { readonly cmd: string; readonly arg: unknown }[] = []
+    const invoke = async (cmd: string, arg?: unknown) => {
+      calls.push({ cmd, arg })
+      if (cmd === 'native_audio_list_outputs') {
+        return {
+          outputs: [
+            {
+              deviceId: 'asio:Yamaha Steinberg USB ASIO',
+              label: '[ASIO] Yamaha Steinberg USB ASIO',
+              driverType: 'asio',
+              isAsio: true,
+              isDefault: false,
+              available: true,
+              sampleRate: 44100,
+              channels: 2,
+            },
+            {
+              deviceId: 'asio:Yamaha Steinberg USB ASIO',
+              label: 'Duplicate ignored',
+              driverType: 'asio',
+              isAsio: true,
+              isDefault: false,
+              available: true,
+              sampleRate: 44100,
+              channels: 2,
+            },
+            {
+              deviceId: 'wasapi:Speakers (Realtek)',
+              label: '[WASAPI] Speakers (Realtek)',
+              driverType: 'wasapi',
+              isAsio: false,
+              isDefault: true,
+              available: true,
+              sampleRate: 48000,
+              channels: 2,
+            },
+          ],
+        }
+      }
+      if (cmd === 'native_audio_configure_playback_output') {
+        return {
+          active: true,
+          outputDeviceId: 'wasapi:Speakers (Realtek)',
+          outputLabel: '[WASAPI] Speakers (Realtek)',
+          driverType: 'wasapi',
+          isAsio: false,
+          sampleRate: 48000,
+          channels: 2,
+          playbackSampleRate: 48000,
+          resamplingActive: false,
+          fellBackToDefault: true,
+          outputWarning: 'ASIO 出力を開けなかったため WASAPI 既定出力にフォールバックしました',
+        }
+      }
+      if (cmd === 'native_audio_push_playback_pcm') {
+        return {}
+      }
+      return {}
+    }
+
+    await withMockCapacitor(undefined, async () => {
+      await withMockTauri({ core: { invoke } }, async () => {
+        const outputs = await listNativeAudioOutputs()
+        assert.equal(outputs.length, 2)
+        assert.equal(outputs[0].deviceId, 'asio:Yamaha Steinberg USB ASIO')
+        assert.equal(outputs[0].isAsio, true)
+        assert.equal(outputs[0].sampleRate, 44100)
+        assert.equal(outputs[1].deviceId, 'wasapi:Speakers (Realtek)')
+        assert.equal(outputs[1].isDefault, true)
+
+        const configured = await configureNativePlaybackOutput({
+          outputDeviceId: 'wasapi:Speakers (Realtek)',
+          playbackSampleRate: 48000,
+          preferredBufferSize: 128,
+          enabled: true,
+        })
+        assert.equal(configured.active, true)
+        assert.equal(configured.fellBackToDefault, true)
+        assert.match(configured.outputWarning ?? '', /フォールバック/)
+        assert.deepEqual(calls[1], {
+          cmd: 'native_audio_configure_playback_output',
+          arg: {
+            outputDeviceId: 'wasapi:Speakers (Realtek)',
+            playbackSampleRate: 48000,
+            preferredBufferSize: 128,
+            enabled: true,
+          },
+        })
+
+        // Push ArrayBuffer directly as raw binary payload
+        const rawBuf = new Float32Array([0.25, -0.25, 0.5, -0.5]).buffer
+        await pushNativePlaybackPcm(rawBuf)
+        assert.equal(calls[2].cmd, 'native_audio_push_playback_pcm')
+        assert.equal(calls[2].arg, rawBuf)
+
+        // Sub-view Uint8Array is sliced to exact byteLength before sending
+        const parent = new Uint8Array([0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 9])
+        const sub = parent.subarray(2, 10)
+        await pushNativePlaybackPcm(sub)
+        assert.equal(calls[3].cmd, 'native_audio_push_playback_pcm')
+        assert.ok(calls[3].arg instanceof Uint8Array)
+        assert.equal((calls[3].arg as Uint8Array).byteLength, 8)
+        assert.equal((calls[3].arg as Uint8Array).byteOffset, 0)
+      })
+
+      await withMockTauri(undefined, async () => {
+        await assert.rejects(() => listNativeAudioOutputs(), /unavailable/i)
+        await assert.rejects(() => configureNativePlaybackOutput({ enabled: true }), /unavailable/i)
+        await assert.rejects(() => pushNativePlaybackPcm(new ArrayBuffer(8)), /unavailable/i)
+      })
+    })
+  })
+
+  it('validates nativeOutputBridge silence gate and Windows WebAudioEngine output routing', async () => {
+    assert.equal(isPcmChunkAudible(new Float32Array([0, 1e-6, -5e-6])), false)
+    assert.equal(isPcmChunkAudible(new Float32Array([0, 0.0001, 0])), true)
+    assert.match(buildNativeOutputBridgeWorkletSource(), new RegExp(NATIVE_OUTPUT_BRIDGE_PROCESSOR_NAME))
+
+    const configuredCalls: unknown[] = []
+    const invoke = async (cmd: string, args?: unknown) => {
+      if (cmd === 'native_audio_configure_playback_output') {
+        configuredCalls.push(args)
+        return {
+          active: true,
+          outputDeviceId: 'wasapi:Speakers (Realtek)',
+          outputLabel: '[WASAPI] Speakers (Realtek)',
+          driverType: 'wasapi',
+          isAsio: false,
+          sampleRate: 48000,
+          channels: 2,
+          playbackSampleRate: 48000,
+          resamplingActive: false,
+          fellBackToDefault: false,
+        }
+      }
+      return {}
+    }
+
+    const minimalProject: Project = {
+      id: 'proj-test-out',
+      title: 'Test',
+      bpm: 120,
+      timeSignature: { numerator: 4, denominator: 4 },
+      loop: { enabled: false, startTick: 0, endTick: 1920 },
+      tracks: [],
+      isSeedDemo: false,
+      forkedFromId: null,
+      forkedFromTitle: null,
+      forkedAt: null,
+      createdAt: 0,
+      updatedAt: 0,
+    }
+    const noopAssetStore: AssetStorePort = {
+      getPeaks: async () => ({ status: 'missing', peaks: null }),
+      getAudioBuffer: async () => null,
+      releaseInactiveBuffers: () => {},
+    }
+
+    await withMockCapacitor(undefined, async () => {
+      await withMockTauri({ core: { invoke } }, async () => {
+        const { audioEngine } = createWebAudioEngine({
+          initialProject: minimalProject,
+          assetStore: noopAssetStore,
+        })
+        try {
+          assert.equal(audioEngine.supportsOutputDeviceSelection(), true)
+          const ok = await audioEngine.setOutputDeviceId('wasapi:Speakers (Realtek)')
+          assert.equal(ok, true)
+          assert.equal(configuredCalls.length, 1)
+          assert.deepEqual(configuredCalls[0], {
+            outputDeviceId: 'wasapi:Speakers (Realtek)',
+            playbackSampleRate: 48000,
+            enabled: true,
+          })
+        } finally {
+          audioEngine.dispose()
+        }
+      })
+    })
   })
 })

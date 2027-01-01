@@ -24,6 +24,39 @@ export interface NativeAudioInputDevice {
   readonly unavailableReason?: string
 }
 
+export interface NativeAudioOutputDevice {
+  readonly deviceId: string
+  readonly label: string
+  readonly driverType?: NativeDriverType
+  readonly isAsio: boolean
+  readonly isDefault: boolean
+  readonly available: boolean
+  readonly sampleRate: number | null
+  readonly channels: number
+  readonly unavailableReason?: string
+}
+
+export interface ConfigureNativePlaybackOutputOptions {
+  readonly outputDeviceId?: string
+  readonly playbackSampleRate?: number
+  readonly preferredBufferSize?: number
+  readonly enabled?: boolean
+}
+
+export interface NativePlaybackOutputInfo {
+  readonly active: boolean
+  readonly outputDeviceId: string
+  readonly outputLabel: string
+  readonly driverType?: NativeDriverType
+  readonly isAsio: boolean
+  readonly sampleRate: number | null
+  readonly channels: number
+  readonly playbackSampleRate: number | null
+  readonly resamplingActive: boolean
+  readonly fellBackToDefault: boolean
+  readonly outputWarning?: string
+}
+
 export type NativeMonitorScope = 'track' | 'test'
 
 export interface StartNativeMonitorOptions {
@@ -101,7 +134,7 @@ interface NativeAudioInputPluginBridge {
 
 type TauriInvokeFn = (
   cmd: string,
-  args?: Record<string, unknown>,
+  args?: Record<string, unknown> | ArrayBuffer | Uint8Array,
 ) => Promise<Record<string, unknown>>
 
 interface CapacitorGlobalLike {
@@ -416,4 +449,104 @@ export async function diagnoseNativeAudio(): Promise<Record<string, unknown>> {
     return invoke('native_audio_diagnose')
   }
   throw new Error('NativeAudioInput backend unavailable')
+}
+
+export async function listNativeAudioOutputs(): Promise<readonly NativeAudioOutputDevice[]> {
+  const invoke = getTauriInvoke()
+  if (!invoke) {
+    throw new Error('NativeAudioInput output backend unavailable')
+  }
+  const response = await invoke('native_audio_list_outputs')
+  const rawList = Array.isArray(response?.outputs)
+    ? (response.outputs as readonly Record<string, unknown>[])
+    : []
+  const list: NativeAudioOutputDevice[] = []
+  const seen = new Set<string>()
+  let unnamedIdx = 1
+
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') {
+      continue
+    }
+    const rawId = typeof item.deviceId === 'string' ? item.deviceId.trim() : ''
+    if (!rawId || seen.has(rawId)) {
+      continue
+    }
+    seen.add(rawId)
+    const rawLabel = typeof item.label === 'string' ? item.label.trim() : ''
+    const driverType = parseDriverType(item.driverType)
+    const available = item.available !== false
+    const channels = available ? parsePositiveInt(item.channels, 2) : 0
+    const unavailableReason =
+      typeof item.unavailableReason === 'string' && item.unavailableReason.trim().length > 0
+        ? item.unavailableReason.trim()
+        : undefined
+    list.push({
+      deviceId: rawId,
+      label: rawLabel || `出力デバイス ${unnamedIdx++}`,
+      ...(driverType !== undefined ? { driverType } : {}),
+      isAsio: item.isAsio === true || driverType === 'asio',
+      isDefault: item.isDefault === true,
+      available,
+      sampleRate: parseOptionalSampleRate(item.sampleRate),
+      channels,
+      ...(unavailableReason !== undefined ? { unavailableReason } : {}),
+    })
+  }
+  return list
+}
+
+export async function configureNativePlaybackOutput(
+  options: ConfigureNativePlaybackOutputOptions,
+): Promise<NativePlaybackOutputInfo> {
+  const invoke = getTauriInvoke()
+  if (!invoke) {
+    throw new Error('NativeAudioInput output backend unavailable')
+  }
+  const payload: Record<string, unknown> = {}
+  if (options.outputDeviceId !== undefined) {
+    payload.outputDeviceId = options.outputDeviceId.trim()
+  }
+  if (options.playbackSampleRate !== undefined && Number.isFinite(options.playbackSampleRate)) {
+    payload.playbackSampleRate = Math.round(options.playbackSampleRate)
+  }
+  if (options.preferredBufferSize !== undefined && Number.isFinite(options.preferredBufferSize)) {
+    payload.preferredBufferSize = Math.round(options.preferredBufferSize)
+  }
+  if (options.enabled !== undefined) {
+    payload.enabled = options.enabled
+  }
+  const res = await invoke('native_audio_configure_playback_output', payload)
+  const driverType = parseDriverType(res?.driverType)
+  const outputWarning =
+    typeof res?.outputWarning === 'string' && res.outputWarning.trim().length > 0
+      ? res.outputWarning.trim()
+      : undefined
+  return {
+    active: res?.active === true,
+    outputDeviceId: typeof res?.outputDeviceId === 'string' ? res.outputDeviceId : '',
+    outputLabel: typeof res?.outputLabel === 'string' ? res.outputLabel : '',
+    ...(driverType !== undefined ? { driverType } : {}),
+    isAsio: res?.isAsio === true || driverType === 'asio',
+    sampleRate: parseOptionalSampleRate(res?.sampleRate),
+    channels: parsePositiveInt(res?.channels, 2),
+    playbackSampleRate: parseOptionalSampleRate(res?.playbackSampleRate),
+    resamplingActive: res?.resamplingActive === true,
+    fellBackToDefault: res?.fellBackToDefault === true,
+    ...(outputWarning !== undefined ? { outputWarning } : {}),
+  }
+}
+
+export async function pushNativePlaybackPcm(bytes: Uint8Array | ArrayBuffer): Promise<void> {
+  const invoke = getTauriInvoke()
+  if (!invoke) {
+    throw new Error('NativeAudioInput output backend unavailable')
+  }
+  const payload =
+    bytes instanceof ArrayBuffer
+      ? bytes
+      : bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+        ? bytes
+        : bytes.slice()
+  await invoke('native_audio_push_playback_pcm', payload)
 }

@@ -37,6 +37,8 @@ import {
   createZeroLatencySoftClipCurve,
   type MonoInputMixerHandle,
 } from './monoInputMixer.ts'
+import { configureNativePlaybackOutput, getNativeAudioBackend } from './nativeAudioInput.ts'
+import type { NativeOutputBridgeHandle } from './nativeOutputBridge.ts'
 import { createNamAudioNode, type NamNodeHandle } from './namRuntime.ts'
 import {
   clampBpm,
@@ -223,6 +225,11 @@ export function createWebAudioEngine({
   let normalLimiterPathGain: GainNode | null = null
   let lowLatencyPathGain: GainNode | null = null
   let softClipLimiter: WaveShaperNode | null = null
+  let masterOutputBus: GainNode | null = null
+  let destinationGain: GainNode | null = null
+  let nativeOutputBridge: NativeOutputBridgeHandle | null = null
+  let nativeBridgeReadyPromise: Promise<void> | null = null
+  let lastOutputWarning: string | null = null
   let masterChain: MasterChainNodes | null = null
   let lastMasteringRef: ProjectMasteringSettings | undefined = undefined
   let lastMasteringBypassed = false
@@ -1335,6 +1342,15 @@ export function createWebAudioEngine({
       nextSoftClip.curve = createZeroLatencySoftClipCurve()
       nextSoftClip.oversample = 'none'
 
+      const nextMasterOutputBus = created.createGain()
+      nextMasterOutputBus.gain.setValueAtTime(1, created.currentTime)
+
+      const isWindowsNative = getNativeAudioBackend() === 'windows'
+      const nextDestinationGain = created.createGain()
+      // Mute WebView2 direct output when routing via Windows native ASIO/WASAPI bridge;
+      // keep ctx.destination connected so Chromium's AudioContext clock keeps advancing.
+      nextDestinationGain.gain.setValueAtTime(isWindowsNative ? 0 : 1, created.currentTime)
+
       const nextAudition = created.createGain()
       nextAudition.gain.value = 0.85
 
@@ -1343,10 +1359,12 @@ export function createWebAudioEngine({
       nextMasterDry.connect(nextMasterPreLimiter)
       nextMasterPreLimiter.connect(nextNormalPath)
       nextNormalPath.connect(nextLimiter)
-      nextLimiter.connect(created.destination)
+      nextLimiter.connect(nextMasterOutputBus)
       nextMasterPreLimiter.connect(nextLowLatencyPath)
       nextLowLatencyPath.connect(nextSoftClip)
-      nextSoftClip.connect(created.destination)
+      nextSoftClip.connect(nextMasterOutputBus)
+      nextMasterOutputBus.connect(nextDestinationGain)
+      nextDestinationGain.connect(created.destination)
 
       ctx = created
       masterGain = nextMaster
@@ -1356,6 +1374,8 @@ export function createWebAudioEngine({
       normalLimiterPathGain = nextNormalPath
       lowLatencyPathGain = nextLowLatencyPath
       softClipLimiter = nextSoftClip
+      masterOutputBus = nextMasterOutputBus
+      destinationGain = nextDestinationGain
       masterChain = null
       lastMasteringRef = undefined
       lastMasteringBypassed = false
@@ -1391,7 +1411,34 @@ export function createWebAudioEngine({
       }
       applyTrackBusParams(created, project)
       syncMasterChain(created, project.mastering)
-      if (
+      if (isWindowsNative) {
+        nativeBridgeReadyPromise = import('./nativeOutputBridge.ts')
+          .then(({ createNativeOutputBridge }) =>
+            createNativeOutputBridge(created, nextMasterOutputBus, {
+              outputDeviceId,
+            }),
+          )
+          .then((handle) => {
+            if (createdGen !== lifecycleGen || ctx !== created) {
+              handle.dispose()
+              return
+            }
+            nativeOutputBridge = handle
+            lastOutputWarning = handle.getLastOutputInfo()?.outputWarning ?? null
+            if (destinationGain) {
+              destinationGain.gain.setValueAtTime(0, created.currentTime)
+            }
+          })
+          .catch((err) => {
+            console.warn('[audio]', {
+              event: 'native-output-bridge-fallback',
+              error: String(err),
+            })
+            if (createdGen === lifecycleGen && ctx === created && destinationGain) {
+              destinationGain.gain.setValueAtTime(1, created.currentTime)
+            }
+          })
+      } else if (
         outputDeviceId &&
         typeof (created as Partial<AudioContextWithSinkId>).setSinkId === 'function'
       ) {
@@ -1866,6 +1913,11 @@ export function createWebAudioEngine({
   }
 
   function teardownAudioContextGraph(): void {
+    if (nativeOutputBridge) {
+      nativeOutputBridge.dispose()
+      nativeOutputBridge = null
+    }
+    nativeBridgeReadyPromise = null
     disconnectMonitorNode()
     liveVoicePool.stopAll(CANCEL_FADE_SEC)
     liveRoutedTrackIds.clear()
@@ -1897,6 +1949,8 @@ export function createWebAudioEngine({
         normalLimiterPathGain?.disconnect()
         lowLatencyPathGain?.disconnect()
         softClipLimiter?.disconnect()
+        masterOutputBus?.disconnect()
+        destinationGain?.disconnect()
         limiter?.disconnect()
         auditionGain?.disconnect()
       } catch {
@@ -1915,6 +1969,8 @@ export function createWebAudioEngine({
       normalLimiterPathGain = null
       lowLatencyPathGain = null
       softClipLimiter = null
+      masterOutputBus = null
+      destinationGain = null
       masterChain = null
       lastMasteringRef = undefined
       lastMasteringBypassed = false
@@ -2479,6 +2535,26 @@ export function createWebAudioEngine({
 
     async setOutputDeviceId(deviceId: string): Promise<boolean> {
       const normalized = typeof deviceId === 'string' ? deviceId.trim().slice(0, 256) : ''
+      if (getNativeAudioBackend() === 'windows') {
+        try {
+          const info = nativeOutputBridge
+            ? await nativeOutputBridge.setOutputDeviceId(normalized)
+            : await configureNativePlaybackOutput({
+                outputDeviceId: normalized,
+                playbackSampleRate: Math.round(ctx?.sampleRate || 48000),
+                enabled: true,
+              })
+          outputDeviceId = normalized
+          lastOutputWarning = info.outputWarning ?? null
+          return true
+        } catch (error) {
+          console.warn('[audio]', {
+            event: 'native-set-output-device-failed',
+            error: String(error),
+          })
+          return false
+        }
+      }
       if (!isAudioContextSetSinkIdSupported()) {
         return false
       }
@@ -2497,7 +2573,46 @@ export function createWebAudioEngine({
     },
 
     supportsOutputDeviceSelection(): boolean {
-      return isAudioContextSetSinkIdSupported()
+      return getNativeAudioBackend() === 'windows' || isAudioContextSetSinkIdSupported()
+    },
+
+    getLastOutputWarning(): string | null {
+      return lastOutputWarning
+    },
+
+    playOutputTestTone(): void {
+      const audioCtx = ensureAudioContext()
+      if (!audioCtx || !masterGain) {
+        return
+      }
+      const targetMaster = masterGain
+      const toneGen = lifecycleGen
+      const scheduleTone = () => {
+        if (toneGen !== lifecycleGen || ctx !== audioCtx) {
+          return
+        }
+        const now = audioCtx.currentTime
+        const osc = audioCtx.createOscillator()
+        const gain = audioCtx.createGain()
+        osc.type = 'sine'
+        osc.frequency.setValueAtTime(440, now)
+        gain.gain.setValueAtTime(0.0001, now)
+        gain.gain.linearRampToValueAtTime(0.25, now + 0.015)
+        gain.gain.setValueAtTime(0.25, now + 0.45)
+        gain.gain.linearRampToValueAtTime(0.0001, now + 0.5)
+        osc.connect(gain)
+        gain.connect(targetMaster)
+        osc.start(now)
+        osc.stop(now + 0.52)
+      }
+      const pendingBridge = nativeBridgeReadyPromise
+      void resumeAudioContextSync().then(() => {
+        if (pendingBridge) {
+          void pendingBridge.finally(scheduleTone)
+        } else {
+          scheduleTone()
+        }
+      })
     },
 
     resumeAudio(): Promise<AudioEngineStatus> {

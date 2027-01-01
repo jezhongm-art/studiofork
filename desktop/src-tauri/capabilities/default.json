@@ -15,6 +15,9 @@
   "permissions": [
     "core:default",
     "allow-native-audio-list-inputs",
+    "allow-native-audio-list-outputs",
+    "allow-native-audio-configure-playback-output",
+    "allow-native-audio-push-playback-pcm",
     "allow-native-audio-start-monitor",
     "allow-native-audio-stop-monitor",
     "allow-native-audio-get-input-levels",

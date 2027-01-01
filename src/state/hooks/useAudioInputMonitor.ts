@@ -12,6 +12,8 @@ import {
 import { formatMicErrorNotice, MicRecorderError } from '../../audio/micRecorder.ts'
 import { acquireAudioInputStream, configureIosAudioSession } from '../../audio/monoInputMixer.ts'
 import {
+  configureNativePlaybackOutput,
+  getNativeAudioBackend,
   isNativeAudioAvailable,
   startNativeMonitor,
   stopNativeMonitor,
@@ -85,6 +87,7 @@ export function useAudioInputMonitor({
   const [outputDeviceId, setOutputDeviceIdState] = useState<string>(
     initialCalibration.outputDeviceId,
   )
+  const [outputDeviceWarning, setOutputDeviceWarning] = useState<string | null>(null)
   const [metronomeVolume, setMetronomeVolumeState] = useState<number>(
     initialCalibration.metronomeVolume,
   )
@@ -186,21 +189,29 @@ export function useAudioInputMonitor({
     [audioEngine],
   )
 
-  const setPreferredBufferSize = useCallback((size: NativeBufferSize) => {
-    const saved = saveAudioCalibration({ preferredBufferSize: size })
-    preferredBufferSizeRef.current = saved.preferredBufferSize
-    setPreferredBufferSizeState(saved.preferredBufferSize)
-    if (isNativeAudioAvailable() && nativeMonitorActiveRef.current) {
-      void startNativeMonitor({
-        inputDeviceId: inputDeviceIdRef.current,
-        channelMode: inputChannelModeRef.current,
-        outputEnabled: true,
-        scope: 'track',
-        inputGainDb: inputGainDbRef.current,
-        preferredBufferSize: saved.preferredBufferSize,
-      }).catch(() => {})
-    }
-  }, [])
+  const setPreferredBufferSize = useCallback(
+    (size: NativeBufferSize) => {
+      const saved = saveAudioCalibration({ preferredBufferSize: size })
+      preferredBufferSizeRef.current = saved.preferredBufferSize
+      setPreferredBufferSizeState(saved.preferredBufferSize)
+      if (isNativeAudioAvailable() && nativeMonitorActiveRef.current) {
+        void startNativeMonitor({
+          inputDeviceId: inputDeviceIdRef.current,
+          channelMode: inputChannelModeRef.current,
+          outputEnabled: true,
+          scope: 'track',
+          inputGainDb: inputGainDbRef.current,
+          preferredBufferSize: saved.preferredBufferSize,
+        }).catch(() => {})
+      } else if (getNativeAudioBackend() === 'windows' && audioEngine.getAudioContext()) {
+        void configureNativePlaybackOutput({
+          preferredBufferSize: saved.preferredBufferSize,
+          enabled: true,
+        }).catch(() => {})
+      }
+    },
+    [audioEngine],
+  )
 
   const setLowLatencyMonitorMode = useCallback(
     (enabled: boolean) => {
@@ -231,10 +242,16 @@ export function useAudioInputMonitor({
       const saved = saveAudioCalibration({ outputDeviceId: deviceId })
       outputDeviceIdRef.current = saved.outputDeviceId
       setOutputDeviceIdState(saved.outputDeviceId)
+      setOutputDeviceWarning(audioEngine.getLastOutputWarning?.() ?? null)
       return true
     },
     [audioEngine],
   )
+
+  const playOutputTestTone = useCallback(() => {
+    void audioEngine.resumeAudio()
+    audioEngine.playOutputTestTone?.()
+  }, [audioEngine])
 
   const getEstimatedRoundTripLatencyMs = useCallback(
     () => audioEngine.getEstimatedRoundTripLatencyMs(),
@@ -811,6 +828,7 @@ export function useAudioInputMonitor({
     preferredBufferSizeRef,
     setPreferredBufferSize,
     outputDeviceId,
+    outputDeviceWarning,
     setOutputDeviceId,
     supportsOutputDeviceSelection,
     metronomeVolume,
@@ -820,6 +838,7 @@ export function useAudioInputMonitor({
     getEstimatedRoundTripLatencyMs,
     getAudioLatencyBreakdown,
     playCalibrationClick,
+    playOutputTestTone,
     toggleTrackMonitor,
     syncOrReleaseMonitorStream,
     resetMonitorOnProjectChange,

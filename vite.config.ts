@@ -87,12 +87,13 @@ export default defineConfig({
           'assets/BandInvitePage*',
           'assets/GitWorkflowTab-*',
           'assets/BandReposSection-*',
+          'assets/nativeOutputBridge-*',
         ],
         runtimeCaching: [
           {
             urlPattern: ({ url }) =>
               url.pathname.startsWith('/worklets/nam/') ||
-              /^\/assets\/(lamejs|ExportShareModal|LatencyCalibrationModal|NewTrackModal|StorageManagerModal|AiToolsPanel|InvitePage|BandInvitePage|GitWorkflowTab|BandReposSection)-.*\.(js|css)$/.test(
+              /^\/assets\/(lamejs|ExportShareModal|LatencyCalibrationModal|NewTrackModal|StorageManagerModal|AiToolsPanel|InvitePage|BandInvitePage|GitWorkflowTab|BandReposSection|nativeOutputBridge)-.*\.(js|css)$/.test(
                 url.pathname,
               ),
             handler: 'CacheFirst',

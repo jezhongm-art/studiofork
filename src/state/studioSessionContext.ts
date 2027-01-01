@@ -64,6 +64,7 @@ export interface StudioSessionContextValue {
   readonly preferredBufferSize: NativeBufferSize
   readonly setPreferredBufferSize: (size: NativeBufferSize) => void
   readonly outputDeviceId: string
+  readonly outputDeviceWarning: string | null
   readonly setOutputDeviceId: (deviceId: string) => Promise<boolean>
   readonly supportsOutputDeviceSelection: boolean
   readonly metronomeVolume: number
@@ -81,6 +82,7 @@ export interface StudioSessionContextValue {
   readonly getEstimatedRoundTripLatencyMs: () => number
   readonly getAudioLatencyBreakdown: () => AudioLatencyBreakdown
   readonly playCalibrationClick: (isAccent: boolean) => void
+  readonly playOutputTestTone: () => void
   readonly toggleTrackMonitor: (trackId: string) => void
   readonly getLiveSharedMonitorStream: () => MediaStream | null
   readonly resumeAudio: () => Promise<void>

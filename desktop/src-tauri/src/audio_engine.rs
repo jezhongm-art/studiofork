@@ -9,13 +9,16 @@ use serde::Serialize;
 use std::cell::UnsafeCell;
 use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const MONITOR_RING_CAPACITY: usize = 4096;
 pub const MONITOR_MAX_LAG_FRAMES: usize = 256;
+pub const PLAYBACK_RING_CAPACITY: usize = 16384;
+pub const PLAYBACK_MAX_LAG_FRAMES: usize = 2048;
+pub const DEFAULT_PLAYBACK_SAMPLE_RATE: u32 = 48000;
 pub const RECORD_RING_CAPACITY: usize = 65536;
 pub const MAX_METER_CHANNELS: usize = 8;
 pub const MAX_RECORDING_DURATION_SEC: usize = 600;
@@ -139,6 +142,11 @@ pub fn apply_input_gain_and_soft_clip(sample: f32, gain_linear: f32) -> f32 {
     } else {
         shaped
     }
+}
+
+#[inline]
+pub fn soft_clip_f32(sample: f32) -> f32 {
+    apply_input_gain_and_soft_clip(sample, 1.0)
 }
 
 #[inline]
@@ -449,6 +457,7 @@ impl SpscRingBuffer {
         to_read
     }
 
+    #[cfg(test)]
     #[inline]
     pub fn pull_interleaved<T, F>(&self, output: &mut [T], channels: usize, mut convert: F)
     where
@@ -490,10 +499,131 @@ impl SpscRingBuffer {
         self.read_idx
             .store(r.wrapping_add(to_read), Ordering::Release);
     }
+
+    #[cfg(test)]
+    #[inline]
+    pub fn available_samples(&self) -> usize {
+        let r = self.read_idx.load(Ordering::Acquire);
+        let w = self.write_idx.load(Ordering::Acquire);
+        w.wrapping_sub(r)
+    }
+
+    /// Push interleaved stereo `[L, R, ...]` f32 frames. Returns `(written_frames, dropped_frames)`.
+    #[cfg(test)]
+    #[inline]
+    pub fn push_stereo_f32_slice(&self, interleaved_lr: &[f32]) -> (usize, usize) {
+        let total_frames = interleaved_lr.len() / 2;
+        if total_frames == 0 {
+            return (0, 0);
+        }
+        let w = self.write_idx.load(Ordering::Relaxed);
+        let r = self.read_idx.load(Ordering::Acquire);
+        let used = w.wrapping_sub(r);
+        let free_frames = self.capacity.saturating_sub(used) / 2;
+        let to_write = total_frames.min(free_frames);
+        let dropped = total_frames - to_write;
+
+        if to_write > 0 {
+            // SAFETY: Producer owns slots `[w, w + to_write * 2)` until `write_idx` is published.
+            unsafe {
+                let slice = &mut *self.buf.get();
+                for frame_idx in 0..to_write {
+                    let src = frame_idx * 2;
+                    let raw_l = interleaved_lr[src];
+                    let raw_r = interleaved_lr[src + 1];
+                    let l = if raw_l.is_finite() { raw_l } else { 0.0 };
+                    let r_val = if raw_r.is_finite() { raw_r } else { 0.0 };
+                    let dst = w.wrapping_add(src);
+                    slice[dst & self.mask] = l;
+                    slice[dst.wrapping_add(1) & self.mask] = r_val;
+                }
+            }
+            self.write_idx
+                .store(w.wrapping_add(to_write * 2), Ordering::Release);
+        }
+
+        (to_write, dropped)
+    }
+
+    /// Push little-endian interleaved stereo f32 PCM bytes directly without allocation.
+    /// Trailing partial-frame bytes (< 8 bytes) are ignored; NaN/Inf are sanitized to 0.0.
+    /// Returns `(written_frames, dropped_frames)`.
+    #[inline]
+    pub fn push_stereo_le_bytes(&self, bytes: &[u8]) -> (usize, usize) {
+        let total_frames = bytes.len() / 8;
+        if total_frames == 0 {
+            return (0, 0);
+        }
+        let w = self.write_idx.load(Ordering::Relaxed);
+        let r = self.read_idx.load(Ordering::Acquire);
+        let used = w.wrapping_sub(r);
+        let free_frames = self.capacity.saturating_sub(used) / 2;
+        let to_write = total_frames.min(free_frames);
+        let dropped = total_frames - to_write;
+
+        if to_write > 0 {
+            // SAFETY: Producer owns slots `[w, w + to_write * 2)` until `write_idx` is published.
+            unsafe {
+                let slice = &mut *self.buf.get();
+                for (frame_idx, chunk) in bytes.chunks_exact(8).take(to_write).enumerate() {
+                    let raw_l = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                    let raw_r = f32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+                    let l = if raw_l.is_finite() { raw_l } else { 0.0 };
+                    let r_val = if raw_r.is_finite() { raw_r } else { 0.0 };
+                    let dst = w.wrapping_add(frame_idx * 2);
+                    slice[dst & self.mask] = l;
+                    slice[dst.wrapping_add(1) & self.mask] = r_val;
+                }
+            }
+            self.write_idx
+                .store(w.wrapping_add(to_write * 2), Ordering::Release);
+        }
+
+        (to_write, dropped)
+    }
+
+    /// Trim excess buffered stereo frames down to `max_lag_frames` (in samples, rounded to even).
+    /// Returns number of dropped stereo frames.
+    #[inline]
+    pub fn trim_stereo_to_max_lag(&self) -> usize {
+        if let Some(max_lag_samples) = self.max_lag_frames {
+            let even_max = max_lag_samples & !1;
+            let r = self.read_idx.load(Ordering::Relaxed);
+            let w = self.write_idx.load(Ordering::Acquire);
+            let avail = w.wrapping_sub(r);
+            if avail > even_max {
+                let drop_samples = (avail - even_max) & !1;
+                if drop_samples > 0 {
+                    self.read_idx
+                        .store(r.wrapping_add(drop_samples), Ordering::Release);
+                    return drop_samples / 2;
+                }
+            }
+        }
+        0
+    }
+
+    #[inline]
+    pub fn pop_stereo_frame(&self) -> Option<(f32, f32)> {
+        let r = self.read_idx.load(Ordering::Relaxed);
+        let w = self.write_idx.load(Ordering::Acquire);
+        if w.wrapping_sub(r) < 2 {
+            return None;
+        }
+        // SAFETY: Consumer owns slots `r` and `r + 1` synchronized by Acquire load of `write_idx`.
+        let (l, r_val) = unsafe {
+            let slice = &*self.buf.get();
+            (slice[r & self.mask], slice[r.wrapping_add(1) & self.mask])
+        };
+        self.read_idx.store(r.wrapping_add(2), Ordering::Release);
+        Some((l, r_val))
+    }
 }
 
 /// Zero-allocation, lock-free linear interpolation resampler for mismatched input/output sample rates.
 pub struct MonitorResampler {
+    input_sample_rate: u32,
+    output_sample_rate: u32,
     ratio: f64,
     phase: f64,
     prev_sample: f32,
@@ -503,14 +633,25 @@ pub struct MonitorResampler {
 
 impl MonitorResampler {
     pub fn new(input_sample_rate: u32, output_sample_rate: u32) -> Self {
-        let in_sr = input_sample_rate.max(1) as f64;
-        let out_sr = output_sample_rate.max(1) as f64;
+        let in_sr = input_sample_rate.max(1);
+        let out_sr = output_sample_rate.max(1);
         Self {
-            ratio: in_sr / out_sr,
+            input_sample_rate: in_sr,
+            output_sample_rate: out_sr,
+            ratio: in_sr as f64 / out_sr as f64,
             phase: 0.0,
             prev_sample: 0.0,
             curr_sample: 0.0,
             primed: false,
+        }
+    }
+
+    #[inline]
+    pub fn set_input_sample_rate(&mut self, input_sample_rate: u32) {
+        let in_sr = input_sample_rate.max(1);
+        if in_sr != self.input_sample_rate {
+            self.input_sample_rate = in_sr;
+            self.ratio = in_sr as f64 / self.output_sample_rate as f64;
         }
     }
 
@@ -527,6 +668,45 @@ impl MonitorResampler {
         self.primed = false;
     }
 
+    #[inline]
+    pub fn next_sample(&mut self, ring: &SpscRingBuffer) -> f32 {
+        if self.is_passthrough() {
+            return ring.pop_one().unwrap_or(0.0);
+        }
+
+        if !self.primed {
+            if let Some(first) = ring.pop_one() {
+                self.prev_sample = first;
+                self.curr_sample = ring.pop_one().unwrap_or(first);
+                self.phase = 0.0;
+                self.primed = true;
+            } else {
+                return 0.0;
+            }
+        }
+
+        while self.phase >= 1.0 {
+            self.phase -= 1.0;
+            self.prev_sample = self.curr_sample;
+            match ring.pop_one() {
+                Some(next) => {
+                    self.curr_sample = next;
+                }
+                None => {
+                    self.curr_sample *= 0.85;
+                    self.phase = 0.0;
+                    break;
+                }
+            }
+        }
+
+        let frac = self.phase as f32;
+        let interp = self.prev_sample + (self.curr_sample - self.prev_sample) * frac;
+        self.phase += self.ratio;
+        interp
+    }
+
+    #[cfg(test)]
     #[inline]
     pub fn pull_interleaved<T, F>(
         &mut self,
@@ -589,6 +769,221 @@ impl MonitorResampler {
     }
 }
 
+/// Zero-allocation, lock-free linear interpolation stereo resampler for WebView2 DAW playback bridge.
+pub struct StereoPlaybackResampler {
+    input_sample_rate: u32,
+    output_sample_rate: u32,
+    ratio: f64,
+    phase: f64,
+    prev_l: f32,
+    prev_r: f32,
+    curr_l: f32,
+    curr_r: f32,
+    primed: bool,
+}
+
+impl StereoPlaybackResampler {
+    pub fn new(input_sample_rate: u32, output_sample_rate: u32) -> Self {
+        let in_sr = input_sample_rate.max(1);
+        let out_sr = output_sample_rate.max(1);
+        Self {
+            input_sample_rate: in_sr,
+            output_sample_rate: out_sr,
+            ratio: in_sr as f64 / out_sr as f64,
+            phase: 0.0,
+            prev_l: 0.0,
+            prev_r: 0.0,
+            curr_l: 0.0,
+            curr_r: 0.0,
+            primed: false,
+        }
+    }
+
+    #[inline]
+    pub fn set_input_sample_rate(&mut self, input_sample_rate: u32) {
+        let in_sr = input_sample_rate.max(1);
+        if in_sr != self.input_sample_rate {
+            self.input_sample_rate = in_sr;
+            self.ratio = in_sr as f64 / self.output_sample_rate as f64;
+        }
+    }
+
+    #[inline]
+    pub fn is_passthrough(&self) -> bool {
+        (self.ratio - 1.0).abs() < 1e-6
+    }
+
+    #[inline]
+    pub fn reset(&mut self) {
+        self.phase = 0.0;
+        self.prev_l = 0.0;
+        self.prev_r = 0.0;
+        self.curr_l = 0.0;
+        self.curr_r = 0.0;
+        self.primed = false;
+    }
+
+    #[inline]
+    pub fn next_frame(&mut self, ring: &SpscRingBuffer, had_underrun: &mut bool) -> (f32, f32) {
+        if self.is_passthrough() {
+            match ring.pop_stereo_frame() {
+                Some((l, r)) => {
+                    self.prev_l = l;
+                    self.prev_r = r;
+                    self.curr_l = l;
+                    self.curr_r = r;
+                    self.primed = true;
+                    return (l, r);
+                }
+                None => {
+                    if self.primed {
+                        *had_underrun = true;
+                        self.curr_l *= 0.85;
+                        self.curr_r *= 0.85;
+                        if self.curr_l.abs() < 1e-5 && self.curr_r.abs() < 1e-5 {
+                            self.curr_l = 0.0;
+                            self.curr_r = 0.0;
+                            self.primed = false;
+                        }
+                        return (self.curr_l, self.curr_r);
+                    }
+                    return (0.0, 0.0);
+                }
+            }
+        }
+
+        if !self.primed {
+            if let Some((l0, r0)) = ring.pop_stereo_frame() {
+                self.prev_l = l0;
+                self.prev_r = r0;
+                let (l1, r1) = ring.pop_stereo_frame().unwrap_or((l0, r0));
+                self.curr_l = l1;
+                self.curr_r = r1;
+                self.phase = 0.0;
+                self.primed = true;
+            } else {
+                return (0.0, 0.0);
+            }
+        }
+
+        while self.phase >= 1.0 {
+            self.phase -= 1.0;
+            self.prev_l = self.curr_l;
+            self.prev_r = self.curr_r;
+            match ring.pop_stereo_frame() {
+                Some((nl, nr)) => {
+                    self.curr_l = nl;
+                    self.curr_r = nr;
+                }
+                None => {
+                    *had_underrun = true;
+                    self.curr_l *= 0.85;
+                    self.curr_r *= 0.85;
+                    self.phase = 0.0;
+                    if self.curr_l.abs() < 1e-5
+                        && self.curr_r.abs() < 1e-5
+                        && self.prev_l.abs() < 1e-5
+                        && self.prev_r.abs() < 1e-5
+                    {
+                        self.prev_l = 0.0;
+                        self.prev_r = 0.0;
+                        self.curr_l = 0.0;
+                        self.curr_r = 0.0;
+                        self.primed = false;
+                    }
+                    break;
+                }
+            }
+        }
+
+        let frac = self.phase as f32;
+        let out_l = self.prev_l + (self.curr_l - self.prev_l) * frac;
+        let out_r = self.prev_r + (self.curr_r - self.prev_r) * frac;
+        self.phase += self.ratio;
+        (out_l, out_r)
+    }
+}
+
+/// Unified lock-free, allocation-free stereo DAW playback + mono mic monitor mixer.
+/// Channels 3+ are zero-filled; output passes through `soft_clip_f32` before format conversion.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub fn mix_output_interleaved<T, F>(
+    output: &mut [T],
+    channels: usize,
+    playback_active: bool,
+    monitor_active: bool,
+    playback_ring: &SpscRingBuffer,
+    monitor_ring: &SpscRingBuffer,
+    playback_resampler: &mut StereoPlaybackResampler,
+    monitor_resampler: &mut MonitorResampler,
+    silence: T,
+    mut convert: F,
+) -> (bool, usize)
+where
+    F: FnMut(f32) -> T,
+    T: Copy,
+{
+    if !playback_active && !monitor_active {
+        playback_resampler.reset();
+        monitor_resampler.reset();
+        output.fill(silence);
+        return (false, 0);
+    }
+
+    if !playback_active {
+        playback_resampler.reset();
+    }
+    if !monitor_active {
+        monitor_resampler.reset();
+    }
+
+    let overrun_frames = if playback_active {
+        playback_ring.trim_stereo_to_max_lag()
+    } else {
+        0
+    };
+    if monitor_active {
+        monitor_ring.trim_to_max_lag();
+    }
+
+    let ch = channels.max(1);
+    let frames = output.len() / ch;
+    let mut had_underrun = false;
+
+    for i in 0..frames {
+        let (pb_l, pb_r) = if playback_active {
+            playback_resampler.next_frame(playback_ring, &mut had_underrun)
+        } else {
+            (0.0, 0.0)
+        };
+        let mon = if monitor_active {
+            monitor_resampler.next_sample(monitor_ring)
+        } else {
+            0.0
+        };
+
+        let base = i * ch;
+        if ch == 1 {
+            let mixed = (pb_l + pb_r) * 0.5 + mon;
+            output[base] = convert(soft_clip_f32(mixed));
+        } else {
+            output[base] = convert(soft_clip_f32(pb_l + mon));
+            output[base + 1] = convert(soft_clip_f32(pb_r + mon));
+            for c in 2..ch {
+                output[base + c] = silence;
+            }
+        }
+    }
+
+    let tail_start = frames * ch;
+    for slot in &mut output[tail_start..] {
+        *slot = silence;
+    }
+
+    (had_underrun, overrun_frames)
+}
+
 #[inline]
 fn atomic_max_unit_f32(slot: &AtomicU32, value: f32) {
     let clamped = if value.is_finite() {
@@ -622,8 +1017,15 @@ struct ActiveStreamMeta {
     buffer_size_frames: u32,
     is_asio: bool,
     output_active: bool,
+    output_device_id: String,
+    output_label: String,
+    output_driver_type: String,
+    output_driver_name: String,
+    output_is_asio: bool,
+    output_channels: usize,
     output_sample_rate: Option<u32>,
     output_sample_format: Option<String>,
+    output_fell_back_to_default: bool,
     resampling_active: bool,
     fell_back_to_default: bool,
     output_warning: Option<String>,
@@ -643,8 +1045,15 @@ impl Default for ActiveStreamMeta {
             buffer_size_frames: DEFAULT_PREFERRED_BUFFER_SIZE,
             is_asio: false,
             output_active: false,
+            output_device_id: String::new(),
+            output_label: String::new(),
+            output_driver_type: "wasapi".to_string(),
+            output_driver_name: String::new(),
+            output_is_asio: false,
+            output_channels: 2,
             output_sample_rate: None,
             output_sample_format: None,
+            output_fell_back_to_default: false,
             resampling_active: false,
             fell_back_to_default: false,
             output_warning: None,
@@ -656,11 +1065,18 @@ struct RealtimeSharedState {
     output_enabled: AtomicBool,
     recording_active: AtomicBool,
     recording_limit_reached: AtomicBool,
+    playback_active: AtomicBool,
+    playback_sample_rate: AtomicU32,
+    playback_underruns: AtomicU64,
+    playback_overruns: AtomicU64,
+    monitor_input_sample_rate: AtomicU32,
     channel_mode: AtomicU8,
     input_gain_linear_bits: AtomicU32,
     channel_peaks: [AtomicU32; MAX_METER_CHANNELS],
     mono_peak: AtomicU32,
     monitor_ring: SpscRingBuffer,
+    playback_ring: SpscRingBuffer,
+    playback_push_lock: Mutex<()>,
     record_ring: SpscRingBuffer,
     meta: Mutex<ActiveStreamMeta>,
     error_history: Mutex<VecDeque<AudioErrorEntry>>,
@@ -672,11 +1088,21 @@ impl RealtimeSharedState {
             output_enabled: AtomicBool::new(false),
             recording_active: AtomicBool::new(false),
             recording_limit_reached: AtomicBool::new(false),
+            playback_active: AtomicBool::new(false),
+            playback_sample_rate: AtomicU32::new(DEFAULT_PLAYBACK_SAMPLE_RATE),
+            playback_underruns: AtomicU64::new(0),
+            playback_overruns: AtomicU64::new(0),
+            monitor_input_sample_rate: AtomicU32::new(DEFAULT_PLAYBACK_SAMPLE_RATE),
             channel_mode: AtomicU8::new(ChannelMode::AutoMono as u8),
             input_gain_linear_bits: AtomicU32::new(1.0f32.to_bits()),
             channel_peaks: std::array::from_fn(|_| AtomicU32::new(0)),
             mono_peak: AtomicU32::new(0),
             monitor_ring: SpscRingBuffer::new(MONITOR_RING_CAPACITY, Some(MONITOR_MAX_LAG_FRAMES)),
+            playback_ring: SpscRingBuffer::new(
+                PLAYBACK_RING_CAPACITY,
+                Some(PLAYBACK_MAX_LAG_FRAMES * 2),
+            ),
+            playback_push_lock: Mutex::new(()),
             record_ring: SpscRingBuffer::new(RECORD_RING_CAPACITY, None),
             meta: Mutex::new(ActiveStreamMeta::default()),
             error_history: Mutex::new(VecDeque::with_capacity(MAX_ERROR_HISTORY)),
@@ -791,6 +1217,45 @@ pub struct NativeAudioInputDevice {
 #[serde(rename_all = "camelCase")]
 pub struct ListInputsResponse {
     pub inputs: Vec<NativeAudioInputDevice>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeAudioOutputDevice {
+    pub device_id: String,
+    pub label: String,
+    pub driver_type: String,
+    pub is_asio: bool,
+    pub is_default: bool,
+    pub available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sample_rate: Option<u32>,
+    pub channels: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unavailable_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListOutputsResponse {
+    pub outputs: Vec<NativeAudioOutputDevice>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigurePlaybackOutputResponse {
+    pub active: bool,
+    pub output_device_id: String,
+    pub output_label: String,
+    pub driver_type: String,
+    pub is_asio: bool,
+    pub sample_rate: u32,
+    pub channels: usize,
+    pub playback_sample_rate: u32,
+    pub resampling_active: bool,
+    pub fell_back_to_default: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_warning: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -925,13 +1390,37 @@ pub struct ActiveStreamDiagnostics {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PlaybackBridgeDiagnostics {
+    pub active: bool,
+    pub sample_rate: u32,
+    pub output_device_id: String,
+    pub output_label: String,
+    pub output_sample_rate: Option<u32>,
+    pub output_channels: usize,
+    pub underruns: u64,
+    pub overruns: u64,
+    pub resampling_active: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_warning: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AudioDiagnosticsResponse {
     pub generated_at_ms: u64,
     pub asio_compiled: bool,
     pub com_note: String,
     pub active_stream: ActiveStreamDiagnostics,
+    pub playback_bridge: PlaybackBridgeDiagnostics,
     pub devices: Vec<DiagnosedAudioDevice>,
     pub recent_errors: Vec<AudioErrorEntry>,
+}
+
+pub struct ConfigurePlaybackOutputParams {
+    pub output_device_id: Option<String>,
+    pub playback_sample_rate: Option<u32>,
+    pub preferred_buffer_size: Option<u32>,
+    pub enabled: Option<bool>,
 }
 
 pub struct StartMonitorParams {
@@ -952,6 +1441,11 @@ pub struct StartRecordingParams {
 
 enum EngineCommand {
     ListInputs(mpsc::Sender<Result<ListInputsResponse, String>>),
+    ListOutputs(mpsc::Sender<Result<ListOutputsResponse, String>>),
+    ConfigurePlaybackOutput(
+        ConfigurePlaybackOutputParams,
+        mpsc::Sender<Result<ConfigurePlaybackOutputResponse, String>>,
+    ),
     StartMonitor(
         StartMonitorParams,
         mpsc::Sender<Result<MonitorInfoResponse, String>>,
@@ -1013,6 +1507,43 @@ impl AudioEngineHandle {
         reply_rx
             .recv()
             .map_err(|_| "Audio engine did not respond".to_string())?
+    }
+
+    pub fn list_outputs(&self) -> Result<ListOutputsResponse, String> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.tx
+            .send(EngineCommand::ListOutputs(reply_tx))
+            .map_err(|_| "Audio engine control thread stopped".to_string())?;
+        reply_rx
+            .recv()
+            .map_err(|_| "Audio engine did not respond".to_string())?
+    }
+
+    pub fn configure_playback_output(
+        &self,
+        params: ConfigurePlaybackOutputParams,
+    ) -> Result<ConfigurePlaybackOutputResponse, String> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.tx
+            .send(EngineCommand::ConfigurePlaybackOutput(params, reply_tx))
+            .map_err(|_| "Audio engine control thread stopped".to_string())?;
+        reply_rx
+            .recv()
+            .map_err(|_| "Audio engine did not respond".to_string())?
+    }
+
+    /// Lock-free producer push for interleaved stereo little-endian f32 PCM bytes.
+    /// Bypasses the control thread completely; producer-only mutex serializes concurrent IPC calls
+    /// while the real-time audio callback reads strictly lock-free.
+    pub fn push_playback_pcm_bytes(&self, bytes: &[u8]) -> (usize, usize) {
+        let _guard = self.shared.playback_push_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let (written, dropped) = self.shared.playback_ring.push_stereo_le_bytes(bytes);
+        if dropped > 0 {
+            self.shared
+                .playback_overruns
+                .fetch_add(dropped as u64, Ordering::Relaxed);
+        }
+        (written, dropped)
     }
 
     pub fn start_monitor(&self, params: StartMonitorParams) -> Result<MonitorInfoResponse, String> {
@@ -1158,6 +1689,9 @@ struct EngineWorker {
     test_monitor_active: bool,
     track_output_enabled: bool,
     is_recording: bool,
+    playback_enabled: bool,
+    preferred_output_device_id: String,
+    playback_buffer_size: u32,
     active_request_device_id: String,
     active_buffer_size: u32,
     current_input_gain_linear: f32,
@@ -1174,6 +1708,9 @@ impl EngineWorker {
             test_monitor_active: false,
             track_output_enabled: true,
             is_recording: false,
+            playback_enabled: false,
+            preferred_output_device_id: String::new(),
+            playback_buffer_size: DEFAULT_PREFERRED_BUFFER_SIZE,
             active_request_device_id: String::new(),
             active_buffer_size: DEFAULT_PREFERRED_BUFFER_SIZE,
             current_input_gain_linear: 1.0,
@@ -1189,14 +1726,17 @@ impl EngineWorker {
     }
 
     fn active_asio_driver_name(&self) -> Option<String> {
-        if self.input_stream.is_none() {
-            return None;
+        let meta = self.shared.meta.lock().ok()?;
+        if self.input_stream.is_some() && meta.is_asio && !meta.driver_name.is_empty() {
+            return Some(meta.driver_name.clone());
         }
-        self.shared
-            .meta
-            .lock()
-            .ok()
-            .and_then(|m| if m.is_asio { Some(m.driver_name.clone()) } else { None })
+        if self.output_stream.is_some()
+            && meta.output_is_asio
+            && !meta.output_driver_name.is_empty()
+        {
+            return Some(meta.output_driver_name.clone());
+        }
+        None
     }
 
     fn handle_command(&mut self, cmd: EngineCommand) {
@@ -1210,6 +1750,33 @@ impl EngineWorker {
                     enumerate_all_inputs_internal(active_asio.as_deref(), active_meta.as_ref())
                 };
                 let _ = tx.send(Ok(res));
+            }
+            EngineCommand::ListOutputs(tx) => {
+                let active_asio = self.active_asio_driver_name();
+                let res = if active_asio.is_none() {
+                    enumerate_all_outputs()
+                } else {
+                    let active_meta = self.shared.meta.lock().ok().map(|m| m.clone());
+                    enumerate_all_outputs_internal(active_asio.as_deref(), active_meta.as_ref())
+                };
+                let _ = tx.send(Ok(res));
+            }
+            EngineCommand::ConfigurePlaybackOutput(params, tx) => {
+                let res = match catch_unwind(AssertUnwindSafe(|| {
+                    self.handle_configure_playback_output(params)
+                })) {
+                    Ok(inner) => inner,
+                    Err(_) => {
+                        self.playback_enabled = false;
+                        self.shared.playback_active.store(false, Ordering::Release);
+                        Err("Audio driver panicked while configuring playback output".to_string())
+                    }
+                };
+                if let Err(ref err) = res {
+                    self.shared
+                        .record_error("configure_playback_output", err.clone());
+                }
+                let _ = tx.send(res);
             }
             EngineCommand::StartMonitor(params, tx) => {
                 let res = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1273,6 +1840,13 @@ impl EngineWorker {
             .unwrap_or_default();
         let active_asio = self.active_asio_driver_name();
         let devices = collect_diagnostics_devices(active_asio.as_deref(), Some(&meta));
+        let playback_sr = self.shared.playback_sample_rate.load(Ordering::Relaxed);
+        let playback_active =
+            self.shared.playback_active.load(Ordering::Acquire) && self.output_stream.is_some();
+        let playback_resampling = meta
+            .output_sample_rate
+            .map(|osr| osr != playback_sr)
+            .unwrap_or(false);
         AudioDiagnosticsResponse {
             generated_at_ms: now_unix_ms(),
             asio_compiled: cfg!(feature = "asio"),
@@ -1292,14 +1866,176 @@ impl EngineWorker {
                 output_sample_rate: meta.output_sample_rate,
                 output_sample_format: meta.output_sample_format,
                 resampling_active: meta.resampling_active,
-                output_warning: meta.output_warning,
+                output_warning: meta.output_warning.clone(),
                 is_recording: self.is_recording,
                 track_monitor_active: self.track_monitor_active,
                 test_monitor_active: self.test_monitor_active,
             },
+            playback_bridge: PlaybackBridgeDiagnostics {
+                active: playback_active,
+                sample_rate: playback_sr,
+                output_device_id: meta.output_device_id,
+                output_label: meta.output_label,
+                output_sample_rate: meta.output_sample_rate,
+                output_channels: meta.output_channels,
+                underruns: self.shared.playback_underruns.load(Ordering::Relaxed),
+                overruns: self.shared.playback_overruns.load(Ordering::Relaxed),
+                resampling_active: playback_resampling,
+                output_warning: meta.output_warning,
+            },
             devices,
             recent_errors: self.shared.snapshot_errors(),
         }
+    }
+
+    fn snapshot_playback_output_info(&self) -> ConfigurePlaybackOutputResponse {
+        let meta = self
+            .shared
+            .meta
+            .lock()
+            .map(|m| m.clone())
+            .unwrap_or_default();
+        let playback_sr = self.shared.playback_sample_rate.load(Ordering::Relaxed);
+        let output_sr = meta.output_sample_rate.unwrap_or(playback_sr);
+        let active =
+            self.shared.playback_active.load(Ordering::Acquire) && self.output_stream.is_some();
+        ConfigurePlaybackOutputResponse {
+            active,
+            output_device_id: meta.output_device_id,
+            output_label: meta.output_label,
+            driver_type: meta.output_driver_type,
+            is_asio: meta.output_is_asio,
+            sample_rate: output_sr,
+            channels: meta.output_channels.max(1),
+            playback_sample_rate: playback_sr,
+            resampling_active: active && output_sr != playback_sr,
+            fell_back_to_default: meta.output_fell_back_to_default,
+            output_warning: meta.output_warning,
+        }
+    }
+
+    fn handle_configure_playback_output(
+        &mut self,
+        params: ConfigurePlaybackOutputParams,
+    ) -> Result<ConfigurePlaybackOutputResponse, String> {
+        if let Some(sr) = params.playback_sample_rate {
+            if sr >= 8000 && sr <= 384000 {
+                self.shared.playback_sample_rate.store(sr, Ordering::Release);
+            }
+        }
+        let buffer_changed = if let Some(raw_buf) = params.preferred_buffer_size {
+            let sanitized = sanitize_preferred_buffer_size(Some(raw_buf));
+            let changed = sanitized != self.playback_buffer_size;
+            self.playback_buffer_size = sanitized;
+            changed
+        } else {
+            false
+        };
+        let explicit_device_passed = params.output_device_id.is_some();
+        if let Some(raw_id) = params.output_device_id {
+            self.preferred_output_device_id = raw_id.trim().to_string();
+        }
+
+        let want_enabled = params.enabled.unwrap_or(true);
+        if !want_enabled {
+            self.playback_enabled = false;
+            self.shared.playback_active.store(false, Ordering::Release);
+            if !self.is_any_active() {
+                self.teardown_streams();
+                self.shared.clear_peaks();
+            }
+            return Ok(self.snapshot_playback_output_info());
+        }
+
+        self.playback_enabled = true;
+        self.shared.playback_active.store(true, Ordering::Release);
+
+        let cur_meta = self
+            .shared
+            .meta
+            .lock()
+            .map(|m| m.clone())
+            .unwrap_or_default();
+        let input_open = self.input_stream.is_some();
+        let output_open = self.output_stream.is_some();
+
+        // Check if existing output stream already matches the requested target (zero-glitch hot update)
+        if output_open && !buffer_changed {
+            let target_matches = if self.preferred_output_device_id.is_empty() {
+                if input_open && cur_meta.is_asio {
+                    cur_meta.output_is_asio && cur_meta.output_device_id == cur_meta.device_id
+                } else {
+                    !cur_meta.output_is_asio && !cur_meta.output_device_id.is_empty()
+                }
+            } else {
+                cur_meta.output_device_id == self.preferred_output_device_id
+            };
+            if target_matches {
+                return Ok(self.snapshot_playback_output_info());
+            }
+            // If caller didn't pass output_device_id explicitly and an output stream is already open
+            // (e.g. ASIO full-duplex), keep it running without rebuilding.
+            if !explicit_device_passed {
+                return Ok(self.snapshot_playback_output_info());
+            }
+        }
+
+        // Handle transitions when an ASIO input stream is currently active
+        if input_open && cur_meta.is_asio {
+            if self.is_recording && cur_meta.output_is_asio && self.output_stream.is_some() {
+                let mut info = self.snapshot_playback_output_info();
+                info.output_warning = Some(
+                    "録音中のため出力設定の変更を保留し、現在の ASIO 出力を維持しています"
+                        .to_string(),
+                );
+                return Ok(info);
+            }
+            let wants_same_asio = self.preferred_output_device_id.is_empty()
+                || self.preferred_output_device_id == cur_meta.device_id;
+            if wants_same_asio {
+                if !self.is_recording {
+                    let in_id = cur_meta.device_id.clone();
+                    let buf = self.active_buffer_size;
+                    let mon_out = self.should_output_monitor();
+                    self.configure_and_start_streams(&in_id, buf, mon_out)?;
+                    return Ok(self.snapshot_playback_output_info());
+                }
+                // Never interrupt an active recording: open standalone WASAPI default output with warning
+                let warn = "録音中のため ASIO 出力への切替を保留し、WASAPI 既定出力で再生しています"
+                    .to_string();
+                self.open_standalone_output_stream_internal("", self.playback_buffer_size, Some(warn))?;
+                return Ok(self.snapshot_playback_output_info());
+            }
+
+            if cur_meta.output_is_asio && !self.is_recording {
+                // Switching away from ASIO full-duplex to an independent output (e.g. WASAPI):
+                // rebuild ASIO input-only + target output cleanly so cpal ASIO releases output buffers safely.
+                let in_id = cur_meta.device_id.clone();
+                let buf = self.active_buffer_size;
+                let mon_out = self.should_output_monitor();
+                self.configure_and_start_streams(&in_id, buf, mon_out)?;
+                return Ok(self.snapshot_playback_output_info());
+            }
+
+            // ASIO input is running without ASIO output (or recording): open independent output directly
+            if self.preferred_output_device_id.starts_with("asio:") {
+                let warn = format!(
+                    "ASIO ドライバは同時に1つしか開けないため（入力で {} が稼働中）、WASAPI 既定出力へ自動フォールバックしました",
+                    cur_meta.driver_name
+                );
+                self.open_standalone_output_stream_internal("", self.playback_buffer_size, Some(warn))?;
+                return Ok(self.snapshot_playback_output_info());
+            }
+
+            let target = self.preferred_output_device_id.clone();
+            self.open_standalone_output_stream_internal(&target, self.playback_buffer_size, None)?;
+            return Ok(self.snapshot_playback_output_info());
+        }
+
+        // Playback-only mode or WASAPI input active: open/switch independent output stream
+        let target = self.preferred_output_device_id.clone();
+        self.open_standalone_output_stream_internal(&target, self.playback_buffer_size, None)?;
+        Ok(self.snapshot_playback_output_info())
     }
 
     fn handle_start_monitor(
@@ -1394,9 +2130,11 @@ impl EngineWorker {
             .store(effective_output, Ordering::Release);
 
         if !self.is_any_active() {
-            self.teardown_streams();
-            self.shared.clear_peaks();
-        } else if effective_output && self.output_stream.is_none() && !self.is_recording {
+            self.stop_input_and_reconcile_output();
+        } else if (effective_output || self.playback_enabled)
+            && self.output_stream.is_none()
+            && !self.is_recording
+        {
             let active_device_id = self
                 .shared
                 .meta
@@ -1406,7 +2144,9 @@ impl EngineWorker {
                 .filter(|s| !s.is_empty());
             let device_id = active_device_id.unwrap_or_else(|| self.active_request_device_id.clone());
             let buffer_size = self.active_buffer_size;
-            if let Err(err) = self.configure_and_start_streams(&device_id, buffer_size, true) {
+            if let Err(err) =
+                self.configure_and_start_streams(&device_id, buffer_size, effective_output)
+            {
                 self.shared
                     .record_error("restore_monitor_output", err.clone());
                 eprintln!("[studiofork-audio] failed to restore track monitor output stream: {err}");
@@ -1574,8 +2314,7 @@ impl EngineWorker {
             .swap(false, Ordering::AcqRel);
 
         if !self.is_any_active() {
-            self.teardown_streams();
-            self.shared.clear_peaks();
+            self.stop_input_and_reconcile_output();
         }
 
         let sample_count = pcm_samples.len();
@@ -1601,10 +2340,105 @@ impl EngineWorker {
             .recording_limit_reached
             .store(false, Ordering::Release);
         if !self.is_any_active() {
-            self.teardown_streams();
-            self.shared.clear_peaks();
+            self.stop_input_and_reconcile_output();
         }
         AbortRecordingResponse { aborted: true }
+    }
+
+    fn stop_input_and_reconcile_output(&mut self) {
+        self.shared.output_enabled.store(false, Ordering::Release);
+        self.shared.recording_active.store(false, Ordering::Release);
+        self.shared.clear_peaks();
+
+        if !self.playback_enabled {
+            self.teardown_streams();
+            return;
+        }
+
+        let was_asio_duplex = self
+            .shared
+            .meta
+            .lock()
+            .map(|m| m.is_asio && m.output_is_asio)
+            .unwrap_or(false);
+
+        if was_asio_duplex {
+            // Release full-duplex ASIO streams cleanly, then immediately reopen standalone output
+            // so DAW playback stays live without holding the mic/ASIO input open.
+            self.teardown_streams();
+            self.shared.playback_active.store(true, Ordering::Release);
+            let target = self.preferred_output_device_id.clone();
+            if let Err(err) =
+                self.open_standalone_output_stream_internal(&target, self.playback_buffer_size, None)
+            {
+                self.shared
+                    .record_error("reopen_playback_after_asio_input_stop", err);
+            }
+            return;
+        }
+
+        // Independent output stream (e.g. WASAPI): tear down input only so DAW playback has 0ms glitch.
+        self.teardown_input_only();
+        if self.output_stream.is_none() {
+            let target = self.preferred_output_device_id.clone();
+            if let Err(err) =
+                self.open_standalone_output_stream_internal(&target, self.playback_buffer_size, None)
+            {
+                self.shared
+                    .record_error("open_playback_after_input_stop", err);
+            }
+        }
+    }
+
+    fn teardown_input_only(&mut self) {
+        self.shared.output_enabled.store(false, Ordering::Release);
+        self.shared.recording_active.store(false, Ordering::Release);
+        if let Some(inp) = self.input_stream.take() {
+            let _ = inp.pause();
+            drop(inp);
+        }
+        self.shared.monitor_ring.reset();
+        self.active_request_device_id.clear();
+        if let Ok(mut meta) = self.shared.meta.lock() {
+            meta.active = false;
+            meta.label.clear();
+            meta.device_id.clear();
+            meta.channel_count = 1;
+            meta.sample_format.clear();
+            meta.driver_type = "wasapi".to_string();
+            meta.driver_name.clear();
+            meta.is_asio = false;
+            meta.fell_back_to_default = false;
+        }
+    }
+
+    fn teardown_output_only(&mut self) {
+        self.shared.output_enabled.store(false, Ordering::Release);
+        if let Some(out) = self.output_stream.take() {
+            let _ = out.pause();
+            drop(out);
+        }
+        if !self.playback_enabled {
+            let _guard = self
+                .shared
+                .playback_push_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            self.shared.playback_ring.reset();
+        }
+        if let Ok(mut meta) = self.shared.meta.lock() {
+            meta.output_active = false;
+            meta.output_device_id.clear();
+            meta.output_label.clear();
+            meta.output_driver_type = "wasapi".to_string();
+            meta.output_driver_name.clear();
+            meta.output_is_asio = false;
+            meta.output_channels = 2;
+            meta.output_sample_rate = None;
+            meta.output_sample_format = None;
+            meta.output_fell_back_to_default = false;
+            meta.resampling_active = false;
+        }
     }
 
     fn stop_drain_thread_discard(&mut self) {
@@ -1629,6 +2463,14 @@ impl EngineWorker {
             drop(inp);
         }
         self.shared.monitor_ring.reset();
+        if !self.playback_enabled {
+            let _guard = self
+                .shared
+                .playback_push_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            self.shared.playback_ring.reset();
+        }
         self.active_request_device_id.clear();
         if let Ok(mut meta) = self.shared.meta.lock() {
             *meta = ActiveStreamMeta::default();
@@ -1639,6 +2481,8 @@ impl EngineWorker {
         self.stop_drain_thread_discard();
         self.track_monitor_active = false;
         self.test_monitor_active = false;
+        self.playback_enabled = false;
+        self.shared.playback_active.store(false, Ordering::Release);
         self.teardown_streams();
     }
 
@@ -1672,46 +2516,190 @@ impl EngineWorker {
         }
     }
 
+    fn open_standalone_output_stream_internal(
+        &mut self,
+        requested_output_id: &str,
+        preferred_buffer_size: u32,
+        initial_warning: Option<String>,
+    ) -> Result<(), String> {
+        self.teardown_output_only();
+
+        let playback_sr = self
+            .shared
+            .playback_sample_rate
+            .load(Ordering::Relaxed)
+            .max(8000);
+        let mon_sr = self
+            .shared
+            .monitor_input_sample_rate
+            .load(Ordering::Relaxed)
+            .max(8000);
+        let preferred_sr = if self.input_stream.is_some() {
+            mon_sr
+        } else {
+            playback_sr
+        };
+
+        let resolved = resolve_output_device(requested_output_id)?;
+        let resolved_is_asio = resolved.is_asio;
+        let resolved_label = resolved.label.clone();
+        let resolved_was_default_fallback = resolved.fell_back_to_default;
+        let mut warning = initial_warning;
+        if resolved_was_default_fallback && warning.is_none() && !requested_output_id.trim().is_empty()
+        {
+            warning = Some(format!(
+                "指定された出力デバイス（{}）が見つからないため WASAPI 既定出力にフォールバックしました",
+                requested_output_id.trim()
+            ));
+        }
+
+        let buf_pref = if resolved_is_asio {
+            Some(preferred_buffer_size)
+        } else {
+            None
+        };
+
+        let open_attempt = build_output_stream_staged(
+            &resolved.device,
+            preferred_sr,
+            buf_pref,
+            resolved_is_asio,
+            Arc::clone(&self.shared),
+        )
+        .and_then(|built| match built.stream.play() {
+            Ok(()) => Ok(built),
+            Err(e) => Err(format!("出力ストリームの開始に失敗しました: {e}")),
+        });
+
+        let (final_dev, built_out, fell_back) = match open_attempt {
+            Ok(built) => (resolved, built, resolved_was_default_fallback),
+            Err(err) => {
+                self.shared
+                    .record_error("playback_output_open", format!("{resolved_label}: {err}"));
+                let is_already_wasapi_default =
+                    !resolved_is_asio && requested_output_id.trim().is_empty();
+                if is_already_wasapi_default {
+                    return Err(err);
+                }
+                let fb_dev = resolve_wasapi_default_output(true)?;
+                let fb_built = build_output_stream_staged(
+                    &fb_dev.device,
+                    preferred_sr,
+                    None,
+                    false,
+                    Arc::clone(&self.shared),
+                )?;
+                fb_built
+                    .stream
+                    .play()
+                    .map_err(|e| format!("WASAPI 既定出力の開始にも失敗しました: {e}"))?;
+                let fb_warn = format!(
+                    "出力デバイス（{resolved_label}）を開始できなかったため WASAPI 既定出力にフォールバックしました: {err}"
+                );
+                warning = Some(fb_warn);
+                (fb_dev, fb_built, true)
+            }
+        };
+
+        let actual_out_sr = built_out.sample_rate;
+        let resampling = actual_out_sr != playback_sr
+            || (self.input_stream.is_some() && actual_out_sr != mon_sr);
+
+        if let Ok(mut meta) = self.shared.meta.lock() {
+            meta.output_active = true;
+            meta.output_device_id = final_dev.device_id;
+            meta.output_label = final_dev.label;
+            meta.output_driver_type = final_dev.driver_type;
+            meta.output_driver_name = final_dev.driver_name;
+            meta.output_is_asio = final_dev.is_asio;
+            meta.output_channels = built_out.channels;
+            meta.output_sample_rate = Some(actual_out_sr);
+            meta.output_sample_format = Some(built_out.sample_format.to_string());
+            meta.output_fell_back_to_default = fell_back;
+            meta.resampling_active = resampling;
+            meta.output_warning = warning;
+        }
+
+        self.output_stream = Some(built_out.stream);
+        self.shared
+            .output_enabled
+            .store(self.should_output_monitor(), Ordering::Release);
+        Ok(())
+    }
+
     fn configure_and_start_streams(
         &mut self,
         requested_device_id: &str,
         preferred_buffer_size: u32,
         need_output: bool,
     ) -> Result<bool, String> {
-        self.teardown_streams();
+        let need_any_output = need_output || self.playback_enabled;
+        let can_keep_existing_wasapi_output = if self.output_stream.is_some() && need_any_output {
+            let meta = self
+                .shared
+                .meta
+                .lock()
+                .map(|m| m.clone())
+                .unwrap_or_default();
+            if meta.output_is_asio || meta.output_device_id.is_empty() {
+                false
+            } else if self.preferred_output_device_id.starts_with("wasapi:") {
+                meta.output_device_id == self.preferred_output_device_id
+            } else if self.preferred_output_device_id.is_empty() {
+                // Only keep WASAPI output if the upcoming input is explicitly WASAPI
+                requested_device_id.trim().starts_with("wasapi:")
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+
+        if can_keep_existing_wasapi_output {
+            self.teardown_input_only();
+        } else {
+            self.teardown_streams();
+        }
         self.shared.clear_peaks();
 
-        let resolved = resolve_input_device(requested_device_id)?;
-        let resolved_is_asio = resolved.is_asio;
-        let resolved_label = resolved.label.clone();
-        match self.open_resolved_streams(
-            resolved,
-            requested_device_id,
-            preferred_buffer_size,
-            need_output,
-            None,
-        ) {
-            Ok(fell_back) => Ok(fell_back),
-            Err(err) if resolved_is_asio => {
-                self.shared.record_error(
-                    "asio_fallback",
-                    format!("{resolved_label}: {err}"),
-                );
-                eprintln!("[studiofork-audio] ASIO open failed ({resolved_label}): {err}; falling back to WASAPI default");
-                let fallback = resolve_wasapi_default_input(true)?;
-                let warn = format!(
-                    "ASIO デバイス（{resolved_label}）を開始できなかったため WASAPI 既定入力に切り替えました: {err}"
-                );
-                self.open_resolved_streams(
-                    fallback,
-                    requested_device_id,
-                    preferred_buffer_size,
-                    need_output,
-                    Some(warn),
-                )
+        let result: Result<bool, String> = (|| {
+            let resolved = resolve_input_device(requested_device_id)?;
+            let resolved_is_asio = resolved.is_asio;
+            let resolved_label = resolved.label.clone();
+            match self.open_resolved_streams(
+                resolved,
+                requested_device_id,
+                preferred_buffer_size,
+                need_output,
+                None,
+            ) {
+                Ok(fell_back) => Ok(fell_back),
+                Err(err) if resolved_is_asio => {
+                    self.shared.record_error(
+                        "asio_fallback",
+                        format!("{resolved_label}: {err}"),
+                    );
+                    eprintln!("[studiofork-audio] ASIO open failed ({resolved_label}): {err}; falling back to WASAPI default");
+                    let fallback = resolve_wasapi_default_input(true)?;
+                    let warn = format!(
+                        "ASIO デバイス（{resolved_label}）を開始できなかったため WASAPI 既定入力に切り替えました: {err}"
+                    );
+                    self.open_resolved_streams(
+                        fallback,
+                        requested_device_id,
+                        preferred_buffer_size,
+                        need_output,
+                        Some(warn),
+                    )
+                }
+                Err(err) => Err(err),
             }
-            Err(err) => Err(err),
+        })();
+        if result.is_err() && self.playback_enabled && self.output_stream.is_none() {
+            let target = self.preferred_output_device_id.clone();
+            let _ = self.open_standalone_output_stream_internal(&target, self.playback_buffer_size, None);
         }
+        result
     }
 
     fn open_resolved_streams(
@@ -1719,7 +2707,7 @@ impl EngineWorker {
         resolved: ResolvedInputDevice,
         requested_device_id: &str,
         preferred_buffer_size: u32,
-        need_output: bool,
+        need_monitor_output: bool,
         initial_warning: Option<String>,
     ) -> Result<bool, String> {
         let mut built_in = build_input_stream_staged(
@@ -1727,73 +2715,101 @@ impl EngineWorker {
             preferred_buffer_size,
             Arc::clone(&self.shared),
         )?;
+        self.shared
+            .monitor_input_sample_rate
+            .store(built_in.sample_rate, Ordering::Release);
 
-        let mut output_stream: Option<Stream> = None;
-        let mut output_sample_rate: Option<u32> = None;
-        let mut output_sample_format: Option<String> = None;
-        let mut resampling_active = false;
+        let need_any_output = need_monitor_output || self.playback_enabled;
+        let mut output_stream: Option<Stream> = self.output_stream.take();
+        let prev_meta = self
+            .shared
+            .meta
+            .lock()
+            .map(|m| m.clone())
+            .unwrap_or_default();
+        let mut output_device_id = if output_stream.is_some() {
+            prev_meta.output_device_id.clone()
+        } else {
+            String::new()
+        };
+        let mut output_label = if output_stream.is_some() {
+            prev_meta.output_label.clone()
+        } else {
+            String::new()
+        };
+        let mut output_driver_type = if output_stream.is_some() {
+            prev_meta.output_driver_type.clone()
+        } else {
+            "wasapi".to_string()
+        };
+        let mut output_driver_name = if output_stream.is_some() {
+            prev_meta.output_driver_name.clone()
+        } else {
+            String::new()
+        };
+        let mut output_is_asio = output_stream.is_some() && prev_meta.output_is_asio;
+        let mut output_channels = if output_stream.is_some() {
+            prev_meta.output_channels
+        } else {
+            2
+        };
+        let mut output_sample_rate: Option<u32> = if output_stream.is_some() {
+            prev_meta.output_sample_rate
+        } else {
+            None
+        };
+        let mut output_sample_format: Option<String> = if output_stream.is_some() {
+            prev_meta.output_sample_format.clone()
+        } else {
+            None
+        };
+        let mut output_fell_back = output_stream.is_some() && prev_meta.output_fell_back_to_default;
+        let mut resampling_active = output_sample_rate
+            .map(|sr| sr != built_in.sample_rate)
+            .unwrap_or(false);
         let mut output_warning: Option<String> = initial_warning;
 
-        if need_output {
-            let out_device = if resolved.is_asio {
-                Some(&resolved.device)
-            } else {
-                None
-            };
-            let wasapi_out_device = if resolved.is_asio {
-                None
-            } else {
-                cpal::default_host().default_output_device()
-            };
-            let target_out_device = out_device.or(wasapi_out_device.as_ref());
+        if need_any_output && output_stream.is_none() {
+            let pref_out = self.preferred_output_device_id.trim().to_string();
+            let wants_same_asio_duplex = resolved.is_asio
+                && (pref_out.is_empty() || pref_out == resolved.device_id);
 
-            if let Some(dev) = target_out_device {
-                // For ASIO, match the exact buffer size policy of the already-built input stream
-                // so cpal does not recreate ASIO buffers with a mismatched frame length.
-                let out_buffer_pref = if resolved.is_asio {
-                    if built_in.applied_buffer_frames > 0 {
-                        Some(built_in.applied_buffer_frames)
-                    } else {
-                        None
-                    }
-                } else if built_in.applied_buffer_frames > 0 {
+            if wants_same_asio_duplex {
+                let out_buffer_pref = if built_in.applied_buffer_frames > 0 {
                     Some(built_in.applied_buffer_frames)
                 } else {
-                    Some(preferred_buffer_size)
+                    None
                 };
-
                 match build_output_stream_staged(
-                    dev,
+                    &resolved.device,
                     built_in.sample_rate,
                     out_buffer_pref,
-                    resolved.is_asio,
+                    true,
                     Arc::clone(&self.shared),
                 ) {
                     Ok(built_out) => match built_out.stream.play() {
                         Ok(()) => {
                             let actual_out_sr = built_out.sample_rate;
+                            output_device_id = resolved.device_id.clone();
+                            output_label = resolved.label.clone();
+                            output_driver_type = "asio".to_string();
+                            output_driver_name = resolved.driver_name.clone();
+                            output_is_asio = true;
+                            output_channels = built_out.channels;
                             output_sample_rate = Some(actual_out_sr);
                             output_sample_format = Some(built_out.sample_format.to_string());
                             resampling_active = actual_out_sr != built_in.sample_rate;
                             output_stream = Some(built_out.stream);
-                            if resampling_active && output_warning.is_none() {
-                                let msg = format!(
-                                    "入出力のサンプルレートが異なるためリサンプリングしてモニター再生しています (入力 {}Hz → 出力 {}Hz)",
-                                    built_in.sample_rate, actual_out_sr
-                                );
-                                eprintln!("[studiofork-audio] {msg}");
-                                output_warning = Some(msg);
-                            }
                         }
                         Err(err) => {
-                            let msg = format!("出力ストリームの開始に失敗しました: {err}");
+                            let msg = format!("ASIO 出力ストリームの開始に失敗しました: {err}");
                             self.shared.record_error("output_stream_play", msg.clone());
                             eprintln!("[studiofork-audio] {msg}");
                             output_warning = Some(msg);
                         }
                     },
                     Err(err) => {
-                        let msg = format!("出力ストリームの構築に失敗しました: {err}");
+                        let msg = format!("ASIO 出力ストリームの構築に失敗しました: {err}");
                         self.shared.record_error("output_stream_build", msg.clone());
                         eprintln!("[studiofork-audio] {msg}");
                         output_warning = Some(msg);
@@ -1801,30 +2817,169 @@ impl EngineWorker {
                         // cpal 0.16 ASIO `get_or_create_output_stream` takes `streams.input` before
                         // `prepare_output_stream`; if it fails, `streams.input` becomes `None`.
                         // Rebuild the standalone input stream so metering and recording keep working.
-                        if resolved.is_asio {
-                            let _ = built_in.stream.pause();
-                            drop(built_in.stream);
-                            built_in = build_input_stream_staged(
-                                &resolved.device,
-                                preferred_buffer_size,
-                                Arc::clone(&self.shared),
-                            )?;
+                        let _ = built_in.stream.pause();
+                        drop(built_in.stream);
+                        built_in = build_input_stream_staged(
+                            &resolved.device,
+                            preferred_buffer_size,
+                            Arc::clone(&self.shared),
+                        )?;
+                    }
+                }
+
+                // If ASIO output failed, fall back output to WASAPI default so user still hears DAW & monitor
+                if output_stream.is_none() {
+                    if let Ok(fb_dev) = resolve_wasapi_default_output(true) {
+                        if let Ok(fb_out) = build_output_stream_staged(
+                            &fb_dev.device,
+                            built_in.sample_rate,
+                            None,
+                            false,
+                            Arc::clone(&self.shared),
+                        ) {
+                            if fb_out.stream.play().is_ok() {
+                                let actual_out_sr = fb_out.sample_rate;
+                                output_device_id = fb_dev.device_id;
+                                output_label = fb_dev.label;
+                                output_driver_type = fb_dev.driver_type;
+                                output_driver_name = fb_dev.driver_name;
+                                output_is_asio = false;
+                                output_channels = fb_out.channels;
+                                output_sample_rate = Some(actual_out_sr);
+                                output_sample_format = Some(fb_out.sample_format.to_string());
+                                output_fell_back = true;
+                                resampling_active = actual_out_sr != built_in.sample_rate;
+                                output_stream = Some(fb_out.stream);
+                            }
                         }
                     }
                 }
             } else {
-                let msg =
-                    "出力デバイスが見つからないためモニター出力を開始できませんでした".to_string();
-                self.shared.record_error("output_device_missing", msg.clone());
-                eprintln!("[studiofork-audio] {msg}");
-                output_warning = Some(msg);
+                // Independent output routing: supports ASIO input + WASAPI output, WASAPI input + WASAPI/ASIO output
+                let effective_req = if resolved.is_asio && pref_out.starts_with("asio:") {
+                    output_warning = Some(format!(
+                        "ASIO ドライバは同時に1つしか開けないため（入力で {} が稼働中）、WASAPI 既定出力へ自動フォールバックしました",
+                        resolved.driver_name
+                    ));
+                    ""
+                } else {
+                    pref_out.as_str()
+                };
+
+                let out_res = resolve_output_device(effective_req);
+                match out_res {
+                    Ok(target_out) => {
+                        let out_buf_pref = if target_out.is_asio {
+                            Some(preferred_buffer_size)
+                        } else if built_in.applied_buffer_frames > 0 {
+                            Some(built_in.applied_buffer_frames)
+                        } else {
+                            Some(preferred_buffer_size)
+                        };
+                        let try_open = build_output_stream_staged(
+                            &target_out.device,
+                            built_in.sample_rate,
+                            out_buf_pref,
+                            target_out.is_asio,
+                            Arc::clone(&self.shared),
+                        )
+                        .and_then(|b| match b.stream.play() {
+                            Ok(()) => Ok(b),
+                            Err(e) => Err(format!("出力ストリームの開始に失敗しました: {e}")),
+                        });
+
+                        match try_open {
+                            Ok(built_out) => {
+                                let actual_out_sr = built_out.sample_rate;
+                                output_device_id = target_out.device_id;
+                                output_label = target_out.label;
+                                output_driver_type = target_out.driver_type;
+                                output_driver_name = target_out.driver_name;
+                                output_is_asio = target_out.is_asio;
+                                output_channels = built_out.channels;
+                                output_sample_rate = Some(actual_out_sr);
+                                output_sample_format = Some(built_out.sample_format.to_string());
+                                output_fell_back = target_out.fell_back_to_default;
+                                resampling_active = actual_out_sr != built_in.sample_rate;
+                                output_stream = Some(built_out.stream);
+                                if resampling_active && output_warning.is_none() {
+                                    let msg = format!(
+                                        "入出力のサンプルレートが異なるためリサンプリングしてモニター再生しています (入力 {}Hz → 出力 {}Hz)",
+                                        built_in.sample_rate, actual_out_sr
+                                    );
+                                    eprintln!("[studiofork-audio] {msg}");
+                                    output_warning = Some(msg);
+                                }
+                            }
+                            Err(err) => {
+                                self.shared.record_error("output_stream_build", err.clone());
+                                eprintln!("[studiofork-audio] {err}");
+                                if !effective_req.is_empty() {
+                                    if let Ok(fb_dev) = resolve_wasapi_default_output(true) {
+                                        if let Ok(fb_out) = build_output_stream_staged(
+                                            &fb_dev.device,
+                                            built_in.sample_rate,
+                                            None,
+                                            false,
+                                            Arc::clone(&self.shared),
+                                        ) {
+                                            if fb_out.stream.play().is_ok() {
+                                                let actual_out_sr = fb_out.sample_rate;
+                                                output_device_id = fb_dev.device_id;
+                                                output_label = fb_dev.label;
+                                                output_driver_type = fb_dev.driver_type;
+                                                output_driver_name = fb_dev.driver_name;
+                                                output_is_asio = false;
+                                                output_channels = fb_out.channels;
+                                                output_sample_rate = Some(actual_out_sr);
+                                                output_sample_format =
+                                                    Some(fb_out.sample_format.to_string());
+                                                output_fell_back = true;
+                                                resampling_active =
+                                                    actual_out_sr != built_in.sample_rate;
+                                                output_stream = Some(fb_out.stream);
+                                                output_warning = Some(format!(
+                                                    "出力デバイス（{}）を開けなかったため WASAPI 既定出力にフォールバックしました: {err}",
+                                                    target_out.label
+                                                ));
+                                            }
+                                        }
+                                    }
+                                }
+                                if output_stream.is_none() && output_warning.is_none() {
+                                    output_warning = Some(err);
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        self.shared
+                            .record_error("output_device_missing", err.clone());
+                        eprintln!("[studiofork-audio] {err}");
+                        if output_warning.is_none() {
+                            output_warning = Some(err);
+                        }
+                    }
+                }
             }
         }
 
         if let Err(err) = built_in.stream.play() {
-            if let Some(out) = output_stream.take() {
-                let _ = out.pause();
-                drop(out);
+            if !self.playback_enabled {
+                if let Some(out) = output_stream.take() {
+                    let _ = out.pause();
+                    drop(out);
+                }
+            } else {
+                // Keep standalone WASAPI output alive if playback bridge is active
+                if output_is_asio {
+                    if let Some(out) = output_stream.take() {
+                        let _ = out.pause();
+                        drop(out);
+                    }
+                } else {
+                    self.output_stream = output_stream.take();
+                }
             }
             return Err(format!("Failed to start audio input stream: {err}"));
         }
@@ -1841,8 +2996,15 @@ impl EngineWorker {
             meta.buffer_size_frames = built_in.applied_buffer_frames;
             meta.is_asio = resolved.is_asio;
             meta.output_active = output_stream.is_some();
+            meta.output_device_id = output_device_id;
+            meta.output_label = output_label;
+            meta.output_driver_type = output_driver_type;
+            meta.output_driver_name = output_driver_name;
+            meta.output_is_asio = output_is_asio;
+            meta.output_channels = output_channels;
             meta.output_sample_rate = output_sample_rate;
             meta.output_sample_format = output_sample_format;
+            meta.output_fell_back_to_default = output_fell_back;
             meta.resampling_active = resampling_active;
             meta.fell_back_to_default = resolved.fell_back_to_default;
             meta.output_warning = output_warning;
@@ -1850,7 +3012,7 @@ impl EngineWorker {
 
         self.shared
             .output_enabled
-            .store(output_stream.is_some(), Ordering::Release);
+            .store(need_monitor_output && output_stream.is_some(), Ordering::Release);
         self.input_stream = Some(built_in.stream);
         self.output_stream = output_stream;
         self.active_request_device_id = requested_device_id.to_string();
@@ -1861,6 +3023,16 @@ impl EngineWorker {
 }
 
 struct ResolvedInputDevice {
+    device: Device,
+    device_id: String,
+    label: String,
+    driver_type: String,
+    driver_name: String,
+    is_asio: bool,
+    fell_back_to_default: bool,
+}
+
+struct ResolvedOutputDevice {
     device: Device,
     device_id: String,
     label: String,
@@ -1881,6 +3053,7 @@ struct BuiltInputStream {
 struct BuiltOutputStream {
     stream: Stream,
     sample_rate: u32,
+    channels: usize,
     sample_format: SampleFormat,
 }
 
@@ -2068,6 +3241,189 @@ fn enumerate_all_inputs_internal(
     }
 
     ListInputsResponse { inputs }
+}
+
+struct OutputProbeResult {
+    available: bool,
+    channels: usize,
+    sample_rate: Option<u32>,
+    reason: Option<String>,
+}
+
+fn probe_output_device_availability(device: &Device) -> OutputProbeResult {
+    let default_res = catch_unwind(AssertUnwindSafe(|| device.default_output_config()));
+    match default_res {
+        Ok(Ok(cfg)) => {
+            if cfg.channels() > 0 {
+                return OutputProbeResult {
+                    available: true,
+                    channels: (cfg.channels() as usize).clamp(1, MAX_METER_CHANNELS),
+                    sample_rate: Some(cfg.sample_rate().0),
+                    reason: None,
+                };
+            }
+            OutputProbeResult {
+                available: false,
+                channels: 0,
+                sample_rate: None,
+                reason: Some("出力チャンネル数が 0 です（ハードウェア未接続または入力専用）".to_string()),
+            }
+        }
+        Ok(Err(def_err)) => {
+            let supp_res = catch_unwind(AssertUnwindSafe(|| device.supported_output_configs()));
+            if let Ok(Ok(configs)) = supp_res {
+                let mut best_ch = 0usize;
+                let mut best_sr: Option<u32> = None;
+                for c in configs {
+                    let ch = c.channels() as usize;
+                    if ch > 0 {
+                        if ch > best_ch {
+                            best_ch = ch;
+                        }
+                        if best_sr.is_none() {
+                            best_sr = Some(c.max_sample_rate().0);
+                        }
+                    }
+                }
+                if best_ch > 0 {
+                    return OutputProbeResult {
+                        available: true,
+                        channels: best_ch.clamp(1, MAX_METER_CHANNELS),
+                        sample_rate: best_sr,
+                        reason: None,
+                    };
+                }
+            }
+            OutputProbeResult {
+                available: false,
+                channels: 0,
+                sample_rate: None,
+                reason: Some(def_err.to_string()),
+            }
+        }
+        Err(_) => OutputProbeResult {
+            available: false,
+            channels: 0,
+            sample_rate: None,
+            reason: Some("出力ドライバ照会中に予期しない例外が発生しました".to_string()),
+        },
+    }
+}
+
+pub fn enumerate_all_outputs() -> ListOutputsResponse {
+    enumerate_all_outputs_internal(None, None)
+}
+
+fn enumerate_all_outputs_internal(
+    active_asio_driver: Option<&str>,
+    active_meta: Option<&ActiveStreamMeta>,
+) -> ListOutputsResponse {
+    let mut outputs = Vec::new();
+    let mut seen = HashSet::new();
+
+    #[cfg(feature = "asio")]
+    {
+        if let Some(active_name) = active_asio_driver {
+            // Avoid reloading an already-active ASIO driver (Windows ASIO drivers are single-instance).
+            let device_id = format!("asio:{active_name}");
+            seen.insert(device_id.clone());
+            let sr = active_meta
+                .and_then(|m| m.output_sample_rate.or(Some(m.sample_rate)))
+                .filter(|&r| r > 0);
+            let ch = active_meta
+                .map(|m| m.output_channels.clamp(1, MAX_METER_CHANNELS))
+                .unwrap_or(2);
+            outputs.push(NativeAudioOutputDevice {
+                device_id,
+                label: format!("[ASIO] {active_name}"),
+                driver_type: "asio".to_string(),
+                is_asio: true,
+                is_default: false,
+                available: true,
+                sample_rate: sr,
+                channels: ch,
+                unavailable_reason: None,
+            });
+        } else {
+            let asio_entries = catch_unwind(AssertUnwindSafe(|| {
+                let mut found = Vec::new();
+                if let Ok(host) = cpal::host_from_id(cpal::HostId::Asio) {
+                    if let Ok(devices) = host.output_devices() {
+                        for device in devices {
+                            let name = catch_unwind(AssertUnwindSafe(|| device.name()))
+                                .ok()
+                                .and_then(Result::ok)
+                                .unwrap_or_else(|| "ASIO Audio Device".to_string());
+                            let probe = probe_output_device_availability(&device);
+                            found.push((name, probe));
+                        }
+                    }
+                }
+                found
+            }))
+            .unwrap_or_default();
+
+            for (name, probe) in asio_entries {
+                if !probe.available {
+                    continue;
+                }
+                let device_id = format!("asio:{name}");
+                if !seen.insert(device_id.clone()) {
+                    continue;
+                }
+                outputs.push(NativeAudioOutputDevice {
+                    device_id,
+                    label: format!("[ASIO] {name}"),
+                    driver_type: "asio".to_string(),
+                    is_asio: true,
+                    is_default: false,
+                    available: true,
+                    sample_rate: probe.sample_rate,
+                    channels: probe.channels,
+                    unavailable_reason: None,
+                });
+            }
+        }
+    }
+
+    let _ = (active_asio_driver, active_meta);
+
+    let default_host = cpal::default_host();
+    let default_out_name = default_host
+        .default_output_device()
+        .and_then(|d| d.name().ok());
+    if let Ok(devices) = default_host.output_devices() {
+        for device in devices {
+            let name = catch_unwind(AssertUnwindSafe(|| device.name()))
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_else(|| "WASAPI Audio Output".to_string());
+            let device_id = format!("wasapi:{name}");
+            if !seen.insert(device_id.clone()) {
+                continue;
+            }
+            let is_default = default_out_name.as_deref() == Some(name.as_str());
+            let probe = probe_output_device_availability(&device);
+            let label = if probe.available {
+                format!("[WASAPI] {name}")
+            } else {
+                format!("[WASAPI] {name} (利用不可)")
+            };
+            outputs.push(NativeAudioOutputDevice {
+                device_id,
+                label,
+                driver_type: "wasapi".to_string(),
+                is_asio: false,
+                is_default,
+                available: probe.available,
+                sample_rate: probe.sample_rate,
+                channels: if probe.available { probe.channels } else { 0 },
+                unavailable_reason: probe.reason,
+            });
+        }
+    }
+
+    ListOutputsResponse { outputs }
 }
 
 fn buffer_bounds(buf: &SupportedBufferSize) -> (Option<u32>, Option<u32>, bool) {
@@ -2430,6 +3786,86 @@ fn resolve_wasapi_default_input(fell_back_to_default: bool) -> Result<ResolvedIn
     })
 }
 
+fn resolve_output_device(requested_device_id: &str) -> Result<ResolvedOutputDevice, String> {
+    let trimmed = requested_device_id.trim();
+
+    #[cfg(feature = "asio")]
+    if let Some(target_name) = trimmed.strip_prefix("asio:") {
+        let found = catch_unwind(AssertUnwindSafe(|| {
+            if let Ok(host) = cpal::host_from_id(cpal::HostId::Asio) {
+                if let Ok(devices) = host.output_devices() {
+                    for device in devices {
+                        if let Ok(name) = device.name() {
+                            if name == target_name {
+                                return Some(ResolvedOutputDevice {
+                                    device,
+                                    device_id: format!("asio:{name}"),
+                                    label: format!("[ASIO] {name}"),
+                                    driver_type: "asio".to_string(),
+                                    driver_name: name,
+                                    is_asio: true,
+                                    fell_back_to_default: false,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            None
+        }))
+        .ok()
+        .flatten();
+        if let Some(dev) = found {
+            return Ok(dev);
+        }
+    }
+
+    if let Some(target_name) = trimmed.strip_prefix("wasapi:") {
+        let host = cpal::default_host();
+        if let Ok(devices) = host.output_devices() {
+            for device in devices {
+                if let Ok(name) = device.name() {
+                    if name == target_name {
+                        return Ok(ResolvedOutputDevice {
+                            device,
+                            device_id: format!("wasapi:{name}"),
+                            label: format!("[WASAPI] {name}"),
+                            driver_type: "wasapi".to_string(),
+                            driver_name: name,
+                            is_asio: false,
+                            fell_back_to_default: false,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    resolve_wasapi_default_output(!trimmed.is_empty())
+}
+
+fn resolve_wasapi_default_output(
+    fell_back_to_default: bool,
+) -> Result<ResolvedOutputDevice, String> {
+    let host = cpal::default_host();
+    let device = host
+        .default_output_device()
+        .ok_or_else(|| "No audio output device found".to_string())?;
+    let name = device
+        .name()
+        .unwrap_or_else(|_| "WASAPI Default Output".to_string());
+
+    Ok(ResolvedOutputDevice {
+        device,
+        device_id: format!("wasapi:{name}"),
+        label: format!("[WASAPI] {name}"),
+        driver_type: "wasapi".to_string(),
+        driver_name: name,
+        is_asio: false,
+        fell_back_to_default,
+    })
+}
+
 fn select_buffer_size(supported: &SupportedBufferSize, preferred: u32) -> (BufferSize, u32) {
     match supported {
         SupportedBufferSize::Range { min, max } => {
@@ -2774,17 +4210,45 @@ fn build_typed_output_stream(
 
     macro_rules! build_out {
         ($ty:ty, $silence:expr, $conv:expr) => {{
-            let mut resampler = MonitorResampler::new(input_sample_rate, output_sample_rate);
+            let mut monitor_resampler = MonitorResampler::new(input_sample_rate, output_sample_rate);
+            let mut playback_resampler = StereoPlaybackResampler::new(
+                shared.playback_sample_rate.load(Ordering::Relaxed),
+                output_sample_rate,
+            );
             device
                 .build_output_stream(
                     config,
                     move |data: &mut [$ty], _| {
-                        if !shared.output_enabled.load(Ordering::Relaxed) {
-                            resampler.reset();
-                            data.fill($silence);
-                            return;
+                        let pb_active = shared.playback_active.load(Ordering::Relaxed);
+                        let mon_active = shared.output_enabled.load(Ordering::Relaxed);
+                        if pb_active {
+                            let pb_sr = shared.playback_sample_rate.load(Ordering::Relaxed);
+                            playback_resampler.set_input_sample_rate(pb_sr);
                         }
-                        resampler.pull_interleaved(&shared.monitor_ring, data, channels, $conv);
+                        if mon_active {
+                            let mon_sr = shared.monitor_input_sample_rate.load(Ordering::Relaxed);
+                            monitor_resampler.set_input_sample_rate(mon_sr);
+                        }
+                        let (had_underrun, overrun_frames) = mix_output_interleaved(
+                            data,
+                            channels,
+                            pb_active,
+                            mon_active,
+                            &shared.playback_ring,
+                            &shared.monitor_ring,
+                            &mut playback_resampler,
+                            &mut monitor_resampler,
+                            $silence,
+                            $conv,
+                        );
+                        if had_underrun {
+                            shared.playback_underruns.fetch_add(1, Ordering::Relaxed);
+                        }
+                        if overrun_frames > 0 {
+                            shared
+                                .playback_overruns
+                                .fetch_add(overrun_frames as u64, Ordering::Relaxed);
+                        }
                     },
                     err_fn,
                     None,
@@ -2849,6 +4313,7 @@ fn build_output_stream_staged(
                     return Ok(BuiltOutputStream {
                         stream,
                         sample_rate: cfg.sample_rate.0,
+                        channels: (cfg.channels as usize).max(1),
                         sample_format: fmt,
                     });
                 }
@@ -2872,6 +4337,7 @@ fn build_output_stream_staged(
                     return Ok(BuiltOutputStream {
                         stream,
                         sample_rate: cfg_match.sample_rate.0,
+                        channels: (cfg_match.channels as usize).max(1),
                         sample_format: fmt,
                     });
                 }
@@ -2903,6 +4369,7 @@ fn build_output_stream_staged(
                 return Ok(BuiltOutputStream {
                     stream,
                     sample_rate: cfg_native.sample_rate.0,
+                    channels: (cfg_native.channels as usize).max(1),
                     sample_format: fmt,
                 });
             }
@@ -2935,6 +4402,7 @@ fn build_output_stream_staged(
                     return Ok(BuiltOutputStream {
                         stream,
                         sample_rate: cfg.sample_rate.0,
+                        channels: (cfg.channels as usize).max(1),
                         sample_format: fmt,
                     });
                 }
@@ -3164,17 +4632,205 @@ mod tests {
     }
 
     #[test]
+    fn playback_ring_push_le_bytes_sanitizes_nan_inf_and_ignores_trailing_bytes() {
+        let ring = SpscRingBuffer::new(PLAYBACK_RING_CAPACITY, Some(PLAYBACK_MAX_LAG_FRAMES * 2));
+        let mut raw = Vec::<u8>::new();
+        // Frame 0: normal stereo
+        raw.extend_from_slice(&0.25f32.to_le_bytes());
+        raw.extend_from_slice(&(-0.75f32).to_le_bytes());
+        // Frame 1: NaN & +Inf
+        raw.extend_from_slice(&f32::NAN.to_le_bytes());
+        raw.extend_from_slice(&f32::INFINITY.to_le_bytes());
+        // Frame 2: -Inf & valid
+        raw.extend_from_slice(&f32::NEG_INFINITY.to_le_bytes());
+        raw.extend_from_slice(&0.5f32.to_le_bytes());
+        // Trailing 5 partial bytes (< 8 byte stereo frame) must be ignored
+        raw.extend_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF, 0x42]);
+
+        let (written, dropped) = ring.push_stereo_le_bytes(&raw);
+        assert_eq!(written, 3);
+        assert_eq!(dropped, 0);
+        assert_eq!(ring.pop_stereo_frame(), Some((0.25, -0.75)));
+        assert_eq!(ring.pop_stereo_frame(), Some((0.0, 0.0)));
+        assert_eq!(ring.pop_stereo_frame(), Some((0.0, 0.5)));
+        assert_eq!(ring.pop_stereo_frame(), None);
+    }
+
+    #[test]
+    fn playback_ring_max_lag_trim_and_capacity_overrun() {
+        let ring = SpscRingBuffer::new(PLAYBACK_RING_CAPACITY, Some(PLAYBACK_MAX_LAG_FRAMES * 2));
+        // Push 3,000 stereo frames: L = i, R = -i
+        let mut interleaved = Vec::with_capacity(3000 * 2);
+        for i in 0..3000 {
+            interleaved.push(i as f32);
+            interleaved.push(-(i as f32));
+        }
+        let (written, dropped) = ring.push_stereo_f32_slice(&interleaved);
+        assert_eq!(written, 3000);
+        assert_eq!(dropped, 0);
+
+        let trimmed = ring.trim_stereo_to_max_lag();
+        assert_eq!(trimmed, 3000 - PLAYBACK_MAX_LAG_FRAMES);
+        assert_eq!(ring.available_samples(), PLAYBACK_MAX_LAG_FRAMES * 2);
+
+        // First remaining frame must preserve exact L/R alignment
+        let expected_first = (3000 - PLAYBACK_MAX_LAG_FRAMES) as f32;
+        assert_eq!(ring.pop_stereo_frame(), Some((expected_first, -expected_first)));
+
+        // Drain and test full-ring overrun accounting (> 8,192 frames)
+        ring.reset();
+        let max_frames = PLAYBACK_RING_CAPACITY / 2;
+        let big = vec![0.1f32; (max_frames + 100) * 2];
+        let (w2, d2) = ring.push_stereo_f32_slice(&big);
+        assert_eq!(w2, max_frames);
+        assert_eq!(d2, 100);
+    }
+
+    #[test]
+    fn stereo_playback_resampler_preserves_lr_channels_and_tracks_underruns() {
+        let ring = SpscRingBuffer::new(PLAYBACK_RING_CAPACITY, Some(PLAYBACK_MAX_LAG_FRAMES * 2));
+        // Idle empty ring must not trigger false underrun
+        let mut resampler = StereoPlaybackResampler::new(48000, 44100);
+        assert!(!resampler.is_passthrough());
+        let mut underrun = false;
+        assert_eq!(resampler.next_frame(&ring, &mut underrun), (0.0, 0.0));
+        assert!(!underrun);
+
+        // Feed 48kHz stereo: L = 440Hz * 0.8, R = 880Hz * 0.4
+        let mut src = Vec::with_capacity(480 * 2);
+        for i in 0..480 {
+            let t = i as f64 / 48000.0;
+            src.push((2.0 * std::f64::consts::PI * 440.0 * t).sin() as f32 * 0.8);
+            src.push((2.0 * std::f64::consts::PI * 880.0 * t).sin() as f32 * 0.4);
+        }
+        ring.push_stereo_f32_slice(&src);
+
+        let mut peak_l = 0.0f32;
+        let mut peak_r = 0.0f32;
+        let mut diff_count = 0usize;
+        for _ in 0..420 {
+            let (l, r) = resampler.next_frame(&ring, &mut underrun);
+            assert!(l.is_finite() && r.is_finite());
+            peak_l = peak_l.max(l.abs());
+            peak_r = peak_r.max(r.abs());
+            if (l - r).abs() > 0.05 {
+                diff_count += 1;
+            }
+        }
+        assert!(!underrun);
+        assert!(peak_l > 0.75 && peak_l <= 0.81, "peak_l={peak_l}");
+        assert!(peak_r > 0.35 && peak_r <= 0.41, "peak_r={peak_r}");
+        assert!(diff_count > 100, "L/R must remain independent");
+
+        // Dynamic sample rate change to 44100 -> passthrough without rebuilding
+        resampler.set_input_sample_rate(44100);
+        assert!(resampler.is_passthrough());
+
+        // Drain past end to confirm underrun detection triggers cleanly
+        let mut drained_underrun = false;
+        for _ in 0..100 {
+            let (l, r) = resampler.next_frame(&ring, &mut drained_underrun);
+            assert!(l.is_finite() && r.is_finite());
+        }
+        assert!(drained_underrun);
+    }
+
+    #[test]
+    fn unified_mixer_combines_playback_and_monitor_soft_clips_and_zero_pads_multichannel() {
+        let pb_ring = SpscRingBuffer::new(PLAYBACK_RING_CAPACITY, Some(PLAYBACK_MAX_LAG_FRAMES * 2));
+        let mon_ring = SpscRingBuffer::new(MONITOR_RING_CAPACITY, Some(MONITOR_MAX_LAG_FRAMES));
+        let mut pb_resampler = StereoPlaybackResampler::new(48000, 48000);
+        let mut mon_resampler = MonitorResampler::new(48000, 48000);
+
+        // Frame 0: linear mix (L=0.4+0.2=0.6, R=-0.3+0.2=-0.1)
+        // Frame 1: hot mix (L=0.8+0.8=1.6 -> soft clipped <= 0.99, R=-0.9-0.8=-1.7 -> >= -0.99)
+        pb_ring.push_stereo_f32_slice(&[0.4, -0.3, 0.8, -0.9]);
+        assert!(mon_ring.push(0.2));
+        assert!(mon_ring.push(0.8));
+
+        let mut out_4ch = [9.0f32; 8]; // 2 frames x 4 channels
+        let (underrun, overrun) = mix_output_interleaved(
+            &mut out_4ch,
+            4,
+            true,
+            true,
+            &pb_ring,
+            &mon_ring,
+            &mut pb_resampler,
+            &mut mon_resampler,
+            0.0f32,
+            sanitize_unit_f32,
+        );
+        assert!(!underrun);
+        assert_eq!(overrun, 0);
+
+        // Frame 0: exact sum + ch3/ch4 zero-padded
+        assert!((out_4ch[0] - 0.6).abs() < 1e-6);
+        assert!((out_4ch[1] - (-0.1)).abs() < 1e-6);
+        assert_eq!(out_4ch[2], 0.0);
+        assert_eq!(out_4ch[3], 0.0);
+
+        // Frame 1: soft-clipped smoothly within [-0.99, 0.99], ch3/ch4 zero-padded
+        assert!(out_4ch[4] > 0.85 && out_4ch[4] <= 0.99, "L hot={}", out_4ch[4]);
+        assert!((out_4ch[5] - (-0.1)).abs() < 1e-6, "R={}", out_4ch[5]);
+        assert_eq!(out_4ch[6], 0.0);
+        assert_eq!(out_4ch[7], 0.0);
+
+        // Mono output device mixdown: (L + R) * 0.5 + mon
+        pb_ring.push_stereo_f32_slice(&[0.6, -0.2]);
+        assert!(mon_ring.push(0.1));
+        let mut out_mono = [0.0f32; 1];
+        mix_output_interleaved(
+            &mut out_mono,
+            1,
+            true,
+            true,
+            &pb_ring,
+            &mon_ring,
+            &mut pb_resampler,
+            &mut mon_resampler,
+            0.0f32,
+            sanitize_unit_f32,
+        );
+        assert!((out_mono[0] - 0.3).abs() < 1e-6);
+
+        // Both inactive -> silence fill
+        let mut silent = [0.5f32; 4];
+        mix_output_interleaved(
+            &mut silent,
+            2,
+            false,
+            false,
+            &pb_ring,
+            &mon_ring,
+            &mut pb_resampler,
+            &mut mon_resampler,
+            0.0f32,
+            sanitize_unit_f32,
+        );
+        assert_eq!(silent, [0.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
     #[ignore = "Requires local audio hardware; run with -- --ignored --nocapture"]
     fn live_hardware_audio_smoke_test() {
         println!("=== [StudioFork Live Audio Smoke Test] ===");
 
-        // 1. Enumerate all input devices
+        // 1. Enumerate all input and output devices
         let listed = enumerate_all_inputs();
         println!("Detected input devices ({}):", listed.inputs.len());
         for dev in &listed.inputs {
             println!(
                 "  - {} | id={} | ch={} | available={} | reason={:?}",
                 dev.label, dev.device_id, dev.channels, dev.available, dev.unavailable_reason
+            );
+        }
+        let listed_out = enumerate_all_outputs();
+        println!("Detected output devices ({}):", listed_out.outputs.len());
+        for dev in &listed_out.outputs {
+            println!(
+                "  - {} | id={} | default={} | sr={:?} | ch={} | available={}",
+                dev.label, dev.device_id, dev.is_default, dev.sample_rate, dev.channels, dev.available
             );
         }
 
@@ -3237,10 +4893,49 @@ mod tests {
             println!("Skipping live stream open check: no available input devices on host.");
         }
 
+        // 3b. Exercise playback-only bridge output + binary PCM push if an output device exists
+        if listed_out.outputs.iter().any(|d| d.available) {
+            let pb = engine
+                .configure_playback_output(ConfigurePlaybackOutputParams {
+                    output_device_id: Some(String::new()),
+                    playback_sample_rate: Some(48000),
+                    preferred_buffer_size: Some(128),
+                    enabled: Some(true),
+                })
+                .expect("configure_playback_output should succeed when an output device exists");
+            println!(
+                "Playback bridge active: {} ({}Hz, {}ch, resampling={}, warn={:?})",
+                pb.output_label, pb.sample_rate, pb.channels, pb.resampling_active, pb.output_warning
+            );
+            assert!(pb.active);
+            let mut tone = Vec::with_capacity(256 * 8);
+            for i in 0..256 {
+                let s = (2.0 * std::f64::consts::PI * 440.0 * (i as f64) / 48000.0).sin() as f32 * 0.05;
+                tone.extend_from_slice(&s.to_le_bytes());
+                tone.extend_from_slice(&s.to_le_bytes());
+            }
+            let (written, dropped) = engine.push_playback_pcm_bytes(&tone);
+            assert_eq!(written, 256);
+            assert_eq!(dropped, 0);
+            thread::sleep(Duration::from_millis(50));
+            let _ = engine.configure_playback_output(ConfigurePlaybackOutputParams {
+                output_device_id: None,
+                playback_sample_rate: None,
+                preferred_buffer_size: None,
+                enabled: Some(false),
+            });
+        }
+
         // 4. Run diagnostics and print formatted JSON
         let diag = engine.diagnose().expect("diagnose should succeed");
         let json = serde_json::to_string_pretty(&diag).expect("diagnostics must serialize to JSON");
-        println!("Diagnostics JSON ({} devices, {} bytes):\n{}", diag.devices.len(), json.len(), json);
+        println!(
+            "Diagnostics JSON ({} devices, playback_bridge.sample_rate={}, {} bytes):\n{}",
+            diag.devices.len(),
+            diag.playback_bridge.sample_rate,
+            json.len(),
+            json
+        );
 
         engine.shutdown();
     }

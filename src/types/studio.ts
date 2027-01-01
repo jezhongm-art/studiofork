@@ -475,6 +475,8 @@ export interface AudioEnginePort {
   setMetronomeVolume(volume: number): void
   setOutputDeviceId(deviceId: string): Promise<boolean>
   supportsOutputDeviceSelection(): boolean
+  getLastOutputWarning?(): string | null
+  playOutputTestTone?(): void
   resumeAudio(): Promise<AudioEngineStatus>
   triggerKeyNoteOn(
     noteId: string,

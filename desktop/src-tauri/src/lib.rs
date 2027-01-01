@@ -2,7 +2,8 @@ mod audio_engine;
 
 use audio_engine::{
     sanitize_preferred_buffer_size, AbortRecordingResponse, AudioDiagnosticsResponse,
-    AudioEngineHandle, ChannelMode, InputLevelsResponse, ListInputsResponse, MonitorInfoResponse,
+    AudioEngineHandle, ChannelMode, ConfigurePlaybackOutputParams, ConfigurePlaybackOutputResponse,
+    InputLevelsResponse, ListInputsResponse, ListOutputsResponse, MonitorInfoResponse,
     RecordingStartResponse, RecordingStopResponse, StartMonitorParams, StartRecordingParams,
     StopMonitorResponse,
 };
@@ -13,6 +14,45 @@ fn native_audio_list_inputs(
     engine: State<'_, AudioEngineHandle>,
 ) -> Result<ListInputsResponse, String> {
     engine.list_inputs()
+}
+
+#[tauri::command]
+fn native_audio_list_outputs(
+    engine: State<'_, AudioEngineHandle>,
+) -> Result<ListOutputsResponse, String> {
+    engine.list_outputs()
+}
+
+#[tauri::command]
+fn native_audio_configure_playback_output(
+    engine: State<'_, AudioEngineHandle>,
+    output_device_id: Option<String>,
+    playback_sample_rate: Option<u32>,
+    preferred_buffer_size: Option<u32>,
+    enabled: Option<bool>,
+) -> Result<ConfigurePlaybackOutputResponse, String> {
+    engine.configure_playback_output(ConfigurePlaybackOutputParams {
+        output_device_id,
+        playback_sample_rate,
+        preferred_buffer_size,
+        enabled,
+    })
+}
+
+#[tauri::command]
+fn native_audio_push_playback_pcm(
+    engine: State<'_, AudioEngineHandle>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<(), String> {
+    match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => {
+            engine.push_playback_pcm_bytes(bytes);
+            Ok(())
+        }
+        tauri::ipc::InvokeBody::Json(_) => {
+            Err("Expected raw binary interleaved f32 PCM payload".to_string())
+        }
+    }
 }
 
 #[tauri::command]
@@ -106,6 +146,9 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             native_audio_list_inputs,
+            native_audio_list_outputs,
+            native_audio_configure_playback_output,
+            native_audio_push_playback_pcm,
             native_audio_start_monitor,
             native_audio_stop_monitor,
             native_audio_get_input_levels,
