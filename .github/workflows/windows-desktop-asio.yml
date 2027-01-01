@@ -38,7 +38,7 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/asio_sdk_raw"
           curl -fsSL -L "https://www.steinberg.net/asiosdk" -o "$RUNNER_TEMP/asiosdk.zip"
-          unzip -q "$RUNNER_TEMP/asiosdk.zip" -d "$RUNNER_TEMP/asio_sdk_raw"
+          tar -xf "$RUNNER_TEMP/asiosdk.zip" -C "$RUNNER_TEMP/asio_sdk_raw"
           HEADER_PATH=$(find "$RUNNER_TEMP/asio_sdk_raw" -name "asiodrivers.h" -print -quit)
           if [ -z "$HEADER_PATH" ]; then
             echo "asiodrivers.h not found in extracted ASIO SDK" >&2
