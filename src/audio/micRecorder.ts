@@ -204,6 +204,7 @@ export function createMicRecorder({
   let nativeMode = false
   let nativeInputDeviceId = ''
   let nativeChannelMode: InputChannelMode = 'auto-mono'
+  let nativeInputGainDb: number | undefined
   let nativeRecordingActive = false
   let nativeStartPromise: Promise<void> | null = null
   let nativeLevelTimer: ReturnType<typeof setInterval> | null = null
@@ -434,6 +435,7 @@ export function createMicRecorder({
       if (isIosNativeAudioAvailable()) {
         nativeInputDeviceId = options?.inputDeviceId ?? ''
         nativeChannelMode = options?.inputChannelMode ?? 'auto-mono'
+        nativeInputGainDb = options?.inputGainDb
         try {
           await listNativeAudioInputs()
         } catch (error) {
@@ -539,6 +541,7 @@ export function createMicRecorder({
           nextSource,
           options?.inputChannelMode ?? 'auto-mono',
           streamChannelCount,
+          options?.inputGainDb ?? 0,
         )
         const nextWorklet = new AudioWorkletNode(ctx, WORKLET_PROCESSOR_NAME, {
           numberOfInputs: 1,
@@ -585,6 +588,7 @@ export function createMicRecorder({
         nativeStartPromise = startNativeRecording({
           inputDeviceId: nativeInputDeviceId,
           channelMode: nativeChannelMode,
+          ...(nativeInputGainDb !== undefined ? { inputGainDb: nativeInputGainDb } : {}),
         })
           .then((info) => {
             if (myGen !== sessionGen) {

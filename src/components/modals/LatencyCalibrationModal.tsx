@@ -1,7 +1,12 @@
 import { Gauge, Mic, Play, RefreshCw, RotateCcw, Speaker, Square, Volume2, Zap } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { formatMicErrorNotice } from '../../audio/micRecorder.ts'
-import { acquireAudioInputStream, computeMonoMixedPeak } from '../../audio/monoInputMixer.ts'
+import {
+  acquireAudioInputStream,
+  applyZeroLatencySoftClip,
+  computeMonoMixedPeak,
+  inputGainDbToLinear,
+} from '../../audio/monoInputMixer.ts'
 import {
   getNativeInputLevels,
   isIosNativeAudioAvailable,
@@ -14,11 +19,15 @@ import {
   MAX_MANUAL_LATENCY_OFFSET_MS,
   MIN_MANUAL_LATENCY_OFFSET_MS,
 } from '../../audio/wavCodec.ts'
+import { peakToMeterRatio } from '../../domain/automation.ts'
 import {
   computeNoiseFloorFromSamples,
   computeOnsetThreshold,
+  computeRecommendedInputGainDb,
   computeTapCalibrationOffsetMs,
   detectOnsetDeltasFromPeaks,
+  MAX_INPUT_GAIN_DB,
+  MIN_INPUT_GAIN_DB,
   ONSET_CALIBRATION_BEAT_MS,
   ONSET_CALIBRATION_BEATS,
   ONSET_CALIBRATION_COUNT_IN_BEATS,
@@ -84,6 +93,55 @@ function getRequiredChannelsForMode(mode: InputChannelMode): number {
   return 1
 }
 
+function formatSignedGainDb(db: number): string {
+  return db > 0 ? `+${db} dB` : `${db} dB`
+}
+
+function formatMeasuredDb(db: number | null): string {
+  return db === null ? '-∞ dB' : `${Math.round(db)} dB`
+}
+
+function estimateNativeRawMixedPeak(
+  channelPeaks: readonly number[],
+  mode: InputChannelMode,
+): number {
+  switch (mode) {
+    case 'ch1':
+      return channelPeaks[0] ?? 0
+    case 'ch2':
+      return channelPeaks[1] ?? 0
+    case 'ch3':
+      return channelPeaks[2] ?? 0
+    case 'ch4':
+      return channelPeaks[3] ?? 0
+    case 'ch3-4':
+      return (channelPeaks[2] ?? 0) + (channelPeaks[3] ?? 0)
+    default: {
+      let sum = 0
+      for (let i = 0; i < channelPeaks.length; i++) {
+        sum += channelPeaks[i] ?? 0
+      }
+      return sum
+    }
+  }
+}
+
+function updateMeterBarDom(
+  fillEl: HTMLDivElement | null,
+  dbEl: HTMLSpanElement | null,
+  peak: number,
+): void {
+  const ratio = peakToMeterRatio(peak)
+  if (fillEl) {
+    fillEl.style.transform = `scaleX(${ratio})`
+    fillEl.dataset.level = peak >= 0.9 ? 'peak' : peak >= 0.5 ? 'warn' : 'ok'
+  }
+  if (dbEl) {
+    dbEl.textContent =
+      peak > 0.0001 ? `${Math.max(-60, Math.round(20 * Math.log10(peak)))} dB` : '-∞'
+  }
+}
+
 const LATENCY_PRESETS: readonly {
   readonly ms: number
   readonly label: string
@@ -135,12 +193,15 @@ async function listAudioDevices(
 
 export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationModalProps) {
   const {
+    project,
     manualLatencyOffsetMs,
     setManualLatencyOffsetMs,
     inputChannelMode,
     setInputChannelMode,
     inputDeviceId,
     setInputDeviceId,
+    inputGainDb,
+    setInputGainDb,
     outputDeviceId,
     setOutputDeviceId,
     supportsOutputDeviceSelection,
@@ -176,6 +237,11 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
   const [onsetResult, setOnsetResult] = useState<OnsetCalibrationResult | null>(null)
   const [onsetError, setOnsetError] = useState<string | null>(null)
   const [inputTestActive, setInputTestActive] = useState(false)
+  const [autoGainRemainingSec, setAutoGainRemainingSec] = useState<number | null>(null)
+  const [autoGainFeedback, setAutoGainFeedback] = useState<{
+    readonly kind: 'ok' | 'warn'
+    readonly message: string
+  } | null>(null)
   const [prevOpen, setPrevOpen] = useState(open)
   if (open !== prevOpen) {
     setPrevOpen(open)
@@ -184,6 +250,9 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
     } else {
       if (inputTestActive) {
         setInputTestActive(false)
+      }
+      if (autoGainRemainingSec !== null) {
+        setAutoGainRemainingSec(null)
       }
       if (testRunning) {
         setTestRunning(false)
@@ -197,9 +266,11 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
   const [inputTestError, setInputTestError] = useState<string | null>(null)
 
   const inputChannelModeRef = useRef(inputChannelMode)
+  const inputGainDbRef = useRef(inputGainDb)
   useLayoutEffect(() => {
     inputChannelModeRef.current = inputChannelMode
-  }, [inputChannelMode])
+    inputGainDbRef.current = inputGainDb
+  }, [inputChannelMode, inputGainDb])
 
   const clickTimesRef = useRef<number[]>([])
   const timersRef = useRef<number[]>([])
@@ -221,7 +292,47 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
   const onsetNativeActiveRef = useRef(false)
   const meterFillRefs = useRef<(HTMLDivElement | null)[]>([])
   const meterDbRefs = useRef<(HTMLSpanElement | null)[]>([])
+  const adjustedMeterFillRef = useRef<HTMLDivElement | null>(null)
+  const adjustedMeterDbRef = useRef<HTMLSpanElement | null>(null)
   const mixWarnRef = useRef<HTMLParagraphElement | null>(null)
+  const autoGainActiveRef = useRef(false)
+  const autoGainMaxRawPeakRef = useRef(0)
+  const autoGainTimersRef = useRef<number[]>([])
+  const autoGainGenRef = useRef(0)
+
+  const clearAutoGainTimers = useCallback(() => {
+    autoGainGenRef.current += 1
+    autoGainActiveRef.current = false
+    for (const id of autoGainTimersRef.current) {
+      window.clearTimeout(id)
+    }
+    autoGainTimersRef.current = []
+  }, [])
+
+  const cancelAutoGain = useCallback(() => {
+    clearAutoGainTimers()
+    setAutoGainRemainingSec(null)
+  }, [clearAutoGainTimers])
+
+  const hasActiveTrackMonitor = project.tracks.some(
+    (track) => track.kind === 'audio' && track.monitorEnabled === true,
+  )
+
+  const applyInputGainDb = useCallback(
+    (nextDb: number) => {
+      setInputGainDb(nextDb)
+      if (inputTestNativeActiveRef.current && !hasActiveTrackMonitor) {
+        void startNativeMonitor({
+          inputDeviceId,
+          channelMode: inputChannelModeRef.current,
+          outputEnabled: false,
+          scope: 'test',
+          inputGainDb: nextDb,
+        }).catch(() => {})
+      }
+    },
+    [hasActiveTrackMonitor, inputDeviceId, setInputGainDb],
+  )
 
   const clearTestTimers = useCallback(() => {
     for (const id of timersRef.current) {
@@ -270,9 +381,10 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
   }, [])
 
   const stopInputTest = useCallback(() => {
+    cancelAutoGain()
     releaseInputTestResources()
     setInputTestActive(false)
-  }, [releaseInputTestResources])
+  }, [cancelAutoGain, releaseInputTestResources])
 
   const releaseOnsetTestResources = useCallback(() => {
     onsetGenRef.current += 1
@@ -326,26 +438,16 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
     onClose()
   }, [clearTestTimers, stopInputTest, stopOnsetTest, onClose])
 
-  const startInputTest = useCallback(async () => {
+  const startInputTest = useCallback(async (): Promise<boolean> => {
     stopOnsetTest()
-    stopInputTest()
+    releaseInputTestResources()
     const myGen = inputTestGenRef.current
     setInputTestError(null)
     setInputTestInfo(null)
     setInputTestActive(true)
 
     const updateMeterDom = (ch: number, peak: number) => {
-      const clamped = Math.min(1, Math.max(0, peak))
-      const fillEl = meterFillRefs.current[ch]
-      if (fillEl) {
-        fillEl.style.transform = `scaleX(${clamped})`
-        fillEl.dataset.level = clamped >= 0.95 ? 'peak' : clamped >= 0.65 ? 'warn' : 'ok'
-      }
-      const dbEl = meterDbRefs.current[ch]
-      if (dbEl) {
-        dbEl.textContent =
-          peak > 0.0001 ? `${Math.max(-60, Math.round(20 * Math.log10(peak)))} dB` : '-∞'
-      }
+      updateMeterBarDom(meterFillRefs.current[ch] ?? null, meterDbRefs.current[ch] ?? null, peak)
     }
 
     try {
@@ -355,10 +457,11 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
           channelMode: inputChannelMode,
           outputEnabled: false,
           scope: 'test',
+          inputGainDb: inputGainDbRef.current,
         })
         if (myGen !== inputTestGenRef.current) {
           void stopNativeMonitor('test').catch(() => {})
-          return
+          return false
         }
         inputTestNativeActiveRef.current = true
         const detectedChannels = Math.max(1, Math.min(8, started.channelCount))
@@ -385,6 +488,20 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
               for (let ch = 0; ch < detectedChannels; ch++) {
                 updateMeterDom(ch, levels.channelPeaks[ch] ?? 0)
               }
+              updateMeterBarDom(
+                adjustedMeterFillRef.current,
+                adjustedMeterDbRef.current,
+                levels.monoPeak,
+              )
+              if (autoGainActiveRef.current) {
+                const rawPeak = estimateNativeRawMixedPeak(
+                  levels.channelPeaks,
+                  inputChannelModeRef.current,
+                )
+                if (rawPeak > autoGainMaxRawPeakRef.current) {
+                  autoGainMaxRawPeakRef.current = rawPeak
+                }
+              }
             })
             .catch(() => {})
             .finally(() => {
@@ -393,7 +510,7 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
         }
         pollNativeLevels()
         inputTestIntervalRef.current = window.setInterval(pollNativeLevels, 50)
-        return
+        return true
       }
 
       const shared = getLiveSharedMonitorStream()
@@ -433,7 +550,7 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
               // ignore
             }
           }
-          return
+          return false
         }
         stream = acquired.stream
         inputTestOwnsStreamRef.current = true
@@ -456,8 +573,9 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
         await ctx.resume()
       }
       if (myGen !== inputTestGenRef.current) {
-        stopInputTest()
-        return
+        releaseInputTestResources()
+        setInputTestActive(false)
+        return false
       }
 
       const source = ctx.createMediaStreamSource(stream)
@@ -486,12 +604,14 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
       })
 
       let lowMixSinceMs: number | null = null
+      let highMixSinceMs: number | null = null
       let lastWarnText = ''
       const tick = () => {
         if (myGen !== inputTestGenRef.current) {
           return
         }
         let maxChPeak = 0
+        let hotChannelCount = 0
         for (let ch = 0; ch < analysers.length; ch++) {
           const buf = buffers[ch]
           analysers[ch].getFloatTimeDomainData(buf)
@@ -501,10 +621,19 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
             if (abs > peak) peak = abs
           }
           if (peak > maxChPeak) maxChPeak = peak
+          if (peak >= 0.1) hotChannelCount += 1
           updateMeterDom(ch, peak)
         }
         const mode = inputChannelModeRef.current
         const mixedPeak = computeMonoMixedPeak(buffers, mode)
+        if (autoGainActiveRef.current && mixedPeak > autoGainMaxRawPeakRef.current) {
+          autoGainMaxRawPeakRef.current = mixedPeak
+        }
+        const adjustedPeak = Math.abs(
+          applyZeroLatencySoftClip(mixedPeak * inputGainDbToLinear(inputGainDbRef.current)),
+        )
+        updateMeterBarDom(adjustedMeterFillRef.current, adjustedMeterDbRef.current, adjustedPeak)
+
         const nowMs = performance.now()
         let nextWarnText = ''
         if (maxChPeak >= 0.015 && mixedPeak < maxChPeak * 0.15) {
@@ -519,6 +648,18 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
         } else {
           lowMixSinceMs = null
         }
+
+        if (mode === 'auto-mono' && hotChannelCount >= 2 && mixedPeak >= 0.95) {
+          if (highMixSinceMs === null) {
+            highMixSinceMs = nowMs
+          } else if (nextWarnText.length === 0 && nowMs - highMixSinceMs >= 300) {
+            nextWarnText =
+              'ステレオ合算で入力が過大（クリップ）です。『Ch 1 (L)』を選ぶか入力ゲインを下げてください'
+          }
+        } else {
+          highMixSinceMs = null
+        }
+
         const warnEl = mixWarnRef.current
         if (warnEl && nextWarnText !== lastWarnText) {
           lastWarnText = nextWarnText
@@ -528,14 +669,91 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
         inputTestRafRef.current = window.requestAnimationFrame(tick)
       }
       inputTestRafRef.current = window.requestAnimationFrame(tick)
+      return true
     } catch (error) {
       if (myGen !== inputTestGenRef.current) {
-        return
+        return false
       }
       stopInputTest()
       setInputTestError(formatMicErrorNotice(error))
+      return false
     }
-  }, [inputDeviceId, inputChannelMode, getLiveSharedMonitorStream, getAudioLatencyBreakdown, stopInputTest, stopOnsetTest])
+  }, [
+    inputDeviceId,
+    inputChannelMode,
+    getLiveSharedMonitorStream,
+    getAudioLatencyBreakdown,
+    releaseInputTestResources,
+    stopInputTest,
+    stopOnsetTest,
+  ])
+
+  const handleAutoInputGain = useCallback(async () => {
+    if (autoGainActiveRef.current) {
+      cancelAutoGain()
+      return
+    }
+    clearAutoGainTimers()
+    const myGen = autoGainGenRef.current
+    setAutoGainFeedback(null)
+
+    const isAlreadyRunning =
+      inputTestActive &&
+      (inputTestCtxRef.current !== null || inputTestNativeActiveRef.current)
+    if (!isAlreadyRunning) {
+      autoGainActiveRef.current = true
+      const started = await startInputTest()
+      if (!started || myGen !== autoGainGenRef.current) {
+        if (myGen === autoGainGenRef.current) {
+          autoGainActiveRef.current = false
+        }
+        return
+      }
+    }
+
+    autoGainMaxRawPeakRef.current = 0
+    autoGainActiveRef.current = true
+    setAutoGainRemainingSec(3)
+
+    const t1 = window.setTimeout(() => {
+      if (myGen !== autoGainGenRef.current || !autoGainActiveRef.current) return
+      setAutoGainRemainingSec(2)
+    }, 1000)
+    const t2 = window.setTimeout(() => {
+      if (myGen !== autoGainGenRef.current || !autoGainActiveRef.current) return
+      setAutoGainRemainingSec(1)
+    }, 2000)
+    const t3 = window.setTimeout(() => {
+      if (myGen !== autoGainGenRef.current || !autoGainActiveRef.current) return
+      autoGainActiveRef.current = false
+      autoGainTimersRef.current = []
+      setAutoGainRemainingSec(null)
+
+      const result = computeRecommendedInputGainDb(
+        autoGainMaxRawPeakRef.current,
+        inputGainDbRef.current,
+      )
+      if (result.status === 'ok') {
+        applyInputGainDb(result.recommendedGainDb)
+        setAutoGainFeedback({
+          kind: 'ok',
+          message: `適正レベル（目標 -12 dB）に合わせて ${formatSignedGainDb(result.recommendedGainDb)} に調整しました`,
+        })
+      } else if (result.status === 'clipping') {
+        applyInputGainDb(result.recommendedGainDb)
+        setAutoGainFeedback({
+          kind: 'warn',
+          message: `IF 側の入力が大きすぎます（実測 ${formatMeasuredDb(result.rawPeakDb)}）。IF 本体の GAIN ツマミを少し下げてください`,
+        })
+      } else {
+        setAutoGainFeedback({
+          kind: 'warn',
+          message: `入力が極端に小さすぎます（実測 ${formatMeasuredDb(result.rawPeakDb)}）。IF 本体の GAIN ツマミ・ギターは INPUT 2 の HI-Z ON・+48V・Windows サウンド設定の録音レベルを確認してください`,
+        })
+      }
+    }, 3000)
+    autoGainTimersRef.current = [t1, t2, t3]
+  }, [applyInputGainDb, cancelAutoGain, clearAutoGainTimers, inputTestActive, startInputTest])
 
   const refreshAudioDevices = useCallback(async () => {
     setDevicesLoading(true)
@@ -556,6 +774,7 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
   useEffect(() => {
     if (!open) {
       clearTestTimers()
+      clearAutoGainTimers()
       releaseInputTestResources()
       releaseOnsetTestResources()
       return
@@ -575,6 +794,7 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
     return () => {
       active = false
       clearTestTimers()
+      clearAutoGainTimers()
       releaseInputTestResources()
       releaseOnsetTestResources()
     }
@@ -582,6 +802,7 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
     open,
     supportsOutputDeviceSelection,
     clearTestTimers,
+    clearAutoGainTimers,
     releaseInputTestResources,
     releaseOnsetTestResources,
   ])
@@ -1082,6 +1303,7 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
               stopInputTest()
               setInputTestInfo(null)
               setInputTestError(null)
+              setAutoGainFeedback(null)
               setInputDeviceId(e.target.value)
             }}
             className={styles.deviceSelect}
@@ -1149,6 +1371,27 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
                     </span>
                   </div>
                 ))}
+                <div
+                  className={`${styles.meterRow} ${styles.meterRowAdjusted}`}
+                  data-testid="input-test-adjusted-meter"
+                >
+                  <span className={`${styles.meterLabel} ${styles.meterLabelAdjusted}`}>
+                    調整後
+                  </span>
+                  <div className={styles.meterTrack}>
+                    <div
+                      ref={adjustedMeterFillRef}
+                      className={styles.meterFill}
+                      data-level="ok"
+                    />
+                  </div>
+                  <span
+                    ref={adjustedMeterDbRef}
+                    className={`${styles.meterDb} tabular-nums`}
+                  >
+                    -∞
+                  </span>
+                </div>
               </div>
               <p
                 ref={mixWarnRef}
@@ -1188,6 +1431,80 @@ export function LatencyCalibrationModal({ open, onClose }: LatencyCalibrationMod
           <p className={styles.hint}>
             ギター／マイクを 1 本だけ接続したオーディオ IF でも、両耳（L/R 均等）からモニター・録音されます。
           </p>
+
+          <div className={styles.gainControlBlock}>
+            <div className={styles.sectionHeader}>
+              <label htmlFor="input-gain-slider" className={styles.gainLabel}>
+                入力ゲイン（デバイス別保存）
+              </label>
+              <div className={styles.headerActions}>
+                <span
+                  className={`${styles.gainValue} tabular-nums`}
+                  data-testid="input-gain-value"
+                >
+                  {formatSignedGainDb(inputGainDb)}
+                </span>
+                <button
+                  type="button"
+                  className={styles.resetBtn}
+                  onClick={() => {
+                    setAutoGainFeedback(null)
+                    applyInputGainDb(0)
+                  }}
+                  disabled={inputGainDb === 0}
+                  aria-label="入力ゲインを 0 dB にリセット"
+                  data-testid="input-gain-reset-btn"
+                >
+                  <RotateCcw size={12} aria-hidden="true" />
+                  <span>0 dB</span>
+                </button>
+                <button
+                  type="button"
+                  className={`${styles.resetBtn} ${
+                    autoGainRemainingSec !== null ? styles.testBtnActive : ''
+                  }`}
+                  onClick={() => void handleAutoInputGain()}
+                  aria-pressed={autoGainRemainingSec !== null}
+                  data-testid="auto-input-gain-btn"
+                >
+                  <Zap size={12} aria-hidden="true" />
+                  <span>
+                    {autoGainRemainingSec !== null
+                      ? `演奏して計測中… ${autoGainRemainingSec}s`
+                      : '自動調整（3秒）'}
+                  </span>
+                </button>
+              </div>
+            </div>
+            <div className={styles.controlRow}>
+              <input
+                id="input-gain-slider"
+                type="range"
+                min={MIN_INPUT_GAIN_DB}
+                max={MAX_INPUT_GAIN_DB}
+                step={1}
+                value={inputGainDb}
+                onChange={(e) => {
+                  setAutoGainFeedback(null)
+                  applyInputGainDb(Number(e.target.value))
+                }}
+                className={styles.rangeInput}
+                aria-label="入力ゲイン（dB）"
+                data-testid="input-gain-slider"
+              />
+            </div>
+            {autoGainFeedback && (
+              <p
+                className={
+                  autoGainFeedback.kind === 'warn' ? styles.warnHint : styles.gainOkHint
+                }
+                role="status"
+                data-testid="auto-input-gain-feedback"
+              >
+                {autoGainFeedback.message}
+              </p>
+            )}
+          </div>
         </div>
 
         {supportsOutputDeviceSelection && (

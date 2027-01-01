@@ -3,6 +3,24 @@ import AVFoundation
 import Capacitor
 import os.lock
 
+@inline(__always)
+private func inputGainDbToLinear(_ db: Double) -> Float {
+    guard db.isFinite else { return 1.0 }
+    let clamped = min(36.0, max(-24.0, db))
+    return Float(pow(10.0, clamped / 20.0))
+}
+
+@inline(__always)
+private func applyInputGainAndSoftClip(_ sample: Float, gainLinear: Float) -> Float {
+    let scaled = sample * gainLinear
+    let absVal = abs(scaled)
+    if absVal <= 0.85 {
+        return scaled
+    }
+    let shaped: Float = 0.85 + 0.14 * tanh((absVal - 0.85) / 0.14)
+    return scaled < 0 ? -shaped : shaped
+}
+
 private enum NativeChannelMode: String {
     case autoMono = "auto-mono"
     case ch1 = "ch1"
@@ -42,7 +60,7 @@ private enum NativeChannelMode: String {
             }
             sum = acc
         }
-        return max(-1.0, min(1.0, sum))
+        return sum
     }
 }
 
@@ -57,6 +75,7 @@ private final class MonoRingBuffer {
     private let maxLagFrames: Int = 384
     private var rtOutputEnabled: Bool = false
     private var rtChannelMode: NativeChannelMode = .autoMono
+    private var rtInputGainLinear: Float = 1.0
 
     init(capacityPowerOfTwo: Int = 8192) {
         self.capacity = capacityPowerOfTwo
@@ -74,16 +93,17 @@ private final class MonoRingBuffer {
         lock.deallocate()
     }
 
-    func updateRealtimeConfig(outputEnabled: Bool, channelMode: NativeChannelMode) {
+    func updateRealtimeConfig(outputEnabled: Bool, channelMode: NativeChannelMode, inputGainLinear: Float) {
         os_unfair_lock_lock(lock)
         rtOutputEnabled = outputEnabled
         rtChannelMode = channelMode
+        rtInputGainLinear = inputGainLinear
         os_unfair_lock_unlock(lock)
     }
 
-    func readRealtimeConfig() -> (outputEnabled: Bool, channelMode: NativeChannelMode) {
+    func readRealtimeConfig() -> (outputEnabled: Bool, channelMode: NativeChannelMode, inputGainLinear: Float) {
         os_unfair_lock_lock(lock)
-        let snapshot = (rtOutputEnabled, rtChannelMode)
+        let snapshot = (rtOutputEnabled, rtChannelMode, rtInputGainLinear)
         os_unfair_lock_unlock(lock)
         return snapshot
     }
@@ -181,6 +201,7 @@ public final class NativeAudioInputPlugin: CAPPlugin, CAPBridgedPlugin {
     private var recordingLimitReached: Bool = false
     private var currentInputDeviceId: String = ""
     private var currentChannelMode: NativeChannelMode = .autoMono
+    private var currentInputGainLinear: Float = 1.0
     private var activeInputLabel: String = ""
     private var activeInputUid: String = ""
     private var activeChannelCount: Int = 1
@@ -252,6 +273,7 @@ public final class NativeAudioInputPlugin: CAPPlugin, CAPBridgedPlugin {
         let channelMode = NativeChannelMode.parse(call.getString("channelMode"))
         let outputEnabled = call.getBool("outputEnabled") ?? true
         let scope = call.getString("scope") ?? (outputEnabled ? "track" : "test")
+        let requestedGainDb = call.getDouble("inputGainDb")
 
         ensureRecordPermission { [weak self] granted in
             guard let self else {
@@ -275,9 +297,13 @@ public final class NativeAudioInputPlugin: CAPPlugin, CAPBridgedPlugin {
                     }
                     self.currentChannelMode = channelMode
                     self.currentInputDeviceId = inputDeviceId
+                    if let requestedGainDb {
+                        self.currentInputGainLinear = inputGainDbToLinear(requestedGainDb)
+                    }
+                    let gainLinear = self.currentInputGainLinear
                     let effectiveOutput = self.shouldOutputMonitorLocked
                     self.stateLock.unlock()
-                    self.ringBuffer.updateRealtimeConfig(outputEnabled: effectiveOutput, channelMode: channelMode)
+                    self.ringBuffer.updateRealtimeConfig(outputEnabled: effectiveOutput, channelMode: channelMode, inputGainLinear: gainLinear)
 
                     if wasRunning && prevDeviceId == inputDeviceId, let engine = self.engine {
                         engine.mainMixerNode.outputVolume = effectiveOutput ? 1.0 : 0.0
@@ -305,8 +331,9 @@ public final class NativeAudioInputPlugin: CAPPlugin, CAPBridgedPlugin {
                     let keepRunning = self.isAnyMonitorActiveLocked || self.isRecording
                     let effectiveOutput = self.shouldOutputMonitorLocked
                     let fallbackMode = self.currentChannelMode
+                    let fallbackGain = self.currentInputGainLinear
                     self.stateLock.unlock()
-                    self.ringBuffer.updateRealtimeConfig(outputEnabled: effectiveOutput, channelMode: fallbackMode)
+                    self.ringBuffer.updateRealtimeConfig(outputEnabled: effectiveOutput, channelMode: fallbackMode, inputGainLinear: fallbackGain)
                     if keepRunning {
                         self.engine?.mainMixerNode.outputVolume = effectiveOutput ? 1.0 : 0.0
                     } else {
@@ -333,8 +360,9 @@ public final class NativeAudioInputPlugin: CAPPlugin, CAPBridgedPlugin {
             let keepRunning = self.isAnyMonitorActiveLocked || self.isRecording
             let effectiveOutput = self.shouldOutputMonitorLocked
             let mode = self.currentChannelMode
+            let gainLinear = self.currentInputGainLinear
             self.stateLock.unlock()
-            self.ringBuffer.updateRealtimeConfig(outputEnabled: effectiveOutput, channelMode: mode)
+            self.ringBuffer.updateRealtimeConfig(outputEnabled: effectiveOutput, channelMode: mode, inputGainLinear: gainLinear)
 
             if keepRunning {
                 self.engine?.mainMixerNode.outputVolume = effectiveOutput ? 1.0 : 0.0
@@ -374,6 +402,7 @@ public final class NativeAudioInputPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func startRecording(_ call: CAPPluginCall) {
         let inputDeviceId = (call.getString("inputDeviceId") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let channelMode = NativeChannelMode.parse(call.getString("channelMode"))
+        let requestedGainDb = call.getDouble("inputGainDb")
 
         ensureRecordPermission { [weak self] granted in
             guard let self else {
@@ -392,10 +421,14 @@ public final class NativeAudioInputPlugin: CAPPlugin, CAPBridgedPlugin {
                     let wasRunning = self.engine?.isRunning == true
                     self.currentChannelMode = channelMode
                     self.currentInputDeviceId = inputDeviceId
+                    if let requestedGainDb {
+                        self.currentInputGainLinear = inputGainDbToLinear(requestedGainDb)
+                    }
+                    let gainLinear = self.currentInputGainLinear
                     self.recordingPcmData.removeAll(keepingCapacity: false)
                     self.recordingLimitReached = false
                     self.stateLock.unlock()
-                    self.ringBuffer.updateRealtimeConfig(outputEnabled: shouldOutput, channelMode: channelMode)
+                    self.ringBuffer.updateRealtimeConfig(outputEnabled: shouldOutput, channelMode: channelMode, inputGainLinear: gainLinear)
 
                     let fellBack: Bool
                     if wasRunning && prevDeviceId == inputDeviceId, let engine = self.engine {
@@ -623,8 +656,9 @@ public final class NativeAudioInputPlugin: CAPPlugin, CAPBridgedPlugin {
         latestChannelPeaks = Array(repeating: 0.0, count: chCount)
         latestMonoPeak = 0.0
         let initialMode = currentChannelMode
+        let initialGainLinear = currentInputGainLinear
         stateLock.unlock()
-        ringBuffer.updateRealtimeConfig(outputEnabled: outputEnabled, channelMode: initialMode)
+        ringBuffer.updateRealtimeConfig(outputEnabled: outputEnabled, channelMode: initialMode, inputGainLinear: initialGainLinear)
 
         let stereoMonitorFormat = AVAudioFormat(
             standardFormatWithSampleRate: inputFormat.sampleRate,
@@ -637,7 +671,7 @@ public final class NativeAudioInputPlugin: CAPPlugin, CAPBridgedPlugin {
             let frames = Int(frameCount)
             guard frames > 0 else { return noErr }
 
-            let (shouldPushMonitor, mode) = self.ringBuffer.readRealtimeConfig()
+            let (shouldPushMonitor, mode, gainLinear) = self.ringBuffer.readRealtimeConfig()
             guard shouldPushMonitor else { return noErr }
 
             let abl = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: audioBufferListPointer))
@@ -648,22 +682,24 @@ public final class NativeAudioInputPlugin: CAPPlugin, CAPBridgedPlugin {
                 if let ptr = abl[0].mData?.assumingMemoryBound(to: Float.self) {
                     self.ringBuffer.writeFrames(count: frames) { i in
                         let base = i * totalChannels
-                        return mode.mixSample(
+                        let raw = mode.mixSample(
                             channelAt: { ch in ptr[base + ch] },
                             channelCount: totalChannels
                         )
+                        return applyInputGainAndSoftClip(raw, gainLinear: gainLinear)
                     }
                 }
             } else {
                 let totalChannels = min(Self.maxMeterChannels, abl.count)
                 self.ringBuffer.writeFrames(count: frames) { i in
-                    mode.mixSample(
+                    let raw = mode.mixSample(
                         channelAt: { ch in
                             guard let ptr = abl[ch].mData?.assumingMemoryBound(to: Float.self) else { return 0 }
                             return ptr[i]
                         },
                         channelCount: totalChannels
                     )
+                    return applyInputGainAndSoftClip(raw, gainLinear: gainLinear)
                 }
             }
             return noErr
@@ -684,7 +720,7 @@ public final class NativeAudioInputPlugin: CAPPlugin, CAPBridgedPlugin {
                 return noErr
             }
 
-            let (shouldOutput, _) = self.ringBuffer.readRealtimeConfig()
+            let (shouldOutput, _, _) = self.ringBuffer.readRealtimeConfig()
             guard shouldOutput else {
                 for buf in abl {
                     if let ptr = buf.mData?.assumingMemoryBound(to: Float.self) {
@@ -737,7 +773,7 @@ public final class NativeAudioInputPlugin: CAPPlugin, CAPBridgedPlugin {
         self.engine = nil
         self.sinkNode = nil
         self.sourceNode = nil
-        self.ringBuffer.updateRealtimeConfig(outputEnabled: false, channelMode: .autoMono)
+        self.ringBuffer.updateRealtimeConfig(outputEnabled: false, channelMode: .autoMono, inputGainLinear: 1.0)
         self.ringBuffer.reset()
     }
 
@@ -774,6 +810,7 @@ public final class NativeAudioInputPlugin: CAPPlugin, CAPBridgedPlugin {
 
         stateLock.lock()
         let mode = currentChannelMode
+        let gainLinear = currentInputGainLinear
         let recordingNow = isRecording
         let maxSamples = maxRecordingSamples
         let recordedSamples = recordingPcmData.count / 2
@@ -796,7 +833,8 @@ public final class NativeAudioInputPlugin: CAPPlugin, CAPBridgedPlugin {
         var pcmChunk: [Int16] = captureFrames > 0 ? [Int16](repeating: 0, count: captureFrames) : []
 
         for i in 0..<frames {
-            let mixed = mode.mixSample(channelAt: { ch in channelData[ch][i] }, channelCount: chCount)
+            let rawMixed = mode.mixSample(channelAt: { ch in channelData[ch][i] }, channelCount: chCount)
+            let mixed = applyInputGainAndSoftClip(rawMixed, gainLinear: gainLinear)
             let absMixed = abs(mixed)
             if absMixed > monoPeak { monoPeak = absMixed }
             if i < captureFrames {

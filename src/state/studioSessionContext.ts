@@ -58,6 +58,8 @@ export interface StudioSessionContextValue {
   readonly setInputChannelMode: (mode: InputChannelMode) => void
   readonly inputDeviceId: string
   readonly setInputDeviceId: (deviceId: string) => void
+  readonly inputGainDb: number
+  readonly setInputGainDb: (gainDb: number) => void
   readonly outputDeviceId: string
   readonly setOutputDeviceId: (deviceId: string) => Promise<boolean>
   readonly supportsOutputDeviceSelection: boolean

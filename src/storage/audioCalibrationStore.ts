@@ -6,6 +6,13 @@ export const DEFAULT_INPUT_CHANNEL_MODE: InputChannelMode = 'auto-mono'
 export const DEFAULT_LOW_LATENCY_MONITOR_MODE = true as const
 export const DEFAULT_METRONOME_VOLUME = 0.7 as const
 export const DEFAULT_OUTPUT_DEVICE_ID = '' as const
+export const DEFAULT_INPUT_GAIN_DB = 0 as const
+export const MIN_INPUT_GAIN_DB = -24 as const
+export const MAX_INPUT_GAIN_DB = 36 as const
+export const AUTO_GAIN_TARGET_DBFS = -12 as const
+
+const DEFAULT_GAIN_DEVICE_KEY = '__default__'
+const MAX_SAVED_DEVICE_GAINS = 16
 
 export interface AudioCalibrationData {
   readonly manualLatencyOffsetMs: number
@@ -14,6 +21,8 @@ export interface AudioCalibrationData {
   readonly outputDeviceId: string
   readonly lowLatencyMonitorMode: boolean
   readonly metronomeVolume: number
+  readonly inputGainDb: number
+  readonly inputGainByDevice: Readonly<Record<string, number>>
   readonly updatedAt: number
 }
 
@@ -59,6 +68,36 @@ export function sanitizeOutputDeviceId(value: unknown): string {
   return value.trim().slice(0, 256)
 }
 
+export function sanitizeInputGainDb(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return DEFAULT_INPUT_GAIN_DB
+  }
+  const clamped = Math.min(MAX_INPUT_GAIN_DB, Math.max(MIN_INPUT_GAIN_DB, value))
+  const rounded = Math.round(clamped * 2) / 2
+  return Object.is(rounded, -0) ? 0 : rounded
+}
+
+function sanitizeInputGainByDevice(value: unknown): Record<string, number> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return {}
+  }
+  const result: Record<string, number> = {}
+  let count = 0
+  for (const [rawKey, rawVal] of Object.entries(value as Record<string, unknown>)) {
+    if (count >= MAX_SAVED_DEVICE_GAINS) break
+    const key = rawKey.trim().slice(0, 256)
+    if (!key || typeof rawVal !== 'number' || !Number.isFinite(rawVal)) continue
+    const existed = Object.prototype.hasOwnProperty.call(result, key)
+    result[key] = sanitizeInputGainDb(rawVal)
+    if (!existed) count += 1
+  }
+  return result
+}
+
+function resolveGainDeviceKey(deviceId: string): string {
+  return deviceId || DEFAULT_GAIN_DEVICE_KEY
+}
+
 function createDefaultCalibration(): AudioCalibrationData {
   return {
     manualLatencyOffsetMs: 0,
@@ -67,6 +106,8 @@ function createDefaultCalibration(): AudioCalibrationData {
     outputDeviceId: DEFAULT_OUTPUT_DEVICE_ID,
     lowLatencyMonitorMode: DEFAULT_LOW_LATENCY_MONITOR_MODE,
     metronomeVolume: DEFAULT_METRONOME_VOLUME,
+    inputGainDb: DEFAULT_INPUT_GAIN_DB,
+    inputGainByDevice: {},
     updatedAt: 0,
   }
 }
@@ -104,6 +145,8 @@ export function loadAudioCalibration(injectedStorage?: StorageLike): AudioCalibr
       outputDeviceId: sanitizeOutputDeviceId(parsed.outputDeviceId),
       lowLatencyMonitorMode: sanitizeLowLatencyMonitorMode(parsed.lowLatencyMonitorMode),
       metronomeVolume: sanitizeMetronomeVolume(parsed.metronomeVolume),
+      inputGainDb: sanitizeInputGainDb(parsed.inputGainDb),
+      inputGainByDevice: sanitizeInputGainByDevice(parsed.inputGainByDevice),
       updatedAt:
         typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt)
           ? parsed.updatedAt
@@ -119,6 +162,31 @@ export function saveAudioCalibration(
   injectedStorage?: StorageLike,
 ): AudioCalibrationData {
   const current = loadAudioCalibration(injectedStorage)
+  const nextInputDeviceId =
+    patch.inputDeviceId !== undefined
+      ? sanitizeInputDeviceId(patch.inputDeviceId)
+      : current.inputDeviceId
+  const gainMap: Record<string, number> =
+    patch.inputGainByDevice !== undefined
+      ? sanitizeInputGainByDevice(patch.inputGainByDevice)
+      : { ...current.inputGainByDevice }
+  const deviceKey = resolveGainDeviceKey(nextInputDeviceId)
+
+  let nextInputGainDb = current.inputGainDb
+  if (patch.inputGainDb !== undefined) {
+    nextInputGainDb = sanitizeInputGainDb(patch.inputGainDb)
+    delete gainMap[deviceKey]
+    gainMap[deviceKey] = nextInputGainDb
+    const keys = Object.keys(gainMap)
+    while (keys.length > MAX_SAVED_DEVICE_GAINS) {
+      delete gainMap[keys.shift()!]
+    }
+  } else if (patch.inputDeviceId !== undefined && nextInputDeviceId !== current.inputDeviceId) {
+    nextInputGainDb = Object.prototype.hasOwnProperty.call(gainMap, deviceKey)
+      ? gainMap[deviceKey]
+      : DEFAULT_INPUT_GAIN_DB
+  }
+
   const next: AudioCalibrationData = {
     manualLatencyOffsetMs:
       patch.manualLatencyOffsetMs !== undefined
@@ -128,10 +196,7 @@ export function saveAudioCalibration(
       patch.inputChannelMode !== undefined
         ? sanitizeInputChannelMode(patch.inputChannelMode)
         : current.inputChannelMode,
-    inputDeviceId:
-      patch.inputDeviceId !== undefined
-        ? sanitizeInputDeviceId(patch.inputDeviceId)
-        : current.inputDeviceId,
+    inputDeviceId: nextInputDeviceId,
     outputDeviceId:
       patch.outputDeviceId !== undefined
         ? sanitizeOutputDeviceId(patch.outputDeviceId)
@@ -144,6 +209,8 @@ export function saveAudioCalibration(
       patch.metronomeVolume !== undefined
         ? sanitizeMetronomeVolume(patch.metronomeVolume)
         : current.metronomeVolume,
+    inputGainDb: nextInputGainDb,
+    inputGainByDevice: gainMap,
     updatedAt: Date.now(),
   }
   const storage = injectedStorage ?? resolveDefaultStorage()
@@ -167,6 +234,34 @@ export function saveManualLatencyOffsetMs(
 ): number {
   return saveAudioCalibration({ manualLatencyOffsetMs: offsetMs }, injectedStorage)
     .manualLatencyOffsetMs
+}
+
+export interface RecommendedInputGainResult {
+  readonly recommendedGainDb: number
+  readonly status: 'ok' | 'too-quiet' | 'clipping'
+  readonly rawPeakDb: number | null
+}
+
+export function computeRecommendedInputGainDb(
+  measuredRawPeak: number,
+  currentGainDb = 0,
+): RecommendedInputGainResult {
+  if (!Number.isFinite(measuredRawPeak) || measuredRawPeak <= 0.0001) {
+    return {
+      recommendedGainDb: sanitizeInputGainDb(currentGainDb),
+      status: 'too-quiet',
+      rawPeakDb: null,
+    }
+  }
+  const rawPeakDb = 20 * Math.log10(measuredRawPeak)
+  const recommendedGainDb = sanitizeInputGainDb(Math.round(AUTO_GAIN_TARGET_DBFS - rawPeakDb))
+  if (rawPeakDb < -55) {
+    return { recommendedGainDb, status: 'too-quiet', rawPeakDb }
+  }
+  if (rawPeakDb >= -1.0) {
+    return { recommendedGainDb, status: 'clipping', rawPeakDb }
+  }
+  return { recommendedGainDb, status: 'ok', rawPeakDb }
 }
 
 /**

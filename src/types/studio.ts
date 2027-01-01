@@ -466,9 +466,11 @@ export interface AudioEnginePort {
     trackIds: readonly string[],
     stream: MediaStream | null,
     channelMode?: InputChannelMode,
+    inputGainDb?: number,
   ): boolean
   recoverMonitorAudio(): Promise<AudioEngineStatus>
   setMonitorChannelMode(mode: InputChannelMode): void
+  setMonitorInputGainDb(gainDb: number): void
   setLowLatencyMonitorMode(enabled: boolean): void
   setMetronomeVolume(volume: number): void
   setOutputDeviceId(deviceId: string): Promise<boolean>
@@ -520,6 +522,7 @@ export interface PrepareMicOptions {
   readonly sharedStream?: MediaStream | null
   readonly inputChannelMode?: InputChannelMode
   readonly inputDeviceId?: string
+  readonly inputGainDb?: number
 }
 
 export interface MicRecorderPort {

@@ -170,6 +170,9 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
     inputDeviceId,
     inputDeviceIdRef,
     setInputDeviceId,
+    inputGainDb,
+    inputGainDbRef,
+    setInputGainDb,
     outputDeviceId,
     setOutputDeviceId,
     supportsOutputDeviceSelection,
@@ -1094,6 +1097,7 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
           sharedStream: liveSharedStream,
           inputChannelMode: inputChannelModeRef.current,
           inputDeviceId: inputDeviceIdRef.current,
+          inputGainDb: inputGainDbRef.current,
         })
         if (myGen !== sessionGenRef.current) {
           return
@@ -1132,6 +1136,7 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
     getLiveSharedMonitorStream,
     inputChannelModeRef,
     inputDeviceIdRef,
+    inputGainDbRef,
   ])
 
   const toggleMetronome = useCallback(() => {
@@ -1835,6 +1840,8 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       setInputChannelMode,
       inputDeviceId,
       setInputDeviceId,
+      inputGainDb,
+      setInputGainDb,
       outputDeviceId,
       setOutputDeviceId,
       supportsOutputDeviceSelection,
@@ -1919,6 +1926,8 @@ export function StudioSessionProvider({ project, children }: StudioSessionProvid
       setInputChannelMode,
       inputDeviceId,
       setInputDeviceId,
+      inputGainDb,
+      setInputGainDb,
       outputDeviceId,
       setOutputDeviceId,
       supportsOutputDeviceSelection,

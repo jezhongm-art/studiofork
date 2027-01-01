@@ -15,6 +15,7 @@ export interface StartNativeMonitorOptions {
   readonly channelMode?: InputChannelMode
   readonly outputEnabled: boolean
   readonly scope?: NativeMonitorScope
+  readonly inputGainDb?: number
 }
 
 export interface NativeMonitorInfo {
@@ -39,6 +40,7 @@ export interface NativeInputLevels {
 export interface StartNativeRecordingOptions {
   readonly inputDeviceId?: string
   readonly channelMode?: InputChannelMode
+  readonly inputGainDb?: number
 }
 
 export interface NativeRecordingStartInfo {
@@ -63,12 +65,14 @@ interface NativeAudioInputPluginBridge {
     readonly channelMode: InputChannelMode
     readonly outputEnabled: boolean
     readonly scope?: NativeMonitorScope
+    readonly inputGainDb?: number
   }): Promise<Record<string, unknown>>
   stopMonitor(options?: { readonly scope?: NativeMonitorScope }): Promise<Record<string, unknown>>
   getInputLevels(): Promise<Record<string, unknown>>
   startRecording(options: {
     readonly inputDeviceId: string
     readonly channelMode: InputChannelMode
+    readonly inputGainDb?: number
   }): Promise<Record<string, unknown>>
   stopRecording(): Promise<Record<string, unknown>>
   abortRecording(): Promise<Record<string, unknown>>
@@ -201,19 +205,13 @@ export async function startNativeMonitor(
   options: StartNativeMonitorOptions,
 ): Promise<NativeMonitorInfo> {
   const plugin = requireNativePlugin()
-  const payload =
-    options.scope !== undefined
-      ? {
-          inputDeviceId: options.inputDeviceId?.trim() ?? '',
-          channelMode: options.channelMode ?? 'auto-mono',
-          outputEnabled: options.outputEnabled,
-          scope: options.scope,
-        }
-      : {
-          inputDeviceId: options.inputDeviceId?.trim() ?? '',
-          channelMode: options.channelMode ?? 'auto-mono',
-          outputEnabled: options.outputEnabled,
-        }
+  const payload = {
+    inputDeviceId: options.inputDeviceId?.trim() ?? '',
+    channelMode: options.channelMode ?? 'auto-mono',
+    outputEnabled: options.outputEnabled,
+    ...(options.scope !== undefined ? { scope: options.scope } : {}),
+    ...(options.inputGainDb !== undefined ? { inputGainDb: options.inputGainDb } : {}),
+  }
   const res = await plugin.startMonitor(payload)
   return {
     label: typeof res?.label === 'string' ? res.label : '',
@@ -253,6 +251,7 @@ export async function startNativeRecording(
   const res = await plugin.startRecording({
     inputDeviceId: options.inputDeviceId?.trim() ?? '',
     channelMode: options.channelMode ?? 'auto-mono',
+    ...(options.inputGainDb !== undefined ? { inputGainDb: options.inputGainDb } : {}),
   })
   return {
     label: typeof res?.label === 'string' ? res.label : '',

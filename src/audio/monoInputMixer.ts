@@ -24,9 +24,26 @@ export interface MonoInputMixerHandle {
   readonly ch2Gain: GainNode
   readonly channelCount: number
   readonly channelGains: readonly GainNode[]
+  readonly preGainBus: GainNode
+  readonly safetyShaper: WaveShaperNode | null
   readonly monoBus: GainNode
   setMode(mode: InputChannelMode): void
+  setInputGainDb(gainDb: number): void
   disconnect(): void
+}
+
+let cachedSoftClipCurve: Float32Array<ArrayBuffer> | null = null
+
+export function inputGainDbToLinear(gainDb: number): number {
+  const safe = Number.isFinite(gainDb) ? Math.min(36, Math.max(-24, gainDb)) : 0
+  return 10 ** (safe / 20)
+}
+
+export function applyZeroLatencySoftClip(sample: number): number {
+  const abs = Math.abs(sample)
+  if (abs <= 0.85) return sample
+  const shaped = 0.85 + 0.14 * Math.tanh((abs - 0.85) / 0.14)
+  return sample < 0 ? -shaped : shaped
 }
 
 const MIN_MIXER_CHANNELS = 2
@@ -304,6 +321,7 @@ export function createMonoInputMixer(
   source: AudioNode,
   initialMode: InputChannelMode = 'auto-mono',
   streamChannelCount?: number,
+  initialInputGainDb = 0,
 ): MonoInputMixerHandle {
   const streamCh =
     typeof streamChannelCount === 'number' && Number.isFinite(streamChannelCount)
@@ -316,20 +334,36 @@ export function createMonoInputMixer(
   const detectedChannels = clampMixerChannels(Math.max(streamCh, sourceCh))
   const splitter = ctx.createChannelSplitter(detectedChannels)
   const channelGains: GainNode[] = []
+  const preGainBus = ctx.createGain()
+  preGainBus.channelCount = 1
+  preGainBus.channelCountMode = 'explicit'
   const monoBus = ctx.createGain()
   monoBus.channelCount = 1
   monoBus.channelCountMode = 'explicit'
 
   const init = getMultiChannelModeGains(initialMode, detectedChannels)
   const now = ctx.currentTime
+  preGainBus.gain.setValueAtTime(inputGainDbToLinear(initialInputGainDb), now)
   monoBus.gain.setValueAtTime(1, now)
+
+  let safetyShaper: WaveShaperNode | null = null
+  if (typeof ctx.createWaveShaper === 'function') {
+    safetyShaper = ctx.createWaveShaper()
+    cachedSoftClipCurve ??= createZeroLatencySoftClipCurve()
+    safetyShaper.curve = cachedSoftClipCurve
+    safetyShaper.oversample = 'none'
+    preGainBus.connect(safetyShaper)
+    safetyShaper.connect(monoBus)
+  } else {
+    preGainBus.connect(monoBus)
+  }
 
   source.connect(splitter)
   for (let i = 0; i < detectedChannels; i++) {
     const gainNode = ctx.createGain()
     gainNode.gain.setValueAtTime(init[i], now)
     splitter.connect(gainNode, i)
-    gainNode.connect(monoBus)
+    gainNode.connect(preGainBus)
     channelGains.push(gainNode)
   }
 
@@ -339,6 +373,8 @@ export function createMonoInputMixer(
     ch2Gain: channelGains[1],
     channelCount: detectedChannels,
     channelGains,
+    preGainBus,
+    safetyShaper,
     monoBus,
     setMode(mode: InputChannelMode): void {
       const next = getMultiChannelModeGains(mode, detectedChannels)
@@ -347,13 +383,18 @@ export function createMonoInputMixer(
         channelGains[i].gain.setTargetAtTime(next[i], t, 0.005)
       }
     },
+    setInputGainDb(gainDb: number): void {
+      preGainBus.gain.setTargetAtTime(inputGainDbToLinear(gainDb), ctx.currentTime, 0.01)
+    },
     disconnect(): void {
       try {
         source.disconnect(splitter)
       } catch {
         // ignore
       }
-      for (const node of [splitter, ...channelGains, monoBus]) {
+      const nodes: AudioNode[] = [splitter, ...channelGains, preGainBus, monoBus]
+      if (safetyShaper) nodes.push(safetyShaper)
+      for (const node of nodes) {
         try {
           node.disconnect()
         } catch {
@@ -371,18 +412,9 @@ export function createMonoInputMixer(
 export function createZeroLatencySoftClipCurve(samples = 4096): Float32Array<ArrayBuffer> {
   const safeSamples = Math.max(256, Math.floor(samples))
   const curve = new Float32Array(new ArrayBuffer(safeSamples * 4))
-  const knee = 0.85
-  const headroom = 0.14
   for (let i = 0; i < safeSamples; i++) {
     const x = (i * 2) / (safeSamples - 1) - 1
-    const abs = Math.abs(x)
-    if (abs <= knee) {
-      curve[i] = x
-    } else {
-      const excess = abs - knee
-      const shaped = knee + headroom * Math.tanh(excess / headroom)
-      curve[i] = x < 0 ? -shaped : shaped
-    }
+    curve[i] = applyZeroLatencySoftClip(x)
   }
   return curve
 }

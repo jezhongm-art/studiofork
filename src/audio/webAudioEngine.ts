@@ -233,6 +233,7 @@ export function createWebAudioEngine({
   let monitorSourceNode: MediaStreamAudioSourceNode | null = null
   let monitorMixer: MonoInputMixerHandle | null = null
   let monitorChannelMode: InputChannelMode = 'auto-mono'
+  let monitorInputGainDb = 0
   let lowLatencyMonitorMode = true
   let lastLowLatencyActive = false
   let monitorTrackIds: string[] = []
@@ -1120,6 +1121,7 @@ export function createWebAudioEngine({
           monitorSourceNode,
           monitorChannelMode,
           streamChannelCount,
+          monitorInputGainDb,
         )
       } catch (error) {
         disconnectMonitorNode()
@@ -1129,6 +1131,7 @@ export function createWebAudioEngine({
       }
     } else {
       monitorMixer.setMode(monitorChannelMode)
+      monitorMixer.setInputGainDb(monitorInputGainDb)
     }
     const desiredSet = new Set(monitorTrackIds)
     for (const prevId of [...connectedMonitorTrackIds]) {
@@ -2361,9 +2364,13 @@ export function createWebAudioEngine({
       trackIds: readonly string[],
       stream: MediaStream | null,
       channelMode?: InputChannelMode,
+      inputGainDb?: number,
     ): boolean {
       if (channelMode !== undefined) {
         monitorChannelMode = channelMode
+      }
+      if (inputGainDb !== undefined) {
+        monitorInputGainDb = inputGainDb
       }
       if (monitorStream !== stream) {
         disconnectMonitorNode()
@@ -2446,6 +2453,13 @@ export function createWebAudioEngine({
       monitorChannelMode = mode
       if (monitorMixer) {
         monitorMixer.setMode(mode)
+      }
+    },
+
+    setMonitorInputGainDb(gainDb: number): void {
+      monitorInputGainDb = gainDb
+      if (monitorMixer) {
+        monitorMixer.setInputGainDb(gainDb)
       }
     },
 

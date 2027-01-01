@@ -90,6 +90,7 @@ export function useAudioInputMonitor({
   const [lowLatencyMonitorMode, setLowLatencyMonitorModeState] = useState<boolean>(
     initialCalibration.lowLatencyMonitorMode,
   )
+  const [inputGainDb, setInputGainDbState] = useState<number>(initialCalibration.inputGainDb)
 
   const manualLatencyOffsetMsRef = useRef(manualLatencyOffsetMs)
   const inputChannelModeRef = useRef(inputChannelMode)
@@ -97,6 +98,7 @@ export function useAudioInputMonitor({
   const outputDeviceIdRef = useRef(outputDeviceId)
   const metronomeVolumeRef = useRef(metronomeVolume)
   const lowLatencyMonitorModeRef = useRef(lowLatencyMonitorMode)
+  const inputGainDbRef = useRef(inputGainDb)
 
   useLayoutEffect(() => {
     manualLatencyOffsetMsRef.current = manualLatencyOffsetMs
@@ -105,6 +107,7 @@ export function useAudioInputMonitor({
     outputDeviceIdRef.current = outputDeviceId
     metronomeVolumeRef.current = metronomeVolume
     lowLatencyMonitorModeRef.current = lowLatencyMonitorMode
+    inputGainDbRef.current = inputGainDb
   }, [
     manualLatencyOffsetMs,
     inputChannelMode,
@@ -112,6 +115,7 @@ export function useAudioInputMonitor({
     outputDeviceId,
     metronomeVolume,
     lowLatencyMonitorMode,
+    inputGainDb,
   ])
 
   const supportsOutputDeviceSelection = useMemo(
@@ -121,6 +125,7 @@ export function useAudioInputMonitor({
 
   useEffect(() => {
     audioEngine.setMonitorChannelMode(inputChannelModeRef.current)
+    audioEngine.setMonitorInputGainDb(inputGainDbRef.current)
     audioEngine.setLowLatencyMonitorMode(lowLatencyMonitorModeRef.current)
     audioEngine.setMetronomeVolume(metronomeVolumeRef.current)
     if (outputDeviceIdRef.current && audioEngine.supportsOutputDeviceSelection()) {
@@ -146,6 +151,26 @@ export function useAudioInputMonitor({
           channelMode: saved.inputChannelMode,
           outputEnabled: true,
           scope: 'track',
+          inputGainDb: inputGainDbRef.current,
+        }).catch(() => {})
+      }
+    },
+    [audioEngine],
+  )
+
+  const setInputGainDb = useCallback(
+    (gainDb: number) => {
+      const saved = saveAudioCalibration({ inputGainDb: gainDb })
+      inputGainDbRef.current = saved.inputGainDb
+      setInputGainDbState(saved.inputGainDb)
+      audioEngine.setMonitorInputGainDb(saved.inputGainDb)
+      if (isIosNativeAudioAvailable() && nativeMonitorActiveRef.current) {
+        void startNativeMonitor({
+          inputDeviceId: inputDeviceIdRef.current,
+          channelMode: inputChannelModeRef.current,
+          outputEnabled: true,
+          scope: 'track',
+          inputGainDb: saved.inputGainDb,
         }).catch(() => {})
       }
     },
@@ -335,7 +360,12 @@ export function useAudioInputMonitor({
       }
 
       if (isLive && stream) {
-        audioEngine.setMonitorInput(activeIds, stream, inputChannelModeRef.current)
+        audioEngine.setMonitorInput(
+          activeIds,
+          stream,
+          inputChannelModeRef.current,
+          inputGainDbRef.current,
+        )
       }
     },
     [audioEngine, transport, projectRef, recordKindRef, stopSharedMonitorStream],
@@ -370,6 +400,11 @@ export function useAudioInputMonitor({
       const changed = inputDeviceIdRef.current !== saved.inputDeviceId
       inputDeviceIdRef.current = saved.inputDeviceId
       setInputDeviceIdState(saved.inputDeviceId)
+      if (inputGainDbRef.current !== saved.inputGainDb) {
+        inputGainDbRef.current = saved.inputGainDb
+        setInputGainDbState(saved.inputGainDb)
+        audioEngine.setMonitorInputGainDb(saved.inputGainDb)
+      }
 
       if (!changed) {
         return
@@ -399,6 +434,7 @@ export function useAudioInputMonitor({
               channelMode: inputChannelModeRef.current,
               outputEnabled: true,
               scope: 'track',
+              inputGainDb: saved.inputGainDb,
             })
             if (myGen !== monitorRequestGenRef.current) {
               return
@@ -461,6 +497,7 @@ export function useAudioInputMonitor({
               latestIds,
               acquired.stream,
               inputChannelModeRef.current,
+              inputGainDbRef.current,
             )
             if (!ok) {
               handleMonitorConnectFailure({ stopStream: true })
@@ -592,6 +629,7 @@ export function useAudioInputMonitor({
               channelMode: inputChannelModeRef.current,
               outputEnabled: true,
               scope: 'track',
+              inputGainDb: inputGainDbRef.current,
             })
             if (myGen !== monitorRequestGenRef.current) {
               void stopNativeMonitor('track').catch(() => {})
@@ -637,6 +675,7 @@ export function useAudioInputMonitor({
           nextMonitorIds,
           existingStream,
           inputChannelModeRef.current,
+          inputGainDbRef.current,
         )
         if (!ok) {
           handleMonitorConnectFailure({ trackId, stopStream: false })
@@ -674,6 +713,7 @@ export function useAudioInputMonitor({
             activeIds,
             acquired.stream,
             inputChannelModeRef.current,
+            inputGainDbRef.current,
           )
           if (!ok) {
             handleMonitorConnectFailure({
@@ -727,6 +767,9 @@ export function useAudioInputMonitor({
     inputDeviceId,
     inputDeviceIdRef,
     setInputDeviceId,
+    inputGainDb,
+    inputGainDbRef,
+    setInputGainDb,
     outputDeviceId,
     setOutputDeviceId,
     supportsOutputDeviceSelection,

@@ -6,15 +6,27 @@ import {
   computeMonoMixedPeak,
   createMonoInputMixer,
   getMultiChannelModeGains,
+  inputGainDbToLinear,
 } from '../src/audio/monoInputMixer.ts'
 import { createWebAudioEngine } from '../src/audio/webAudioEngine.ts'
 import { getTrackInaudibleReason } from '../src/domain/audible.ts'
 import { CABINET_SPECS } from '../src/domain/fxExtended.ts'
-import { sanitizeInputChannelMode } from '../src/storage/audioCalibrationStore.ts'
+import {
+  AUDIO_CALIBRATION_STORAGE_KEY,
+  computeRecommendedInputGainDb,
+  DEFAULT_INPUT_GAIN_DB,
+  loadAudioCalibration,
+  MAX_INPUT_GAIN_DB,
+  MIN_INPUT_GAIN_DB,
+  sanitizeInputChannelMode,
+  sanitizeInputGainDb,
+  saveAudioCalibration,
+} from '../src/storage/audioCalibrationStore.ts'
 import type {
   AssetStorePort,
   InputChannelMode,
   Project,
+  StorageLike,
   Track,
   TrackFxSummary,
 } from '../src/types/studio.ts'
@@ -847,5 +859,260 @@ describe('WebAudioEngine: recoverMonitorAudio', () => {
         audioEngine.dispose()
       }
     })
+  })
+})
+
+function createMemoryStorage(): StorageLike {
+  const map = new Map<string, string>()
+  return {
+    getItem: (key) => map.get(key) ?? null,
+    setItem: (key, value) => {
+      map.set(key, value)
+    },
+    removeItem: (key) => {
+      map.delete(key)
+    },
+  }
+}
+
+describe('Input Gain Management: audioCalibrationStore per-device persistence & safety reset', () => {
+  it('clamps and rounds inputGainDb with sanitizeInputGainDb', () => {
+    assert.equal(sanitizeInputGainDb(0), 0)
+    assert.equal(sanitizeInputGainDb(-0), 0)
+    assert.equal(sanitizeInputGainDb(12.24), 12)
+    assert.equal(sanitizeInputGainDb(12.3), 12.5)
+    assert.equal(sanitizeInputGainDb(100), MAX_INPUT_GAIN_DB)
+    assert.equal(sanitizeInputGainDb(-100), MIN_INPUT_GAIN_DB)
+    assert.equal(sanitizeInputGainDb(Number.NaN), DEFAULT_INPUT_GAIN_DB)
+    assert.equal(sanitizeInputGainDb('12'), DEFAULT_INPUT_GAIN_DB)
+  })
+
+  it('saves per-device gain, restores known device gain, and resets unknown devices to 0 dB', () => {
+    const storage = createMemoryStorage()
+
+    // Default device gain saved under '__default__'
+    const s1 = saveAudioCalibration({ inputGainDb: 18 }, storage)
+    assert.equal(s1.inputGainDb, 18)
+    assert.equal(s1.inputGainByDevice['__default__'], 18)
+
+    // Switch to unknown USB interface -> must safely reset to 0 dB
+    const s2 = saveAudioCalibration({ inputDeviceId: 'usb-scarlett-2i2' }, storage)
+    assert.equal(s2.inputDeviceId, 'usb-scarlett-2i2')
+    assert.equal(s2.inputGainDb, 0)
+
+    // Adjust gain for Scarlett -> saved under its deviceId
+    const s3 = saveAudioCalibration({ inputGainDb: -6 }, storage)
+    assert.equal(s3.inputGainDb, -6)
+    assert.equal(s3.inputGainByDevice['usb-scarlett-2i2'], -6)
+    assert.equal(s3.inputGainByDevice['__default__'], 18)
+
+    // Switch to another unknown high-output interface -> resets to 0 dB
+    const s4 = saveAudioCalibration({ inputDeviceId: 'usb-motu-m2' }, storage)
+    assert.equal(s4.inputGainDb, 0)
+
+    // Switch back to Scarlett -> restores -6 dB
+    const s5 = saveAudioCalibration({ inputDeviceId: 'usb-scarlett-2i2' }, storage)
+    assert.equal(s5.inputGainDb, -6)
+
+    // Switch back to OS default -> restores +18 dB
+    const s6 = saveAudioCalibration({ inputDeviceId: '' }, storage)
+    assert.equal(s6.inputGainDb, 18)
+
+    // Legacy persisted payload without inputGainDb/inputGainByDevice remains 100% compatible
+    storage.setItem(
+      AUDIO_CALIBRATION_STORAGE_KEY,
+      JSON.stringify({ manualLatencyOffsetMs: 12, inputChannelMode: 'ch1' }),
+    )
+    const legacy = loadAudioCalibration(storage)
+    assert.equal(legacy.manualLatencyOffsetMs, 12)
+    assert.equal(legacy.inputChannelMode, 'ch1')
+    assert.equal(legacy.inputGainDb, 0)
+    assert.deepEqual(legacy.inputGainByDevice, {})
+  })
+})
+
+describe('Input Gain Management: computeRecommendedInputGainDb', () => {
+  it('computes +12 dB gain for -24 dBFS normal signal targeting -12 dBFS', () => {
+    const peakMinus24 = 10 ** (-24 / 20)
+    const res = computeRecommendedInputGainDb(peakMinus24, 0)
+    assert.equal(res.status, 'ok')
+    assert.equal(res.recommendedGainDb, 12)
+    assert.ok(res.rawPeakDb !== null && Math.abs(res.rawPeakDb - -24) < 0.01)
+  })
+
+  it('flags clipping and suggests negative gain when raw peak >= -1.0 dBFS', () => {
+    const peakClip = 10 ** (-0.5 / 20)
+    const res = computeRecommendedInputGainDb(peakClip, 6)
+    assert.equal(res.status, 'clipping')
+    assert.ok(res.recommendedGainDb < 0)
+    assert.equal(res.recommendedGainDb, -11)
+    assert.ok(res.rawPeakDb !== null && res.rawPeakDb >= -1.0)
+  })
+
+  it('flags too-quiet for ultra-low signals (-65 dBFS) and silence (<= 0.0001)', () => {
+    const peakTiny = 10 ** (-65 / 20)
+    const tinyRes = computeRecommendedInputGainDb(peakTiny, 0)
+    assert.equal(tinyRes.status, 'too-quiet')
+    assert.equal(tinyRes.recommendedGainDb, MAX_INPUT_GAIN_DB)
+    assert.ok(tinyRes.rawPeakDb !== null && tinyRes.rawPeakDb < -55)
+
+    const silentRes = computeRecommendedInputGainDb(0, 9)
+    assert.equal(silentRes.status, 'too-quiet')
+    assert.equal(silentRes.recommendedGainDb, 9)
+    assert.equal(silentRes.rawPeakDb, null)
+
+    const floorRes = computeRecommendedInputGainDb(0.0001, -3)
+    assert.equal(floorRes.status, 'too-quiet')
+    assert.equal(floorRes.recommendedGainDb, -3)
+    assert.equal(floorRes.rawPeakDb, null)
+  })
+
+  it('handles -55 dBFS and -1.0 dBFS threshold boundaries accurately', () => {
+    const atQuietEdge = computeRecommendedInputGainDb(10 ** (-55 / 20), 0)
+    assert.equal(atQuietEdge.status, 'ok')
+    assert.equal(atQuietEdge.recommendedGainDb, MAX_INPUT_GAIN_DB)
+
+    const belowQuietEdge = computeRecommendedInputGainDb(10 ** (-55.1 / 20), 0)
+    assert.equal(belowQuietEdge.status, 'too-quiet')
+
+    const atClipEdge = computeRecommendedInputGainDb(10 ** (-1.0 / 20), 0)
+    assert.equal(atClipEdge.status, 'clipping')
+    assert.equal(atClipEdge.recommendedGainDb, -11)
+
+    const belowClipEdge = computeRecommendedInputGainDb(10 ** (-1.1 / 20), 0)
+    assert.equal(belowClipEdge.status, 'ok')
+    assert.equal(belowClipEdge.recommendedGainDb, -11)
+  })
+
+  it('enforces 16-device cap, truncates >256-char keys, strips invalid values, and avoids duplicate trimmed key count waste', () => {
+    const map = new Map<string, string>()
+    const memStorage = {
+      getItem: (key: string) => map.get(key) ?? null,
+      setItem: (key: string, val: string) => {
+        map.set(key, val)
+      },
+      removeItem: (key: string) => {
+        map.delete(key)
+      },
+    }
+
+    // Save 17 distinct devices -> oldest (dev-0) evicted, cap stays 16
+    for (let i = 0; i < 17; i++) {
+      saveAudioCalibration({ inputDeviceId: `dev-${i}`, inputGainDb: i }, memStorage)
+    }
+    const afterCap = loadAudioCalibration(memStorage)
+    assert.equal(Object.keys(afterCap.inputGainByDevice).length, 16)
+    assert.equal('dev-0' in afterCap.inputGainByDevice, false)
+    assert.equal(afterCap.inputGainByDevice['dev-16'], 16)
+
+    // Sanitize raw storage with duplicate trimmed keys, >256-char key, and non-numeric values
+    const longKey = 'x'.repeat(300)
+    const rawMap: Record<string, unknown> = {
+      '  dup  ': 6,
+      dup: 12,
+      '   ': 10,
+      badStr: '12',
+      badNaN: Number.NaN,
+      [longKey]: 9,
+    }
+    for (let i = 1; i <= 14; i++) {
+      rawMap[`keep-${i}`] = i
+    }
+    map.set(
+      'studiofork:v1:audio_calibration',
+      JSON.stringify({ inputDeviceId: 'dup', inputGainDb: 12, inputGainByDevice: rawMap }),
+    )
+    const loaded = loadAudioCalibration(memStorage)
+    assert.equal(Object.keys(loaded.inputGainByDevice).length, 16)
+    assert.equal(loaded.inputGainByDevice.dup, 12)
+    assert.equal(loaded.inputGainByDevice['x'.repeat(256)], 9)
+    assert.equal('badStr' in loaded.inputGainByDevice, false)
+    assert.equal('badNaN' in loaded.inputGainByDevice, false)
+    assert.equal(loaded.inputGainByDevice['keep-14'], 14)
+  })
+})
+
+describe('Input Gain Management: createMonoInputMixer gain stage & safetyShaper', () => {
+  it('applies initialInputGainDb, updates gain via setInputGainDb, and routes through 0ms WaveShaperNode to 1ch explicit monoBus', () => {
+    interface MockShaperNode extends MockNode {
+      curve: Float32Array | null
+      oversample: OverSampleType
+    }
+    const createdNodes: MockNode[] = []
+    const createdShapers: MockShaperNode[] = []
+
+    const mockCtx = {
+      currentTime: 0,
+      createChannelSplitter(count = 2) {
+        const node = createMockNode(`splitter(${count})`)
+        node.channelCount = count
+        node.channelCountMode = 'explicit'
+        createdNodes.push(node)
+        return node as unknown as ChannelSplitterNode
+      },
+      createGain() {
+        const node = createMockNode('gain', true)
+        createdNodes.push(node)
+        return node as unknown as GainNode
+      },
+      createWaveShaper() {
+        const node = createMockNode('waveshaper') as MockShaperNode
+        node.curve = null
+        node.oversample = 'none'
+        createdShapers.push(node)
+        createdNodes.push(node)
+        return node as unknown as WaveShaperNode
+      },
+    } as unknown as BaseAudioContext
+
+    const sourceNode = createMockNode('mediaStreamSource')
+    const mixer = createMonoInputMixer(
+      mockCtx,
+      sourceNode as unknown as AudioNode,
+      'auto-mono',
+      2,
+      12,
+    )
+
+    assert.equal(mixer.monoBus.channelCount, 1)
+    assert.equal(mixer.monoBus.channelCountMode, 'explicit')
+    assert.equal(mixer.preGainBus.channelCount, 1)
+    assert.equal(mixer.preGainBus.channelCountMode, 'explicit')
+    assert.ok(Math.abs(mixer.preGainBus.gain.value - inputGainDbToLinear(12)) < 1e-6)
+    assert.equal(createdShapers.length, 1)
+    const createdShaper = createdShapers[0]
+    assert.equal(mixer.safetyShaper, createdShaper as unknown as WaveShaperNode)
+    assert.equal(createdShaper.oversample, 'none')
+    assert.ok(createdShaper.curve !== null && createdShaper.curve.length === 4096)
+
+    // Verify graph topology: channelGains -> preGainBus -> safetyShaper -> monoBus
+    const preGainMock = mixer.preGainBus as unknown as MockNode
+    const monoBusMock = mixer.monoBus as unknown as MockNode
+    assert.equal(
+      (mixer.ch1Gain as unknown as MockNode).connections.some((c) => c.target === preGainMock),
+      true,
+    )
+    assert.equal(
+      preGainMock.connections.some((c) => c.target === createdShaper),
+      true,
+    )
+    assert.equal(
+      createdShaper.connections.some((c) => c.target === monoBusMock),
+      true,
+    )
+
+    mixer.setInputGainDb(-6)
+    assert.ok(Math.abs(mixer.preGainBus.gain.value - inputGainDbToLinear(-6)) < 1e-6)
+
+    // Clamps out-of-range gain values
+    mixer.setInputGainDb(99)
+    assert.ok(Math.abs(mixer.preGainBus.gain.value - inputGainDbToLinear(36)) < 1e-6)
+    mixer.setInputGainDb(-99)
+    assert.ok(Math.abs(mixer.preGainBus.gain.value - inputGainDbToLinear(-24)) < 1e-6)
+
+    mixer.disconnect()
+    for (const node of createdNodes) {
+      assert.equal(node.disconnected, true)
+    }
   })
 })
